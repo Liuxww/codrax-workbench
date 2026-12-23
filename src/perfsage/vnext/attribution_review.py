@@ -360,7 +360,67 @@ def is_new_issue(fact):
 
 
 def issue_impact_order(fact):
-    return not is_new_issue(fact), -fact['positive_frames'], -fact['delta_us']
+    return not ('baseline_us' in fact and is_new_issue(fact)), -fact['positive_frames'], -fact['delta_us']
+
+
+def impact_headlines(items, groups, *, single):
+    """Rank display copies only. Item indices still identify evidence, audit decisions and timelines."""
+    import re
+    from .operation_behavior_report import mean_impact
+
+    metrics={}
+    for i,bound in enumerate(groups):
+        if not single:
+            pairs=bound
+            if not pairs:
+                continue
+            if len(pairs)==1:
+                metrics[i]=pairs[0]
+            elif (len({p.get('operation') for p in pairs})==len(pairs) and pairs[0].get('identity')
+                  and all((p['category'],p.get('identity'))==(pairs[0]['category'],pairs[0]['identity']) for p in pairs)):
+                metrics[i]=dict(positive_frames=sum(p['positive_frames'] for p in pairs),
+                                delta_us=sum(p['delta_us'] for p in pairs),
+                                **{k:sum(p.get('increased_only',p)[k] for p in pairs)
+                                   for k in ('target_us','baseline_us')})
+            continue
+        # One aggregate per operation. A supply breakdown or representative frame
+        # is not an additional occurrence of the group it explains.
+        roots=[f for f in bound if f.get('kind')=='preanalysis_root' and f.get('target')]
+        if not roots:
+            continue
+        group=roots[0].get('root_group_ref')
+        if len(roots)>1 and (not group or any(f.get('root_group_ref')!=group for f in roots)):
+            continue
+        members={f.get('operation'):f for f in roots}
+        totals=[f['target'] for f in members.values()]
+        if not all(t.get('affected') and t.get('recorded_impact') for t in totals):
+            continue
+        count=sum(int(t['affected'].split()[0]) for t in totals)
+        if count:
+            total=sum(int(Decimal(t['recorded_impact'].split()[0])*1000) for t in totals)
+            metrics[i]=dict(positive_frames=count,delta_us=total,target_us=total,category=roots[0].get('category'))
+
+    order=sorted(metrics,key=lambda i:issue_impact_order(metrics[i]))
+    grades=sorted(items[i].get('priority','P3') for i in order)
+    display={}
+    for i,grade in zip(order,grades):
+        fact=metrics[i]
+        values=fact.get('increased_only',fact)
+        count=fact['positive_frames']
+        total=values['target_us']-values.get('baseline_us',0)
+        mean=mean_impact(total,count)[1:]
+        fields=dict(priority=grade)
+        estimated=single and fact['category']=='cpu_supply'
+        if single:
+            title=re.sub(r'[（(][^（）()]*\d+\s*(?:帧|次丢帧|ms|毫秒)[^（）()]*[）)]$','',items[i].get('title','')).strip()
+            fields.update(title=title,impact_comparison=(
+                f"{count} 帧累计{'估算' if estimated else ''}影响 {total/1000:.3f} ms，帧均 {mean} ms"))
+        else:
+            fields['new_issue']=is_new_issue(fact)
+        fields['impact_scope']=(f"{'，估算' if estimated else '，'}影响{mean}ms，{count}次丢帧"
+                                if single or fields['new_issue'] else f"{mean}ms，影响{count}次丢帧")
+        display[i]=fields
+    return display
 
 
 def _issue_rank(counts, totals, load):

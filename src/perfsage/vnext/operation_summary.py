@@ -23,6 +23,7 @@ POLICY = 'operation-summary-revisions/89'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
+_VSYNC_ID = re.compile(r'VSync\s*(?:ID\s*)?[:：#]?\s*(\d+)(?![\d.])', re.I)
 _SHARED_MS = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)(?=\s*→\s*[+-]?\d+(?:\.\d+)?\s*ms)')
 _STAGE_CLOCK = re.compile(
     r'(?<![.\d])(?:(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[至到–—~～-]\s*)?'
@@ -36,6 +37,7 @@ _STAGE_CHANGE = re.compile(
     r'[+-]?\d+(?:\.\d+)?\s*(ms|毫秒|秒))')
 _FRAME_CONTEXT = re.compile(
     r'(?:^|[.#:])(?:doFrame|DrawFrames|ReceiveVsync|RecieveVsync|OnVsyncEvent)(?=$|[\s(:])', re.I)
+_BOUNDARY_SENTENCE = re.compile(r'[^。！？；;\n]+[。！？]?')
 _EVIDENCE_GAP = re.compile(
     r'缺少|缺乏|证据不足|未知|未(?:保存|记录|提供|给出|采集|量测|观测|获得|取得|建立|定位|覆盖)|'
     r'未(?:独立|单独|逐帧)?(?:核实|核验|确认|证实|证明|派发调查|调查)|'
@@ -766,6 +768,14 @@ def unbound_quantities(text, bound, operation_context=None, *, version=False, su
     if '→' in text:
         text = _SHARED_MS.sub(r'\1 ms', text)
     measured=[f for f in bound if f.get('kind')!='investigation_excerpt']
+    if '帧' in text and 'vsync' in text.lower():
+        # A cited VSync ID is a frame identifier, never an affected-frame count.
+        ids={str(record[k]) for f in measured for record in (f,f.get('target'),f.get('baseline'))
+             if isinstance(record,dict) for k in ('vsync','vsync_id','target_vsync','baseline_vsync') if k in record}
+        for fact in measured:
+            if fact.get('kind')=='preanalysis':
+                ids.update(_VSYNC_ID.findall(fact.get('observation','')))
+        text=_VSYNC_ID.sub(lambda m: 'VSync' if m[1] in ids and text[m.end():].lstrip().startswith('帧') else m[0],text)
     missing = set()
     clock_spans = []
     # A clock interval must match a single cited stage. Never register clock
@@ -1411,7 +1421,7 @@ def _publish_planned_answer(answer, facts):
                 finding['refs'] = list(dict.fromkeys(finding['refs'] + placement_refs))
         if 'boundary' in plan:
             boundary = plan['boundary']
-            if not isinstance(boundary, str) or not re.fullmatch(r'[^。！？；;\n]+[。！？]?', boundary.strip()):
+            if not isinstance(boundary, str) or not _BOUNDARY_SENTENCE.fullmatch(boundary.strip()):
                 warnings.append(f'operation summary boundary for {primary} must be one sentence')
             elif missing := unbound_quantities(boundary, bound):
                 quantities = ', '.join(f'{n} {unit}' for n, unit in sorted(missing))
@@ -2540,8 +2550,8 @@ class OperationCopyRepair(Exception):
 
     prompt = """只局部修订指定的操作小结字段，保留原结论范围和 keep 中的已核实量值。
 只使用本字段 facts 中原有的证据。无来源数字省略，时刻不能改作耗时，不得补造因果。
-单版本只写本次瓶颈与影响，删除版本对比和收益推断。标题、正文和限制说明各自保持原作用。
-仅返回 JSON 对象。保留每个原键，例如 {"items.0.text":"修正后的正文"}，值为原字段完整新文字。"""
+单版本只写本次瓶颈与影响，删除版本对比和收益推断。即使是否定句也不要提基线、配对、收益、节省等词，估算可写“仅为估算，分项存在重叠”。标题、正文和限制说明各自保持原作用。
+仅返回下列扁平 JSON 对象，逐个原样保留所有键和点号，不得嵌套、增删字段或重排编号。把每个值替换为该字段完整的新文字。"""
 
     def __init__(self, answer, facts, single, reason, *, copy_issues=None):
         from .operation_story import single_comparison
@@ -2563,11 +2573,22 @@ class OperationCopyRepair(Exception):
             missing = (copy_issues.get(path) if copy_issues is not None
                        else unbound_quantities(text, list(bound.values())))
             change = single and single_comparison(text)
-            if not missing and not change:
+            boundary = single and path.endswith('.boundary')
+            invalid_boundary = boundary and (
+                not _BOUNDARY_SENTENCE.fullmatch(text.strip()) or not _EVIDENCE_GAP.search(text))
+            long_overview = single and path == 'overview' and len(text.strip()) > 145
+            if not missing and not change and not invalid_boundary and not long_overview:
                 continue
             keep = [f'{n} {u}' for n,u in _QUANTITY.findall(text) if (n,u) not in missing]
             self.fields[path] = dict(text=text, facts=bound, keep=keep,
                                      unsupported=sorted(missing), single=single)
+            if change:
+                self.fields[path]['remove_wording'] = change.group()
+            if boundary:
+                self.fields[path]['instruction'] = '只用一句话写清缺少什么证据或什么尚未确认，句中只用逗号，不用分号或换行。'
+            if single and path == 'overview':
+                self.fields[path]['instruction'] = '总述最多 145 字，只概括主要瓶颈和影响。'
+        self.prompt += '\n' + json.dumps(dict.fromkeys(self.fields, '修订后的文字'), ensure_ascii=False)
 
     def corrected(self, patch):
         if not isinstance(patch, dict) or patch.keys() != self.fields.keys():
@@ -3165,15 +3186,15 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
                       settings=None,check=None,balance=None,review=False,has_baseline=True):
     from .attribution_review import apply_comparisons, apply_grades, comparison_order, operation_ranks, preserve
     if summary.get('impact_ordered'):
-        from .attribution_review import is_new_issue, issue_impact_order
+        from .attribution_review import impact_headlines
         from .operation_behavior_report import mean_impact
         names = dict(load='高负载',lock='锁阻塞',sleep='Sleep 阻塞',d='D 状态阻塞',io='IO 阻塞',supply='供给不足')
         items = summary['items']
-        items.sort(key=lambda item:issue_impact_order(facts[item['refs'][0]]))
-        grades = sorted(item['priority'] for item in items)
-        for index,item in enumerate(items):
+        display=impact_headlines(items,([facts[item['refs'][0]]] for item in items),single=False)
+        items[:]=[dict(items[i],**fields) for i,fields in display.items()]
+        for item in items:
             fact = facts[item['refs'][0]]
-            item.update(priority=grades[index],claim='measurement',difference_category=names[fact['category']])
+            item.update(claim='measurement',difference_category=names[fact['category']])
             count = fact['frames']
             positive = fact['positive_frames']
             unmatched = fact['unmatched_frames']
@@ -3182,7 +3203,6 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
             target, base = increased['target_us'], increased['baseline_us']
             growth = target-base
             mean = mean_impact(growth,positive)[1:]
-            item['new_issue'] = is_new_issue(fact)
             if pattern := fact.get('lock_pattern'):
                 item['title'] = fact['point']+'（'+pattern+'）'+('' if item['new_issue'] else '增加')
             if fact.get('leader_note'):
@@ -3198,8 +3218,6 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
             elif fact['category'] in ('sleep','d') and fact.get('blocking_detail'):
                 item['blocking_note'] = (f"阻塞线程及问题 · {fact['blocking_detail']}，"
                                          f"涉及 {fact['executions']} 次执行，累计增加 {growth/1000:.3f} ms。")
-            item['impact_scope'] = (f"，影响{mean}ms，{positive}次丢帧" if item['new_issue']
-                                    else f"{mean}ms，影响{positive}次丢帧")
             impact = (f"{positive} 帧累计增加 {growth/1000:.3f} ms，帧均增加 {mean} ms"
                       if positive>1 else f"该帧增加 {growth/1000:.3f} ms")
             item['impact_comparison'] = (
@@ -4056,7 +4074,8 @@ def _version_operation_scope(bound, members, counts, names, operation_link, sing
 
 
 def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single=False):
-    """Project the reviewed order with its exact cited measurements."""
+    """Order the display without renumbering the reviewed findings."""
+    from .attribution_review import impact_headlines
     from .summary_framewise import wait_threads_html
     indices = {operation_key(row):i for i,row in enumerate(rows)}
     catalog_indices = {label:indices[info['operation_id']] for label,info in ir.get('operation_context',{}).items()
@@ -4122,7 +4141,12 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
     items = []
     supplementary=[]
     folded=set(ir.get('version_focus',{}).get('supplementary_ids',())) if not single else set()
-    for item in ir['items']:
+    reviewed=ir['items']
+    headline_groups=([facts[r] for r in item['refs'] if single or facts[r].get('scope')=='issue_comparison']
+                     if item.get('priority') else [] for item in reviewed)
+    display=impact_headlines(reviewed,headline_groups,single=single)
+    for position in [*display,*(i for i in range(len(reviewed)) if i not in display)]:
+        item=dict(reviewed[position],**display.get(position,{}))
         boxed.clear()
         operations = {facts[r]['operation']:indices[ir['bindings'][r]['operation_id']] for r in item['refs']}
         linked = set()
@@ -4267,8 +4291,11 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
                 label,sample=witness
                 index=operations[label]
                 paired='<p>'+escape(names.get(index,label)+'，'+sample['observation'].replace('排他 CPU 时间','负载'))+'</p>'
-            heading = (f'<b>{item["priority"]}</b>{chips}<span>{coverage}</span>'
-                       f'<strong style="flex-basis:100%">{linked_text(item["title"],item["refs"])}</strong>')
+            title_html=linked_text(item['title'],item['refs'])
+            if item.get('new_issue'):
+                title_html='<em class="op-new-issue">新增</em>'+title_html.removeprefix('新增').removesuffix('增加')
+            heading = (f'<b>{item["priority"]}</b><strong>{title_html}{escape(item.get("impact_scope",""))}</strong>'
+                       f'{chips}<span>{coverage}</span>')
             header = (f'<details class="version-operation-list"><summary>{heading}</summary>{table}{note}</details>'
                       if table else f'<div>{heading}</div>{note}')
             # The grade and its justification remain in the review receipt.
@@ -4304,7 +4331,8 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
             paragraphs=''.join('<p>'+linked_text(line,item['refs'])+'</p>' for line in dict.fromkeys(text.splitlines())
                                if line.strip() and line.rstrip('。')!=title.rstrip('。'))
             output=supplementary if item.get('finding_id') in folded else items
-            output.append(f'<li class="version-issue">{header}{paragraphs}'+
+            impact=f'<p data-operation-impact><strong>{escape(item["impact_comparison"])}</strong></p>' if item.get('impact_comparison') else ''
+            output.append(f'<li class="version-issue">{header}{impact}{paragraphs}'+
                          (f'<p class="issue-limit">{linked_text(limit,item["refs"])}</p>' if limit else '')+
                          f'{other}{thread_detail}{more}{group_evidence}</li>')
         else:
@@ -4426,7 +4454,8 @@ preanalysis_root.target.affected 是涉及帧数，recorded_impact 是该项记�
 "title":"具体瓶颈","text":"场景和一至两个代表量值，含 ms 单位","reason":"排序理由","limit":"限制或反例",
 "claim":"mechanism","refs":["F1"]}]}。按 P1 到 P3 排序，每条最多五个引用。
 首证据 root 或 preanalysis_root 对应 mechanism，measurement 对应 measurement。
-不要展示内部字段名。标题、理由和限制不列数值。"""
+不要展示内部字段名。标题、理由和限制不列数值。overview 最多 145 字，单项 text 最多 190 字，标点、空格和英文字符均计入。
+正文尽量控制在 90 字内，同类问题只写一个代表场景的量测，其余操作概括共同点或差异，明细由报告按引用展示。"""
     elif len({fact['operation'] for fact in facts.values()}) == 1:
         prompt += '本次只有一个操作有证据，直接解释该操作，不能推断跨操作共性。'
     else:

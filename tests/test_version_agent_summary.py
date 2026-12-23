@@ -179,7 +179,7 @@ def test_summary_online_and_download_projection_is_self_contained_and_escaped(tr
     assert '版本丢帧总结' in html and 'codrax agent' in html
     assert 'sandbox="allow-scripts"' in html and '&lt;h1&gt;SUMMARY&lt;/h1&gt;' in html
 
-    private_error=r'version summary agent report missing: /srv/private/report.html C:\private\report.html'
+    private_error=r'version summary agent report missing: /srv/private-posix/report.html C:\private-win\report.html'
     for kind in ('version','fence_window'):
         data['report_layout']['report_kind']=kind
         data['overview']['agent_version_summary']=dict(status='failed',transport=transport,error=private_error,
@@ -188,7 +188,7 @@ def test_summary_online_and_download_projection_is_self_contained_and_escaped(tr
         assert '<p role="status">版本总结生成失败' in failed_html
         assert '丢帧总结' in failed_html and 'codrax agent' in failed_html
         assert 'version summary agent report missing' not in failed_html
-        assert '/srv/private' not in failed_html and 'private' not in failed_html
+        assert 'private-posix' not in failed_html and 'private-win' not in failed_html
         assert data['overview']['agent_version_summary']['error']==private_error
 
 

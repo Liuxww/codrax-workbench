@@ -42,6 +42,29 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
     data['overview']=dict(data.get('overview') or {})
     data['overview'].pop('operation_distribution',None)
     overview=data['overview']
+    if layout.get('has_baseline') is False and overview.get('operation_comparison'):
+        from .attribution_review import impact_headlines
+        comparison=overview['operation_comparison']
+        rows=list(comparison.get('rows',()))
+        for index,row in enumerate(rows):
+            evidence=row.get('operation_evidence') or {}
+            revision=evidence.get('operation_summary') or {}
+            story=revision.get('operation_story') or {}
+            if story.get('mode')!='single' or not revision.get('finding_ir'):
+                continue
+            bindings=revision['finding_ir']['bindings']
+            items=revision['items']
+            display=impact_headlines(items,([bindings[item['refs'][0]].get('fact',{})]
+                                            for item in items),single=True)
+            if not display:
+                continue
+            # Story tracks and the audit use original item indices, including supplementary observations.
+            remaining=[i for i in range(len(items)) if i not in display]
+            revision=dict(revision,items=[dict(item,**display.get(i,{})) for i,item in enumerate(items)],
+                          reading_order=[*display,*remaining],impact_ordered=True,
+                          operation_story=dict(story,support_indices=remaining))
+            rows[index]=dict(row,operation_evidence=dict(evidence,operation_summary=revision))
+        overview['operation_comparison']=dict(comparison,rows=rows)
     summary=overview.get('agent_version_summary') or {}
     if summary.get('version_agent') and 'class="version-counts"' in summary.get('html',''):
         # Older receipts include rendered statistics. Reproject only their published

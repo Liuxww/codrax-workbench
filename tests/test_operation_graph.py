@@ -191,6 +191,9 @@ def test_single_operation_default_graph_keeps_priority_samples_and_limits(monkey
                 assert 'json' in messages[0].content.lower()
             data = json.loads(messages[1].content)
             if stage=='调查与发现':
+                assert set(roots.values()) <= set(data['primary_refs'])
+                assert all(facts[r]['allowed_claims'] and facts[r]['kind']!='investigation_excerpt'
+                           for r in data['primary_refs'])
                 answer = dict(items=[dict(finding='等待',refs=[roots['supply']]),dict(finding='测量',refs=refs)])
             elif stage=='核心瓶颈筛选':
                 answer = {'0':dict(decision='P3',role='support',reason='影响范围较小'),
@@ -206,11 +209,16 @@ def test_single_operation_default_graph_keeps_priority_samples_and_limits(monkey
                 if repair and evidence['phase']=='revised':
                     answer['overview']='比基线明显改善。'
                     item['text']='同路径核验的函数负载为 42 ms，可节省 51.5 ms。'
+                    item['boundary']='缺少调用上下文；该帧未独立调查。'
             elif stage=='操作量值局部修订':
-                assert set(data)=={'overview','items.0.text'}
+                assert set(data)=={'overview','items.0.text','items.0.boundary'}
+                assert '一句话' in data['items.0.boundary']['instruction']
+                assert json.loads(messages[0].content.splitlines()[-1]).keys()==data.keys()
+                assert data['overview']['remove_wording']=='基线'
                 assert data['items.0.text']['keep']==['42 ms']
                 assert set(data['items.0.text']['facts']) == set(refs)
-                answer={'overview':'主要耗时集中在界面测量。','items.0.text':'同路径核验的函数负载为 42 ms。'}
+                answer={'overview':'主要耗时集中在界面测量。','items.0.text':'同路径核验的函数负载为 42 ms。',
+                        'items.0.boundary':'该帧未独立调查。'}
             else:
                 raise AssertionError(stage)
             return SimpleNamespace(content=json.dumps(answer),tool_calls=[])
@@ -245,7 +253,23 @@ def test_single_operation_default_graph_keeps_priority_samples_and_limits(monkey
     assert 'operation_harness' not in settings
 
 
-@pytest.mark.parametrize('copy',['比基线慢 4 ms','帧配对已确认','预计优化收益 5 ms','新版相对上一版劣化','新增丢帧 2 帧'])
+def test_current_version_is_not_a_comparison():
+    from perfsage.vnext.operation_story import check_single_copy
+    check_single_copy(dict(overview='当前版本共 17 帧丢帧。',items=[]))
+
+
+def test_single_repair_identifies_length_and_gap_without_changing_supported_text():
+    from perfsage.vnext.operation_summary import OperationCopyRepair
+    facts={'F1':dict(kind='preanalysis_root',name='布局负载')}
+    answer=dict(overview='界面测量负载较高。'*20,overview_refs=['F1'],
+                items=[dict(title='布局负载',text='界面测量负载较高。',refs=['F1'],boundary='仅为估算。')])
+    repair=OperationCopyRepair(answer,facts,True,'invalid overview')
+    assert set(repair.fields)=={'overview','items.0.boundary'}
+    assert '145' in repair.fields['overview']['instruction']
+    assert '未确认' in repair.fields['items.0.boundary']['instruction']
+
+
+@pytest.mark.parametrize('copy',['比基线慢 4 ms','帧配对已确认','预计优化收益 5 ms','新版相对上一版劣化','新增丢帧 2 帧','当前版本比前版慢','前一版本耗时较低'])
 def test_single_copy_rejects_cross_version_inference(copy):
     from perfsage.vnext.operation_story import check_single_copy
     for field in ('title','text','boundary','overview'):

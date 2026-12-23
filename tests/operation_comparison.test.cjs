@@ -7,7 +7,7 @@ const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',
 const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'))+
  code.slice(code.indexOf('  const scopedFrameKey='),code.indexOf('  const frameInvestigationKey='));
 function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[],groups=[],stages,savedEvidence){
- const events={},body={innerHTML:'',addEventListener(event,fn){events[event]=fn;}},buttons={};
+ const events={},body={innerHTML:'',closest(){return null;},addEventListener(event,fn){events[event]=fn;}},buttons={};
  const dialogEvents={},dialog={open:false,showModal(){this.open=true;},close(){this.open=false;dialogEvents.close?.();},addEventListener(event,fn){dialogEvents[event]=fn;}};
  const restoreMessages=[];
  const answer={srcdoc:'',contentWindow:{postMessage(message){restoreMessages.push(message);}},removeAttribute(){this.srcdoc='';}},title={textContent:''},close={addEventListener(event,fn){this.click=fn;}};
@@ -116,7 +116,7 @@ test('overview omits both execution panels and keeps the check on its referenced
  const frames=[{frame_key:'target'},{frame_key:'other'}];
  const overview={operation_comparison:{rows:[{...rows[0],execution_checks:[check]}]},
    operation_execution_coverage:{operation_index_coverage:[{side:'target',operation_indices:[1],missing_ranges:[[2,3]]}]}};
- const inserted=[],panel={before:note=>inserted.push(note)};
+ const inserted=[],panel={before:note=>inserted.push(note),querySelector:()=>null};
  const body={closest:()=>panel,addEventListener(){}},pager={querySelector:()=>({addEventListener(){}})};
  const elements={versionSummaryPanel:panel,operationComparisonRows:body,operationComparisonPager:pager};
  const setup=code.slice(code.indexOf('  const ov = REPORT_DATA.overview'),code.indexOf('  if(versionSummaryFrame)'));

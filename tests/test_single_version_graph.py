@@ -9,6 +9,37 @@ from perfsage.vnext.finding_evidence import bind_findings, operation_key, resolv
 from perfsage.vnext.version_pages import scoped_catalog
 
 
+@pytest.mark.parametrize('version',[False,True])
+def test_cited_vsync_is_not_an_affected_frame_count(version):
+    facts=[dict(kind='preanalysis',observation='代表帧 Vsync ID 1689 · 界面测量')]
+    check=operation_summary.unbound_quantities
+    assert not check('VSync 1689 帧存在等待',facts,version=version)
+    assert check('VSync 1689 帧共影响 1689 帧',facts,version=version)=={('1689','帧')}
+    assert check('VSync 1688 帧存在等待',facts,version=version)=={('1688','帧')}
+    assert check('VSync 1689 ms，影响 2 帧',facts,version=version)=={('1689','ms'),('2','帧')}
+
+
+def test_common_impact_order_and_baseline_badge():
+    from perfsage.vnext.attribution_review import impact_headlines
+    items=[dict(priority=p,title=str(i)) for i,p in enumerate(('P1','P2','P3'))]
+    measurements=[(1,90),(2,20),(2,30)]
+    roots=[dict(kind='preanalysis_root',operation='首页',root_group_ref=str(i),
+                target=dict(affected=f'{count} 帧',recorded_impact=f'{ms} ms'))
+           for i,(count,ms) in enumerate(measurements)]
+    single=impact_headlines(items,[[r,r] for r in roots],single=True)
+    pairs=[[dict(scope='issue_comparison',positive_frames=count,target_us=ms*1000+1,
+                 baseline_us=1,delta_us=ms*1000)] for count,ms in measurements]
+    paired=impact_headlines(items,pairs,single=False)
+    assert list(single)==list(paired)==[2,1,0]
+    assert single[2]['impact_scope']=='，影响15.000ms，2次丢帧'
+    assert single[2]['priority']==paired[2]['priority']=='P1' and items[2]['priority']=='P3'
+    assert all('new_issue' not in fields for fields in single.values())
+    pairs[0][0].update(baseline_us=0,target_us=90000)
+    paired=impact_headlines(items,pairs,single=False)
+    assert list(paired)==[0,2,1] and paired[0]['new_issue']
+    assert not impact_headlines(items,[roots,[dict(kind='representative_frame')]],single=True)
+
+
 @pytest.mark.parametrize('platform',['openharmony','aosp','guest','host'])
 def test_single_graph_reviews_latest_findings_across_operations(monkeypatch,platform):
     rows=[]
@@ -16,7 +47,7 @@ def test_single_graph_reviews_latest_findings_across_operations(monkeypatch,plat
         row=dict(app_name='reader',test_scene_name=name,atom_scene_operation=name,
                  target_count=2,baseline_count=0)
         fact=dict(kind='preanalysis_root',platform=platform,name='布局负载',category='function_load',
-                  points=['layout'],target=dict(affected='2 帧',recorded_impact='30.000 ms'))
+                  root_group_ref='layout',points=['layout'],target=dict(affected='2 帧',recorded_impact='30.000 ms'))
         item=dict(text='布局负载涉及 2 帧。',claim='mechanism',priority='P2',refs=['F1'])
         revision=dict(input_id='revision-'+name,overview=dict(text='布局负载',refs=['F1']),items=[item])
         revision['finding_ir']=bind_findings(revision,{'F1':fact},revision['input_id'],operation_id=operation_key(row))
@@ -33,9 +64,15 @@ def test_single_graph_reviews_latest_findings_across_operations(monkeypatch,plat
             assert '单版本' in turns[0].content and '净增' not in turns[0].content
             if 'draft' in data:
                 assert list(data['checklist'])==['D1','D2']
+                assert "['D1', 'D2']" in turns[0].content
                 draft=data['draft']
                 draft['items'][0]['priority']='P1'
-                answer=dict(revised=draft,decisions=[[k,1,'同口径布局负载'] for k in data['checklist']])
+                keys=['D1'] if platform=='guest' else list(data['checklist'])
+                answer=dict(revised=draft,decisions=[[k,1,'同口径布局负载'] for k in keys])
+            elif 'final' in data:
+                assert platform=='guest' and list(data['checklist'])==['D2']
+                assert "['D2']" in turns[0].content
+                answer=dict(decisions=[['D2',1,'同口径布局负载']])
             elif 'facts' in data:
                 assert {f['platform'] for f in data['facts'].values()}=={platform}
                 answer=dict(overview='首页和卡片均观察到布局负载。',overview_refs=['F1','F2'],
@@ -50,16 +87,24 @@ def test_single_graph_reviews_latest_findings_across_operations(monkeypatch,plat
     result=operation_summary.synthesize_version(rows,{'offline':True},lambda:None,single=True)
     assert not result.get('validation_warning'),result
     agent=result['version_agent']
-    assert agent['framework']=='langgraph' and agent['model_turns']==3 and agent['audit']['revised']
+    assert agent['framework']=='langgraph' and agent['model_turns']==(4 if platform=='guest' else 3) and agent['audit']['revised']
     assert result['finding_ir']['items'][0]['priority']=='P1'
     assert len(agent['audit']['dispositions'])==2 and not agent['audit']['unresolved']
+    assert result['delivery']['included_operation_findings']==result['delivery']['reviewed_findings']==2
+    received={item['operation_id']:item for item in result['finding_ir']['operation_findings']}
     heading,details=result['html'].split('<details>',1)
+    assert '布局负载，影响15.000ms，4次丢帧' in heading and '新增' not in heading
     for index,name in enumerate(('进入首页','展开卡片')):
         link=f'data-version-operation-row="{index}"'
         assert heading.count(link)==1 and name+'</a>' in heading
         assert details.count(link)==1
     assert '基线' not in heading
     for row in rows:
+        revision=row['operation_evidence']['operation_summary']
+        finding=received[operation_key(row)]
+        assert finding['input_id']==revision['input_id']
+        assert finding['finding_id']==revision['finding_ir']['items'][0]['finding_id']
+        assert finding['text']==revision['items'][0]['text']
         source=next(b for b in result['finding_ir']['bindings'].values() if b['operation_id']==operation_key(row))
         assert resolve_source(row,source)['platform']==platform
         row['operation_evidence']['operation_summary']['input_id']='replaced'
@@ -83,3 +128,28 @@ def test_single_version_graph_failure_keeps_native_details_and_goal_open(tmp_pat
     main=overview['main_agent']
     assert main['final'] and main['completion']=='open'
     assert 'version_fallback' in {item['goal'] for item in main['review']['open_goals']}
+
+
+def test_single_version_fallback_publishes_only_bound_operation_findings(tmp_path,monkeypatch):
+    from test_workbench_main_agent import task
+    from perfsage.vnext import operation_agent_summary as ops
+
+    context,result,_=task(tmp_path,monkeypatch,single=True)
+    context.manifest['config']['workbench_agent_policy']='version-goal/8'
+    monkeypatch.setattr(operation_summary,'synthesize_version',
+                        lambda *args,**kwargs:dict(html='',reason='model_failed',error=dict(type='TimeoutError')))
+    result=ops.add_summaries(context,result)
+    rows=result['overview']['operation_comparison']['rows']
+    for index,row in enumerate(rows[:2]):
+        fact=dict(kind='preanalysis_root',name='布局负载',target=dict(affected='2 帧'))
+        item=dict(text=f'布局负载涉及 2 帧，样本 {index}。',claim='mechanism',priority='P2',refs=['F1'])
+        revision=dict(input_id=str(index),overview=dict(text='布局负载',refs=['F1']),items=[item])
+        revision['finding_ir']=bind_findings(revision,{'F1':fact},str(index),operation_id=operation_key(row))
+        row['operation_evidence']=dict(operation_summary=revision)
+    rows[1]['operation_evidence']['operation_summary']['input_id']='stale'
+    version=single_version_summary.finalize_version(context,result,lambda:None)['overview']['agent_version_summary']
+    assert version['generation_mode']=='deterministic_published_operation_findings'
+    assert version['synthesis_status']=='partial' and version['editor_receipt']['status']=='deterministic_fallback'
+    assert '版本归纳未完成' in version['html'] and '样本 0' in version['html'] and '样本 1' not in version['html']
+    assert '基线' not in version['html'] and 'single-version-themes' not in version['html']
+    assert [source['input_id'] for source in version['operation_citations']]==['0']

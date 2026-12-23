@@ -1240,7 +1240,10 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
             return dict(done=True,calls=[],plan=[])
         if single:
             can_query = bool(state['remaining'] and available is not None)
+            primary_refs = [ref for ref,fact in facts.items()
+                            if fact['kind']!='investigation_excerpt' and fact.get('allowed_claims')]
             data = dict(operation=operation, facts=facts, investigation=evidence.get('investigation'),
+                        primary_refs=primary_refs,
                         focus_questions=evidence.get('focus_questions'), lookup=evidence.get('evidence_lookup'),
                         remaining=state['remaining'], history=[(x['tool'],x['args']) for x in receipts])
             if receipts:
@@ -1249,7 +1252,7 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
 本轮只做调查和问题归并。先按当前操作的证据确定调查角度。只在证据不足时调用工具，side 只能是 target。
 先看全组量测、重复性和反例，按需选择窗口。不要逐帧写清单，不将核验样本写成独立调查。
 按独立瓶颈提交 {"items":[{"finding":"具体工作及影响","refs":["F1","F2"]}]}。
-每项从本项主证据开始，优先引用 preanalysis_root，补上实际支持该问题的量测、样本和缺口引用。
+每项 refs 的第一项只能选 primary_refs 中的编号，优先引用 preanalysis_root。其余引用只能选 facts 中实际支持该问题的量测、样本和缺口。
 仅有文字摘录不可作主证据。没有可证实的瓶颈可交空数组。"""
             if not can_query:
                 prompt += '\n本轮不再调工具，用现有材料提交 JSON。'
@@ -1259,8 +1262,7 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
             plan = []
             for item in answer['items']:
                 refs = list(dict.fromkeys(item['refs']))
-                if (not refs or any(r not in facts for r in refs)
-                        or facts[refs[0]]['kind']=='investigation_excerpt' or not facts[refs[0]].get('allowed_claims')):
+                if not refs or refs[0] not in primary_refs or any(r not in facts for r in refs[1:]):
                     raise ValueError('单版本问题须首引本操作的结构化证据')
                 plan.append(dict(finding=item['finding'], refs=refs))
             return dict(plan=plan, calls=[], done=True, execution_assessment=answer.get('execution_assessment'))
@@ -1748,9 +1750,9 @@ P1 是主要问题、P2 是次要问题、P3 是补充。按给出的排序从�
                 data = dict(plan=[dict(item,index=i) for i,item in enumerate(plan)], facts=cited,
                             operation=operation,focus_questions=evidence.get('focus_questions'))
                 draft = await request('正式成文', SINGLE_GUIDANCE + """
-只写当前操作。总述用一两句覆盖核心瓶颈和影响，不重复单帧细节。supporting=true 的问题只写在各自条目。
+只写当前操作。总述用一两句覆盖核心瓶颈和影响，最多 145 字，不重复单帧细节。supporting=true 的问题只写在各自条目。
 每个 index 输出一次，标题以业务语义和原始点位概括问题，有统计时带影响帧数。正文解释耗时去向、代表量测和跨帧规律。
-每项只用本项 refs 的事实。需要交代限制时用 boundary 单句说明缺少什么证据；不要重复总述或列调查过程。
+每项只用本项 refs 的事实。需要交代限制时用 boundary 单句说明缺少什么证据或什么尚未确认，句中只用逗号，不用分号或换行。不重复总述或列调查过程。
 只有在同一执行中能从多帧顺序看出问题分布时才选择 show_timeline。时序和量值由程序从引用中投影。
 仅返回 JSON {"overview":"总述","items":[{"index":0,"title":"问题标题","text":"证据与解释","boundary":"可选"}],"show_timeline":false}。
 """, data, writer, large=True)

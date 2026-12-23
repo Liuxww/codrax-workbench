@@ -527,6 +527,7 @@ def test_single_version_caps_summaries_and_keeps_all_statistics(tmp_path,monkeyp
             html=evidence['summary_html']
             assert html.startswith('<section><h2>操作总结</h2>')
             assert f'共 {row["target_count"]} 帧丢帧' in html
+            assert 'single-version-themes' not in html and '优先查' not in html
             statistics_html=statistics['html']
             assert '测试任务执行覆盖' in statistics_html and '预分析根因统计' in statistics_html
             assert '基线丢帧' not in statistics_html and '基线影响' not in statistics_html
@@ -719,8 +720,9 @@ def test_single_version_resources_are_visible_in_their_finding(monkeypatch):
                 caliber='阻塞时长', sample=sample)
     monkeypatch.setattr(single, '_sample_text', lambda sample: '代表帧 Vsync ID 7')
     html = single._render(dict(total_frames=1, complete=True, unexplained_frames=0,
-                               findings=[item, dict(item, title='另一问题')]),focus=[])
-    assert '<details' not in html and html.count('同帧资源证据') == 1
+                               findings=[item, dict(item, title='另一问题')]))
+    assert '查看问题与发生阶段明细' in html and html.count('同帧资源证据') == 1
+    assert 'single-version-themes' not in html and '优先查' not in html
     assert '发生阶段（代表帧）' in html and '操作开始后 0 ms 至 10 ms' in html
     assert '具体阶段待定位' in html and '布局完成' not in html
     assert html.index('主线程 I/O') < html.index('同帧资源证据') < html.index('另一问题')
@@ -769,7 +771,8 @@ def test_single_version_trace_conclusion_does_not_require_saved_io_root():
 
 @pytest.mark.parametrize('rewrite',[False,True])
 def test_single_version_model_groups_references_without_rewriting_evidence(tmp_path,monkeypatch,rewrite):
-    context,result=setup(tmp_path,[0])
+    from perfsage.vnext import operation_summary
+    context,result=setup(tmp_path,[0],executables=0)
     result['report_layout']=dict(has_baseline=False)
     row=result['findings'].rows[0]
     result['findings'].rows=[row]
@@ -781,29 +784,31 @@ def test_single_version_model_groups_references_without_rewriting_evidence(tmp_p
     previews=[]
     def publish(result, *, finished):
         assert finished==0
-        mode='deterministic' if rewrite else 'langchain'
+        mode='deterministic' if rewrite else 'langchain_verified_operations'
         assert result['overview']['agent_version_summary']['generation_mode']==mode
         previews.append(result)
     async def compose(settings,prompt,evidence,check,**kwargs):
         if isinstance(evidence,list):
             return dict(requests=[])
+        if kwargs.get('copy_repair'):
+            assert rewrite and set(evidence)=={'overview'}
+            return dict(overview='影响 9 帧。')
         if evidence.get('phase')=='first':
             attempts.append('operation')
-            ref = next(ref for ref,fact in evidence['facts'].items() if '原始已保存丢帧计数' in fact['observation'])
-            return dict(overview='影响 9 帧。' if rewrite else '已有保存的丢帧计数。',
-                        overview_refs=[ref],items=[])
-        section, = evidence['sections']
-        attempts.append(section['section'])
-        assert '流程从第 2 步开始' in prompt
-        assert kwargs['request_seconds']==1200
-        item, = section['facts']
-        assert item['frames']==1 and 'layout' in item['points']
-        topic, = section['topics']
-        focus=dict(topic=topic['topic'],title='',text=topic['draft'])
+            assert settings['operation_harness']=='langgraph'
+            ref = next(ref for ref,fact in evidence['facts'].items() if '原始已保存丢帧计数' in fact.get('observation',''))
+            return kwargs['agent_validator'](dict(overview='影响 9 帧。' if rewrite else '已有保存的丢帧计数。',
+                        overview_refs=[ref],items=[],outline=dict(angle='执行覆盖',lead_ref=ref,lead_scope='single_side')))
+        pytest.fail('single version should not request the legacy editor')
+    async def version(settings,facts,prior,check,catalog):
+        attempts.append('version')
+        assert catalog['single_version']
+        ref=next(ref for ref,fact in facts.items() if 'layout' in str(fact))
         if rewrite:
-            focus['text']+='影响 9 帧'
-        return dict(sections=[dict(section=section['section'],paragraphs=[focus])])
+            return dict(evidence_error='影响 9 帧缺少证据')
+        return dict(overview=dict(text='布局负载',refs=[ref]),items=[])
     monkeypatch.setattr(summary_agent,'request_operation_json',compose)
+    monkeypatch.setattr(operation_summary,'request_version_findings',version)
     summary=ops.add_summaries(context,result,on_progress=publish)['overview']['agent_version_summary']
     assert len(previews)==1
     assert '涉及 1 帧，函数独占 Running累计 9 ms' in summary['html']
@@ -811,8 +816,8 @@ def test_single_version_model_groups_references_without_rewriting_evidence(tmp_p
     assert '<ol class="summary-problems">' in summary['html']
     assert '</strong><p>' in summary['html']
     assert '<strong>关键证据</strong>' not in summary['html'] and '<strong>查证断点</strong>' not in summary['html']
-    assert summary['generation_mode']==('deterministic' if rewrite else 'langchain')
-    assert attempts.count('version')==(3 if rewrite else 1)
+    assert summary['generation_mode']==('deterministic' if rewrite else 'langchain_verified_operations')
+    assert attempts.count('version')==1
     assert 'operation' in attempts
     [preview_row]=previews[0]['overview']['operation_comparison']['rows']
     revision=preview_row['operation_evidence']['operation_summary']

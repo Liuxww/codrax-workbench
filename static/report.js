@@ -883,7 +883,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         'AssetManager.java:639':'AssetManager.java锁竞争'};
       const firstRank=core?Math.min(...revision.items.filter(item=>!secondary.has(item)).map(rank)):-1;
       const ordered=revision?.reading_order?.map(i=>revision.items[i])||[...(revision?.items||[])];
-    const items=ordered.sort((a,b)=>rank(a)-rank(b)).map(item=>{
+      if(!revision?.impact_ordered)ordered.sort((a,b)=>rank(a)-rank(b));
+    const items=ordered.map(item=>{
         const table=item.evidence_table;
         const priority=priorities.includes(item.priority)?item.priority:'';
         const detail=!table&&item.evidence_detail?'<p>'+esc(item.evidence_detail)+'</p>':'';
@@ -958,11 +959,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             const split=annotated.match(/^(.+?)(涉及 \d+ 个目标丢帧)，(其中 .+?)(（配对样本中基线 .+）)?$/);
             const scope=split?split[2]+(split[4]||''):parts?.[2]||
               (counts&&!/(?:涉及(?:目标)?|影响)\s*\d+\s*(?:个)?(?:丢)?帧/.test(headline)?(hasBaseline?counts:'涉及 '+rows[0][1]):'');
-            const meta=[category,scope].filter(Boolean).join('　·　');
+            const meta=[category,item.impact_scope?'':scope].filter(Boolean).join('　·　');
             const heading=split?split[1]+'，'+split[3].replace(/^其中 /,''):parts?.[1]||annotated;
             const issueHeading=item.new_issue
               ?'<em class="op-new-issue">新增</em>'+esc(heading.replace(/^新增\s*|\s*(?:新增|增加)$/g,'')+item.impact_scope)
-              :esc(heading+(item.impact_scope?(item.new_issue===false?'':' · ')+item.impact_scope:''));
+              :esc(heading+(item.impact_scope||''));
             const proof=(explanation&&item.text!==explanation?'<p>'+esc(item.text)+'</p>':'')+evidence+chart+renderOperationStory(revision,item)+domain;
             const shared=(story?.repeated_locks||[]).filter(group=>revision.items[group.issues[0]]===item).map(group=>{
               const names=group.issues.map(i=>revision.items[i].title.split('（')[0]).join('和');

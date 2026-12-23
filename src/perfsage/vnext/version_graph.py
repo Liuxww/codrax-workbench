@@ -51,6 +51,9 @@ SINGLE_PLAN = """你负责单版本性能调查。没有基线。检查全部操
 
 SINGLE_PRIORITY = """
 这是单版本，无版本差值。先比较已核实的帧内瓶颈和证据强度，再看同口径复现、影响范围与反例。
+操作小结提供调查结论。版本正文、标题和限制说明中的每个数值都须能在本项 refs 对应的 facts 中逐一查到。
+同一问题涉及多个操作时，逐个核对操作和数值的归属。引用不足时只写定性结论，不从其他条目借用数字。
+代表帧写成“VSync 编号的……”或“在 VSync 编号中……”，编号后面不加“帧”。只有影响范围才写“涉及 N 帧”。
 不能按累计时长或出现次数直接排序。跨操作结论逐个引用相应证据；局部问题可独立成项。
 代表帧归因只适用于该帧。逐帧函数核验不能代替完整归因。区分实测、估算、关联观察和未覆盖样本。
 每项 reason 说明为何值得优先排查，limit 说明该判断的实际边界。"""
@@ -105,7 +108,8 @@ async def investigate(model, prompt, evidence, invoke, check):
     decisions_prompt=DECISIONS if not single else """
 checklist 中每条 D 操作发现都要独立处置，只用该条 refs 核对工作、阶段、帧和口径。
 按终稿 items 位置从 1 开始，合并填对应位置，暂缓填 0，理由说明具体证据或缺口。
-decisions 格式为 [["D1",1,"相同工作已核实"],["D2",0,"仅见局部线索"]]。每个 D 恰好一次。"""
+decisions 为三元组数组，每个元素依次是原 D 编号字符串、终稿位置整数、非空理由字符串。
+每个 D 恰好一次。一个操作发现涉及多种机制、无法整体对应单一版本问题时，填 0 并说明缺口，不得漏项或一项多投。"""
     findings={item['decision_key']:dict(item,operation=group['operation'],**decision_scope(item,facts))
               for group in evidence['prior'] for item in group['findings']}
     leads={item['refs'][0] for item in findings.values()}
@@ -295,6 +299,8 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
             repeated=[positions for positions in primaries.values() if len(positions)>1]
             if repeated:
                 instruction+=f'草稿中这些条目首证据 topic 重复（条目序号、首引用）{repeated}。每组只能保留一条，必须在 revised 中按主题归并，核对操作差距、引用和终稿编号。'
+        if single and checklist:
+            instruction+=f'本轮 decisions 必须逐一覆盖 {list(checklist)}，共 {len(checklist)} 条。'
         review=await ask(instruction,**background,draft=draft,checklist=checklist,unavailable_refs=unavailable,
                          facts={r:facts[r] for r in inspected})
         result=review.get('revised') or state['draft']
@@ -335,7 +341,8 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
         for batch,details in decision_pages(pending,facts,INPUT_BYTES-byte_size(final)-128):
             try:
                 reply=await ask('只核实 checklist 中各项与 final 的关系，不重写版本结论。'
-                                '返回 JSON {"decisions":[]}。'+decisions_prompt,
+                                '返回 JSON {"decisions":[]}。'+decisions_prompt+
+                                (f'单版本复核必须严格使用原编号 {list(batch)}，共 {len(batch)} 条。' if single else ''),
                                 final=final,checklist=batch,facts=details)
             except Exception as error:
                 if getattr(error,'status_code',None)!=402:
@@ -459,7 +466,7 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
                 '总述用一句简短中文，不列数字或编号。'
                 '保留原意和证据边界。不得替换成其他样本的数字或增加新结论。'
                 'reason 和 limit 只写定性短句，不写数字。每个键都必须返回，不能漏掉单独的字段。'
-                '返回原键到修订后完整短句的 JSON 对象，如 {"2.limit":"仅核实了部分样本。"}。'
+                f'返回扁平 JSON 对象，键必须逐字使用 {list(edits)}，每个值为该字段修订后的完整短句。'
                 '对于 N.issue，返回含 title、text、reason、limit、claim、refs 的完整对象。保持首引用和问题不变，'
                 '若 original 为数组，按首项的优先级合成一项，保留各项首引用，不跨场景合计。'
                 'N.issue 的 text 必须压缩到 90 字以内，只举一个操作的一组数据，其他操作用一句话交代趋势与反例。'

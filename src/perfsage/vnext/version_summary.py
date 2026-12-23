@@ -518,7 +518,7 @@ def _saved_slow_points(operations, citations, *, supporting=None):
             '<p>各项按两侧实际涉及的帧分别统计。累计差受帧数影响，不能当作单帧差值。参考窗口只说明样本表现。</p></section>')
 
 
-def published_operation_findings_html(operations, counts, *, citations=None):
+def published_operation_findings_html(operations, counts, *, citations=None, single=False):
     """An unranked excerpt of saved judgments for the fallback disclosure."""
     from html import escape
     from .operation_summary import _preanalysis_roots, version_operation_findings
@@ -551,7 +551,7 @@ def published_operation_findings_html(operations, counts, *, citations=None):
         sections.append(f'<div class="slow-title"><strong>操作小结</strong>{link}</div><p>{findings[0]}</p>'+
                         (f'<ul>{details}</ul>' if details else ''))
     evidence=[]
-    table=_saved_slow_points(operations,evidence,supporting=supporting.values())
+    table='' if single else _saved_slow_points(operations,evidence,supporting=supporting.values())
     if citations is not None:
         for item in evidence:
             for source in citations:
