@@ -43,7 +43,7 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
     querySelector:()=>null,addEventListener(name,handler){if(name==='DOMContentLoaded')domReady.push(handler);},readyState};
   const messages=[];
   const context=vm.createContext({document,URLSearchParams,parent:{postMessage:data=>messages.push(data)},
-    location:{hash:initial,search:sandboxed?'?feedback=1&load_id=online'+(jump?'&issue_side=baseline&issue_index=21&issue_key=unpaired-21':''):''},history:{replaceState(){
+    location:{hash:initial,search:sandboxed?'?feedback=1&frame_chat=1&load_id=online'+(jump?'&issue_side=baseline&issue_index=21&issue_key=unpaired-21':''):''},history:{replaceState(){
     if(sandboxed)throw Object.assign(new Error('Sandboxed document has an opaque origin'),{name:'SecurityError'});
   }},window:{addEventListener(){}},REPORT_DATA:{overview:{issue_list:[
     {root_cause:'CPU busy',app_name:'app',representative_frame_keys:['saved-frame'],main_atom_operations:[
@@ -87,6 +87,7 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
   assert.equal((nodes.get('frameList').innerHTML.match(/class="frame-card"/g)||[]).length,1);
   assert.match(nodes.get('frameList').innerHTML,/40/);
   const detail=nodes.get('frameList').innerHTML;
+  assert.equal(detail.includes('对此帧提问'),sandboxed);
   assert.doesNotMatch(detail,/data-frame-thumbnail|<svg/);
   assert.match(detail,/已完成调查，但未提交结构化根因/);
   assert.match(detail,/codrax agent 分析结果/);
@@ -253,6 +254,9 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
     assert.equal(message.frame.side,'baseline');
     assert.equal(message.frame.index,21);
     assert.equal(message.frame.key,'unpaired-21');
+    await nodes.get('frameList').listeners.click({target:{closest:s=>s==='[data-chat-card]'?{dataset:{chatCard:'1'}}:null}});
+    assert.equal(messages.at(-1).type,'perfsage.frame-chat');
+    assert.deepEqual(messages.at(-1).frame,message.frame);
   }
   assert.equal((nodes.get('frameList').innerHTML.match(/class="frame-card"/g)||[]).length,5);
   assert.doesNotMatch(nodes.get('frameList').innerHTML,/data-frame-thumbnail|<svg/);

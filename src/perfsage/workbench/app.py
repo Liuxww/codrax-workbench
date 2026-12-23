@@ -509,10 +509,30 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         actor=user(request,True)
         value=getattr(request.state,'unified_value',None)
         if value is None:
-            value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context','skill','has_analysis_draft','continue_preanalysis'),('message',))
+            value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context','skill','has_analysis_draft','continue_preanalysis','report_frame'),('message',))
         if not isinstance(value.get('has_analysis_draft',False),bool):
             raise WorkbenchError('invalid_assistant_context')
         message,history=agent_runtime.validate_message(value)
+        if 'report_frame' in value:
+            from .chat_intent import Decision
+            from .report_frame_table import card_reference
+            keys=('revision','section','side','index')
+            card=fields(value['report_frame'],keys,keys)
+            job_id=value.get('selected_job_id')
+            if (not isinstance(job_id,str) or not isinstance(card['revision'],str)
+                    or not re.fullmatch('[a-f0-9]{64}',card['revision'])
+                    or card['section'] not in ('report','harmony','guest') or card['side'] not in ('target','baseline')
+                    or type(card['index']) is not int or not 0<=card['index']<10**10):
+                raise WorkbenchError('invalid_frame',message='帧定位信息不完整，请刷新报告。')
+            resource(request,'jobs',job_id,'report.read')
+            use_workspace=bool(agent_config.get('report_harness'))
+            if use_workspace:
+                request.state.workspace_scope={job_id}
+            else:
+                request.state.chat_intent=Decision('report',message,job_id)
+            request.state.agent_value=dict(message=message,history=history,mode='task' if use_workspace else 'inquiry',selected_job_id=job_id,
+                                           frame_excerpt=card_reference(**card))
+            return await agent_chat_reply(request,stream=stream)
         if value.get('continue_preanalysis') is True:
             job_id=value.get('selected_job_id')
             if not isinstance(job_id,str) or not re.fullmatch(JOB_ID,job_id) or value.get('attachment_ids'):
@@ -1358,12 +1378,12 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                         if workspace_turn:
                             handlers['read_analysis']=read_analysis
                             if discover:handlers['list_jobs']=list_jobs
-                            if method:handlers.pop('prepare_task')
+                            if method or 'frame_excerpt' in value:handlers.pop('prepare_task')
                             if selected_job and not attachment_ids:
-                                handlers['investigate_frame']=investigate_frame
+                                if 'frame_excerpt' not in value:handlers['investigate_frame']=investigate_frame
                                 if not method:
                                     handlers.update(query_frame_trace=query_frame_trace,query_trace_windows=query_trace_windows)
-                            handlers['start_investigation']=start_investigation
+                            if 'frame_excerpt' not in value:handlers['start_investigation']=start_investigation
                     if selecting:handlers['investigate_frame']=investigate_frame
                 elif selecting:
                     handlers['request_frame_investigation']=request_frame_investigation
@@ -1379,6 +1399,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             mcp_available=bool(servers and not method and re.search('mcp',message,re.I)),
                             previous_question=prior.get('question',''),references=prior.get('references',[]))} if workspace_turn else {}),
                         **({'report_only':True,'intent_focus':decision.focus} if decision else {}),
+                        **({'report_frame':(selected_job,value['frame_excerpt'])} if 'frame_excerpt' in value else {}),
                         **({'mechanism_sample':True} if mechanism else {}),
                         **({'analysis_method':method} if method else {}))
                 else:

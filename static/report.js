@@ -3656,6 +3656,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
             <h2>${i.interval_label?`区间：${esc(i.interval_label)}`:`帧 ID：${esc(frameDisplayName(i,idx))}`}</h2>
               ${badge}${priorityBadge}
               <button type="button" class="pager-btn replay-open" data-replay-frame="${index}">▷ 用户操作回放</button>
+              ${typeof feedbackLoad!=='undefined' && feedbackLoad && feedbackParams.has('frame_chat') ? `<button type="button" class="pager-btn" data-chat-card="${index}">对此帧提问</button>` : ''}
               ${frameMechanismBadges(i.target)}
               ${frameMechanismBadges(activeBaseline?.baseline||i.baseline, '基线 · ')}
           </div>
@@ -3744,13 +3745,14 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       return;
     }
     const feedback=event.target.closest('[data-feedback-card]');
-    if(feedback && feedbackLoad){
-      const item=visibleFrames[Number(feedback.dataset.feedbackCard)];
+    const chat=event.target.closest('[data-chat-card]');
+    if((chat || feedback) && feedbackLoad){
+      const item=visibleFrames[Number(chat?.dataset.chatCard??feedback.dataset.feedbackCard)];
       const side=frSide?.value||'target';
       const section=document.querySelector('[data-app-platform][aria-pressed="true"]')?.dataset.appPlatform||'report';
-      parent.postMessage({type:'perfsage.frame-feedback',load_id:feedbackLoad,
+      parent.postMessage({type:chat?'perfsage.frame-chat':'perfsage.frame-feedback',load_id:feedbackLoad,
         frame:{section,side,index:items.indexOf(item),key:item.frame_key},
-        label:[side==='baseline'?'基线帧':'目标帧',frameDisplayName(item),item.test_scene_name,item.atom_scene_operation].filter(Boolean).join(' · ')},'*');
+        label:[side==='baseline'?'基线帧':'目标帧',item.interval_label||frameDisplayName(item),item.app_name,item.test_scene_name,item.atom_scene_operation].filter(Boolean).join(' · ')},'*');
       return;
     }
     const tab=event.target.closest('[data-candidate-card]');

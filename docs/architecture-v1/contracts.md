@@ -1480,6 +1480,16 @@ read_analysis 用于快速定位。查询明细时加 search 或 path，由 Pyth
 
 ## 对话自主选择报告帧并复用 Trace 调查
 
+在线报告右下角常驻的 Codrax 助手默认展开，仅支持收起和展开。同源嵌入工作台对话页，复用会话、附件、工具进度和操作确认。默认关联当前报告，新对话可以独立于报告。
+受沙箱隔离的报告通过“对此帧提问”将帧上下文交给外层报告页，外层校验来源和本次加载标识后，仅向同源助手传递。用户发送帧问题后调用
+`POST /api/workbench/v1/chat`。每轮携带 `selected_job_id`、`message`、本帧的
+`history` 和 `report_frame={revision,section,side,index}`。revision 为发布报告 SHA256，
+section 为 report（单平台，包括安卓）、harmony 或 guest，side 为 target 或 baseline，
+index 是原始 items 或 baseline_items 的零基序号。候选预览、排序和翻页不改变所选卡片。
+服务端按 report.read 重新读取该卡引用，返回可补读的 card_path。失效或缺失时停止，
+不按同号帧替代。优先读取已保存的具体解释、调用和依赖证据。启用统一对话时保留原有授权内的
+只读窗口查询，遵守用户限定的证据范围。仅选帧调查禁用任务操作和外部调查委派。对话按工作台现有规则保存，帧定位仅在当前页面按会话保留。切回报告对话时不携带帧定位。
+
 启用统一对话、已选任务且没有附件或个人方法时，对话 Agent 自行决定如何查报告、
 取样及继续核验。该入口不发起操作总结、不写回结论，不修改主 Agent 的规划和原生根因规则。
 

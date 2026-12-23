@@ -322,6 +322,26 @@ def _frame_causes(row,vsync):
             if len(cause['wait_intervals_ns'])>40:windows[-1]+='（仅列前四十段）'
         if cause.get('evidence_details'):
             line+=' '+str(cause['evidence_details'])
+        # The published headline can hide a nested native lock explanation.
+        # Keep monitor metadata separate from scheduler wakeup attribution.
+        for detail in cause.get('merged_explanations') or ():
+            if not detail.get('lock_events'):continue
+            extra=f"第 {len(lines)+1} 条补充调查："+str(detail.get('evidence') or '')
+            if detail.get('wait_intervals_ns'):
+                extra+=' 实际阻塞区间（ns，前五段）'+'、'.join(
+                    f"[{w['start_ns']}, {w['end_ns']})" for w in detail['wait_intervals_ns'][:5])
+            for event in detail['lock_events'][:5]:
+                caller=(event.get('blocking_from') or '未记录').partition('(')[0].rsplit(' ',1)[-1]
+                extra+=(f" 标记起点 {event['start_ns']} ns，等待方调用 {caller}，"
+                        f"owner 标记 {event.get('owner_reported_name') or '未记录'}（原始 ID {event.get('owner_reported_id') or '未知'}）。")
+            for peer in detail.get('blocking_chain') or ():
+                result=peer.get('result') or {}
+                if peer.get('owner_source')!='wakeup_edge' or result.get('thread_id')!=peer.get('thread_id'):continue
+                states=result.get('states_ns') or {}
+                extra+=f" 唤醒关联调度 TID {peer['thread_id']}，不证明与 owner 标记 ID 直接映射。"
+                for state in ('running','runnable'):
+                    if state in states:extra+=f" {state} {_milliseconds(states[state])}"
+            windows.append(re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]',extra))
         for core in info.get('top_occupants_by_cpu',()):
             if core['threads']:
                 line+=f" CPU {core['cpu']} 占用样例 "+'、'.join(

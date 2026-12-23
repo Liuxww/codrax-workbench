@@ -27,6 +27,26 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 #feedback-form .row{justify-content:flex-end}
 #feedback-error{color:#a13624}
 #feedback-error:empty{display:none}
+#report-assistant{position:fixed;z-index:30;right:16px;bottom:16px;width:min(460px,calc(100vw - 32px));height:min(610px,78dvh);background:white;border:1px solid var(--border);border-radius:18px;box-shadow:0 8px 36px #16294329;display:flex;flex-direction:column;overflow:hidden}
+#report-assistant>.row{flex:none;gap:8px;padding:10px 14px;border-bottom:1px solid #eee}
+#report-assistant-title{font-size:15px;margin-right:auto}
+#report-assistant-toggle,.report-embed #assistant-tools button{font-size:12px;padding:5px 9px;border-radius:9px}
+#report-assistant.collapsed{width:auto;height:auto}
+#report-assistant.collapsed iframe{display:none}
+.report-embed #workspace{display:block}
+.report-embed>.account-menu,.report-embed>header,.report-embed .sidebar-brand,.report-embed .workspace-sidebar nav,.report-embed .sidebar-help,.report-embed #assistant-panel[data-empty] .assistant-heading{display:none}
+.report-embed .workspace-sidebar{display:none;position:fixed;inset:0 auto 0 0;width:min(300px,95vw);padding:12px;margin:0;border:0;box-shadow:4px 0 24px #0002}
+.report-embed .workspace-sidebar:popover-open{display:flex}
+.report-embed #assistant-tools{display:flex;align-items:center;gap:6px;padding:8px 12px;flex-shrink:0}
+.report-embed #assistant-tools button{white-space:nowrap;color:#454545}
+.report-embed #assistant-tools #assistant-scope{min-width:0;overflow:hidden;text-overflow:ellipsis;margin-right:auto;color:#24558b;background:#eff5fb;border-color:transparent}
+.report-embed #assistant-panel[data-empty=true] .assistant-messages{flex:1;overflow:auto;margin:0;justify-content:center}
+.report-embed #assistant-panel[data-empty=true] .chat-composer{margin:0 auto}
+.report-embed .chat-welcome h2{font-size:21px}
+.report-embed .chat-main .assistant-messages{padding:12px 16px}
+.report-embed .chat-main .chat-composer{max-height:65dvh;overflow:auto}
+.report-embed .chat-prose :is(h2,h3,h4){font-size:16px}
+.report-embed .chat-prose :is(th,td){max-width:260px;padding:6px;font-size:13px}
 #issue-filter{margin:0 0 20px;gap:10px;flex-wrap:wrap}
 #issue-filter input{flex:1 1 260px}
 #issue-filter select,.issue-card select{width:auto}

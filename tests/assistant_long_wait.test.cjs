@@ -15,6 +15,7 @@ function setup(timeout) {
       return {ok:true,status:200,headers:{get:()=>null},body};
     }};
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/perfsage/workbench/web/chat-text.js'),'utf8'),context);
   vm.runInContext(source.slice(source.indexOf('async function request('),source.indexOf('\nfunction serviceError(')),context);
   const owner=new AbortController();
   const result=context.request('/chat',{method:'POST',signal:owner.signal,timeout_ms:timeout,

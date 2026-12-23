@@ -83,6 +83,7 @@ def test_published_trace_and_download(tmp_path):
         assert "connect-src 'none'" in response.headers['content-security-policy']
         assert response.headers['cache-control'] == 'private, no-store'
         compact = body(response)
+        assert compact.count('对此帧提问'.encode()) == 1
         assert b'id="codrax-frame-evidence-0"' not in compact
         assert b'"frame_key":"single255"' in compact
         for side in ['frame','baseline']:
@@ -121,6 +122,19 @@ def test_mixed_platform_ids_are_local(tmp_path):
         assert html.count(b'data-app-platform="') >= 2
         assert f'"frame_key":"{key}0"'.encode() in html
         assert json.loads(body(read(view=token(html),part='codrax-frame-evidence-0')))['label'] == key+'0'
+
+
+def test_old_feedback_template_gets_chat_only_in_online_view(tmp_path):
+    path = tmp_path/'saved.html'
+    original = render('saved')
+    old = re.sub(rb'[^\n]*data-chat-card="\$\{index\}"[^\n]*',b'',original)
+    old = old.replace(b"chat?'perfsage.frame-chat':'perfsage.frame-feedback'",b"'perfsage.frame-feedback'")
+    path.write_bytes(old)
+    store = SimpleNamespace(online_report_reads=ArtifactReadCache())
+    html = body(online_view(store,path,request(frame_chat='1'),artifacts.ONLINE_REPORT_HEADERS))
+    assert html.count('对此帧提问'.encode()) == 1
+    assert b"type:'perfsage.frame-chat'" in html
+    assert path.read_bytes() == old
 
 
 def test_unknown_template_keeps_original(tmp_path):

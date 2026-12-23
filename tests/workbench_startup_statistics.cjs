@@ -11,7 +11,7 @@ const node=(tag,text)=>new Element(tag,text);
 const button=(text,fn)=>{const element=node('button',text);element.addEventListener('click',fn);return element;};
 const text=element=>String(element.textContent||'')+element.children.map(text).join(' ');
 const source=fs.readFileSync(process.argv[2] || 'src/perfsage/workbench/web/app.js','utf8');
-const start=source.indexOf('function statisticsColumns('),end=source.indexOf('\nfunction chatInline(',start);
+const start=source.indexOf('function statisticsColumns('),end=source.indexOf('\nasync function copyChatMessage(',start);
 assert(start>=0 && end>start);
 const context=vm.createContext({node,button,document:{createElementNS:(_,tag)=>node(tag)},
   Blob,URL,URLSearchParams,console,API:'/api',openAssistantJob(){},setTimeout(){}});

@@ -9,6 +9,10 @@ import ijson
 from .report_document import _blocks, _PRIVATE
 
 
+def card_reference(revision, section, side, index):
+    return f"{revision}:-5{int(side == 'baseline')}{('report','harmony','guest').index(section)}{index:010d}"
+
+
 def _cards(data, side, check, charge):
     collection = 'items' if side == 'target' else 'baseline_items'
     for root, kind, start, end in _blocks(data, check):
@@ -66,7 +70,7 @@ def query_cards(path, report, query, excerpt_id, check, charge):
     try:
         with path.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
             for root, index, card in _cards(data, side, check, charge):
-                key = f"{report['sha256']}:-5{int(side == 'baseline')}{('report','harmony','guest').index(root)}{index:010d}"
+                key = card_reference(report['sha256'], root, side, index)
                 if excerpt_id and key != excerpt_id:
                     continue
                 # The baseline-only tab renders its own rows in the target slot too.
@@ -93,8 +97,9 @@ def query_cards(path, report, query, excerpt_id, check, charge):
                 other = delta = None
                 label = '目标' if side == 'target' else '基线'
                 text = f"{platform} {fields['application']} {fields['operation']}｜{cause}"
-                for name, item in [(label, frame)] + ([('匹配基线', baseline)] if paired else []):
-                    if name == '匹配基线':
+                peer_label = '仅供参考的基线' if match.get('reference_only') else '匹配基线'
+                for name, item in [(label, frame)] + ([(peer_label, baseline)] if paired else []):
+                    if name == peer_label:
                         evidence, values = _measurements(item, cause)
                         other = values.get(metric)
                     text += (f"｜{name} {item.get('source_id')} VSync {item.get('vsync_id')} "
@@ -102,11 +107,20 @@ def query_cards(path, report, query, excerpt_id, check, charge):
                 if side == 'target' and not paired:
                     text += '｜未匹配基线'
                 text = _PRIVATE.sub('[路径省略]', text)
+                if excerpt_id and causes:
+                    # The card headline can be only an impact value. Keep the saved
+                    # explanation with the same reference and leave details queryable.
+                    for detail in causes[0].get('merged_explanations') or []:
+                        evidence = _PRIVATE.sub('[路径省略]', detail.get('evidence') or '')
+                        if evidence and evidence not in text and len(text)+len(evidence)+6 <= 1600:
+                            text += '｜本帧补充：'+evidence
                 if len(text) > 1600:
                     return dict(result, status='incomplete', message='帧证据过长，请按原文路径核验。')
                 excerpt = dict(excerpt_id=key, text=text)
                 if excerpt_id:
-                    return dict(result, status='ready', excerpts=[excerpt])
+                    collection = 'items' if side == 'target' else 'baseline_items'
+                    return dict(result, status='ready', excerpts=[excerpt],
+                                card_path=f'{root}.frame.{collection}.{index}')
                 group_key = (platform, fields[group])
                 groups[group_key] += 1
                 if value is not None and other is not None:

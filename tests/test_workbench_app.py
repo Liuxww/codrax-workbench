@@ -568,6 +568,7 @@ def test_ui_is_frozen_until_restart(tmp_path,monkeypatch):
     (web/'user-guide.html').write_text('old user guide')
     (web/'report.html').write_text('old report page')
     (web/'report.js').write_text('old report script')
+    (web/'chat-text.js').write_text('old chat renderer')
     monkeypatch.setattr(ui_assets,'__file__',str(root/'ui_assets.py'))
     release,html,assets=ui_assets.load_ui()
     (web/'app.js').write_text('new script')

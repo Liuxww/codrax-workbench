@@ -70,16 +70,16 @@ async function checkReportPlatform() {
   control('feedback-form').reset=()=>{};
   reportFrame.contentWindow={};
   const viewer={
-    URLSearchParams,crypto:require('node:crypto').webcrypto,location:{hash:''},
+    URLSearchParams,TextEncoder,TextDecoder,AbortController,crypto:require('node:crypto').webcrypto,location:{hash:'',origin:'http://testserver'},
     document:{body:{dataset:{artifact:'published',job:'job',project:'p',revision:'saved'}},
-      getElementById:control,createElement:tag=>new Element(tag)},
+      getElementById:control,createElement:tag=>new Element(tag),createTextNode:value=>Object.assign(new Element('#text'),{textContent:value})},
     window:{addEventListener:(key,handler)=>windowListeners[key]=handler},
     fetch:async url=>{
       assert.equal(url,'/api/workbench/v1/jobs/job/evidence/test%2Fid');
       return {ok:true,json:async()=>({summary:{name:'Trace'},allowed_actions:['download'],asset_id:'source'})};
     }
   };
-  vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'report.js'),'utf8'),viewer);
+  for(const file of ['chat-text.js','report.js'])vm.runInNewContext(fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),file),'utf8'),viewer);
   const firstReportUrl=new URL(reportFrame.src,'http://testserver');
   assert.equal(firstReportUrl.pathname,'/api/workbench/v1/artifacts/published/online');
   assert.equal(firstReportUrl.searchParams.get('viewer'),'compact');
@@ -147,6 +147,32 @@ async function checkReportPlatform() {
   await control('feedback-form').listeners.submit({preventDefault(){}});
   assert.deepEqual(saved,{revision:'saved',category:'帧匹配',description:'核查',submitter:'张三',frame});
   assert(!control('feedback-dialog').open);
+  const panel=control('report-assistant'),view=control('assistant-view'),toggle=control('report-assistant-toggle');
+  const sent=[];
+  view.contentWindow={postMessage(data,origin){assert.equal(origin,'http://testserver');sent.push(JSON.parse(JSON.stringify(data)));}};
+  assert.equal(view.src,'/?report_assistant=1');
+  panel.classList={toggle(key,value){this[key]=value;},contains(key){return this[key];}};
+  const ask={...message,type:'perfsage.frame-chat'};
+  const ready={type:'codrax.assistant-ready'};
+  await receiveReportMessage(ready,reportFrame.contentWindow,viewer.location.origin);
+  await receiveReportMessage(ready,view.contentWindow,'null');
+  assert.equal(sent.length,0);
+  await receiveReportMessage(ready,view.contentWindow,viewer.location.origin);
+  assert.deepEqual(sent.pop(),{type:'codrax.report-context',job:'job',selection:null});
+  toggle.listeners.click();
+  assert(panel.classList.collapsed);
+  await receiveReportMessage({...ask,load_id:'stale'});
+  assert(panel.classList.collapsed && !sent.length);
+  await receiveReportMessage(ask);
+  assert(!panel.classList.collapsed);
+  assert.deepEqual(sent.pop(),{type:'codrax.report-context',job:'job',selection:{frame:{revision:'saved',section:'harmony',side:'baseline',index:12},label:message.label}});
+  assert.equal(toggle.attrs['aria-expanded'],'true');
+  toggle.listeners.click();
+  toggle.listeners.click();
+  assert(!panel.classList.collapsed && !sent.length);
+  const layout=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'report.html'),'utf8');
+  assert.match(layout,/id="report-assistant-title">Codrax 助手/);
+  assert.doesNotMatch(layout,/assistant-close|frame-chat-close|id="report-assistant" hidden/);
 }
 async function checkChatCopy() {
   const raw='## 标题\n\n**原文**\n- 中文';
@@ -190,8 +216,11 @@ async function main() {
   assert.match(formHtml,/<option value="jank_event_sync" selected>雷达<\/option>/);
   assert.match(formHtml,/id="analysis-range-clear" type="button"/);
   const css=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'style.css'),'utf8');
+  assert.match(css,/#report-assistant\{[^}]*position:fixed/);
+  assert.doesNotMatch(css,/#report-assistant[^{}]*#report-frame\s*\{/);
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
+  run(fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'chat-text.js'),'utf8'));
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
   await checkReportPlatform();
   if(process.argv[3]==='--dataset-picker') {
@@ -1222,6 +1251,24 @@ async function main() {
   run("state.selectedJob='new-report-anchor'");await run('poll()');
   assert.equal(run('state.selectedJob'),'new-report-anchor');
   run('newAssistantConversation()');assert.equal(run('state.selectedJob'),null);
+
+  // A pin is scoped to one conversation. Returning to ordinary chat drops the frame and its history.
+  run(`reportJob='${manualJob}';selectReportContext({label:'目标帧',frame:{revision:'saved',section:'guest',side:'target',index:19}})`);
+  const pinned=run('state.assistantConversation');
+  await run("sendAssistant('谁在等锁？')");
+  assert.deepEqual(manualBody.report_frame,{revision:'saved',section:'guest',side:'target',index:19});
+  assert.equal(manualBody.selected_job_id,manualJob);
+  assert.deepEqual(manualBody.history,[]);
+  run('selectReportContext(null)');
+  await run("sendAssistant('查整份报告')");
+  assert.equal(manualBody.selected_job_id,manualJob);
+  assert(!manualBody.report_frame);
+  assert(!manualBody.history.some(item=>item.content==='谁在等锁？'));
+  run("selectReportContext({label:'目标帧',frame:{revision:'saved',section:'guest',side:'target',index:19}})");
+  assert.equal(run('state.assistantConversation'),pinned);
+  run("newAssistantConversation()");
+  await run("sendAssistant('介绍工作台')");
+  assert(!manualBody.report_frame && !manualBody.selected_job_id && !manualBody.history.length);
 
   // Real openAssistant -> tab -> close -> save -> send, with no critical handler stub.
   const reportJob='job-'+'d'.repeat(32),otherReportJob='job-'+'e'.repeat(32);

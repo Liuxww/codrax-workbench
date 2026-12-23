@@ -2462,6 +2462,8 @@
       "kind": "python",
       "implementation": "workbench/report_query_session.py",
       "members": [
+        "Report page embeds the same-origin workbench assistant. A sandboxed card selection adds optional per-conversation frame context. Collapse retains the live session.",
+        "POST /chat with report_frame uses report_frame_table.card_reference and agent_chat.reply to reopen the selected published card by revision, section, side and original index on each turn",
         "analyze_frames uses report_frame_table.query_cards over the sealed report and ReportReferences for paired row citations, ranked pages and follow-up scope",
         "read_report(search, path, offset) delegates to workbench/report_document.py for authorized published HTML text, platform JSON and lazy evidence with exact excerpt replay",
         "operation ranking and exact excerpt rereads use the published report SHA256 and reserved comparison ordinals",

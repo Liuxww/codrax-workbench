@@ -26,6 +26,14 @@
       <div class="row"><button type="button" id="feedback-cancel">取消</button><button class="primary" id="feedback-send">提交反馈</button></div>
     </form>
   </dialog>
+  <aside id="report-assistant" aria-labelledby="report-assistant-title">
+    <div class="row">
+      <img src="/web/codrax.svg?v={release}" width="22" height="22" alt="">
+      <h2 id="report-assistant-title">Codrax 助手</h2>
+      <button type="button" id="report-assistant-toggle" aria-expanded="true" aria-controls="assistant-view">收起</button>
+    </div>
+    <iframe id="assistant-view" title="Codrax 助手对话"></iframe>
+  </aside>
   <div id="report-loading" role="status">正在加载分析报告…</div>
   <iframe id="report-frame" title="分析报告" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe>
   <div id="evidence-status" role="status"></div>

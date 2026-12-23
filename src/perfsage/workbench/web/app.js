@@ -1,4 +1,6 @@
 const API = '/api/workbench/v1';
+const inReport=globalThis.location?.search==='?report_assistant=1' && window.parent!==window;
+let reportJob;
 const DEFAULT_JANK_MODE = 'jank_event_sync';
 const pageRelease = document.querySelector?.('meta[name="workbench-release"]')?.content;
 let releaseChanged = false, bootstrapPending = true, disconnected = false;
@@ -375,29 +377,14 @@ async function request(path, options = {}) {
   }
   if(options.listResponse && response.status===304) return {etag:options.headers?.['If-None-Match']};
   if(response.ok && options.onEvent && response.body?.getReader) {
-    const reader=response.body.getReader(),decoder=new TextDecoder();let pending='',result;
     const streamTimer=options.timeout_ms===null?null:setTimeout(()=>controller?.abort(),options.timeout_ms || 125000);
     options.signal?.addEventListener('abort',abort,{once:true});
     try {
-      while(true) {
-        const {value,done}=await reader.read();
-        pending+=decoder.decode(value || new Uint8Array(),{stream:!done});
-        if(pending.length>262144) throw serviceError('invalid_response','回答数据超过限制。');
-        let end;
-        while((end=pending.indexOf('\n'))>=0) {
-          const line=pending.slice(0,end);pending=pending.slice(end+1);if(!line.trim()) continue;
-          const event=JSON.parse(line);
-          if(event.type==='error') throw serviceError(event.error_code,event.message || '回答暂未完成。');
-          if(event.type==='result') result=event.result;else options.onEvent(event);
-        }
-        if(done) break;
-      }
-      if(!result) throw serviceError('invalid_response','回答连接中断，请重试；不会自动提交任务。');
-      return result;
+      return await readChatStream(response.body,options.onEvent,serviceError);
     } catch(error) {
       if(options.signal?.aborted) throw serviceError('assistant_cancelled','已停止生成，后台分析任务不受影响。');
       throw error;
-    } finally {if(streamTimer!==null) clearTimeout(streamTimer);options.signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});}
+    } finally {if(streamTimer!==null) clearTimeout(streamTimer);options.signal?.removeEventListener('abort',abort);}
   }
   let content;
   try {content=response.status===204?{}:await response.json();}
@@ -504,6 +491,7 @@ async function enter(session) {
   $('empty-project').hidden = state.projects.length > 0; $('project-content').hidden = !state.projects.length;
   if (state.projects.length) await selectProject(workspace.id);
   tab('assistant'); await loadSavedConversations();
+  if(inReport) window.parent.postMessage({type:'codrax.assistant-ready'},location.origin);
   if(globalThis.location?.hash==='#issues')openWorkbenchTab('issues');
 }
 async function selectProject(id) {
@@ -1869,9 +1857,7 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
   const provider='langchain';
   const chosen=!continuationJob && $('assistant-skills').activeSkill;
   if(!state.assistantConversation) {
-    const selectedJob=state.selectedJob;newAssistantConversation(provider);
-    const created=assistantConversations.find(item=>item.id===state.assistantConversation);
-    if(created && selectedJob) {created.selectedJob=selectedJob;state.selectedJob=selectedJob;}
+    newAssistantConversation(provider,state.selectedJob);
   }
   const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
   if(!conversation || conversation.busy) return;
@@ -1883,8 +1869,9 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
   if(chosen) setActiveSkill();
   conversation.provider=provider;
   const generation=state.generation;
+  const pin=conversation.reportFrame;
   conversation.lastUser=message;
-  if(conversation.title==='新对话') {conversation.title=message.slice(0,24);$('assistant-title').textContent=conversation.title;renderConversationList();}
+  if(conversation.title==='新对话') {conversation.title=(pin?pin.label+' · ':'').slice(0,32)+message.slice(0,24);$('assistant-title').textContent=conversation.title;renderConversationList();}
   openAssistant(true);
   if(continuationJob) assistantMessage('预分析结果已就绪，正在继续调查原问题。');
   else {
@@ -1912,7 +1899,9 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
     const streaming=typeof ReadableStream!=='undefined' && typeof TextDecoder!=='undefined';
     const result=await request('/chat'+(streaming?'':'?stream=false'),{
       method:'POST',signal:conversation.controller.signal,timeout_ms:null,
-      body:continuationJob?{message,history:conversation.history || [],selected_job_id:continuationJob,continue_preanalysis:true}:{message,...(conversation.analysisDraft?{has_analysis_draft:true}:{}),...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
+      body:pin && !frameContext && !continuationJob
+        ? {message,history:conversation.history,selected_job_id:reportJob,report_frame:pin.frame}
+        : continuationJob?{message,history:conversation.history || [],selected_job_id:continuationJob,continue_preanalysis:true}:{message,...(conversation.analysisDraft?{has_analysis_draft:true}:{}),...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled) return;
         if(event.phase==='allocated' || event.type==='investigation_log') {
@@ -1951,7 +1940,7 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
     result.tool_calls=result.tool_calls || [...toolCalls.values()];
     if(result.inquiry_context) {
       conversation.inquiryContext=result.inquiry_context;
-      conversation.selectedJob=result.report_job_id || null;
+      conversation.selectedJob=pin?reportJob:result.report_job_id || null;
       if(state.assistantConversation===conversation.id) state.selectedJob=conversation.selectedJob;
     }
     if(result.plan?.action==='chat' && result.plan.report_job_id) {
@@ -2314,6 +2303,29 @@ const assistantShortcuts = {'查看正在运行的任务':{action:'jobs',status:
 document.querySelectorAll('[data-assistant]').forEach(item => item.addEventListener('click',() => sendAssistant(item.dataset.assistant,assistantShortcuts[item.dataset.assistant])));
 // Persist only text and verified references, never DOM actions or file bytes.
 const assistantConversations=[];
+if(inReport) {
+  document.body.classList.add('report-embed');
+  $('workspace-sidebar').popover='auto';
+  $('assistant-tools').hidden=false;
+  $('assistant-start').addEventListener('click',()=>newAssistantConversation());
+  $('assistant-scope').addEventListener('click',()=>{
+    const item=assistantConversations.find(x=>x.id===state.assistantConversation);
+    if(!item?.reportFrame && state.selectedJob===reportJob) newAssistantConversation();
+    else selectReportContext(null);
+  });
+  window.addEventListener('message',event=>{
+    if(event.source!==window.parent || event.origin!==location.origin || event.data?.type!=='codrax.report-context')return;
+    reportJob=event.data.job;
+    if(event.data.selection) selectReportContext(event.data.selection);
+    else {state.selectedJob=reportJob; updateAssistantComposer();}
+  });
+}
+function selectReportContext(selection){
+  const key=JSON.stringify(selection?.frame);
+  const existing=assistantConversations.find(item=>item.selectedJob===reportJob && !item.archived && JSON.stringify(item.reportFrame?.frame)===key);
+  if(existing) selectAssistantConversation(existing.id);
+  else newAssistantConversation('langchain',reportJob,selection);
+}
 function updateConversationPresentation() {
   const populated=[...$('assistant-messages').children].some(x=>x.className!=='chat-welcome' && !x.hidden);
   $('assistant-panel').dataset.empty=String(!populated);
@@ -2397,56 +2409,6 @@ function renderStatistics(answer,data) {
   metric.addEventListener('change',()=>{sortKey=metric.value;descending=true;redraw();});filter.addEventListener('input',redraw);redraw();
 }
 // Render a bounded Markdown subset with DOM nodes, never model-provided HTML.
-function chatInline(parent,text) {
-  const pattern=/(\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\(([^\s)]+)\))/g;
-  let start=0,match;
-  while((match=pattern.exec(text))) {
-    if(match.index>start) parent.append(document.createTextNode(text.slice(start,match.index)));
-    if(match[2]) parent.append(node('strong',match[2]));
-    else if(match[3]) parent.append(node('code',match[3]));
-    else {
-      let url;try {url=new URL(match[5],location.origin);}catch {}
-      if(url && ['https:','http:'].includes(url.protocol)) {
-        const link=node('a',match[4]);link.href=url.href;link.rel='noopener noreferrer';link.target='_blank';parent.append(link);
-      } else parent.append(document.createTextNode(match[0]));
-    }
-    start=pattern.lastIndex;
-  }
-  if(start<text.length) parent.append(document.createTextNode(text.slice(start)));
-}
-function renderChatText(content,text,user=false) {
-  text=String(text ?? '');content.replaceChildren();content.dataset.rawText=text;
-  content.className=user?'chat-message-text':'chat-message-text chat-prose';
-  if(user) {content.textContent=text;return;}
-  const lines=text.replace(/\r\n/g,'\n').split('\n');let i=0;
-  const add=(tag,value,parent=content)=>{const item=node(tag);chatInline(item,value);parent.append(item);return item;};
-  const cells=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(x=>x.trim());
-  while(i<lines.length) {
-    const line=lines[i];
-    if(!line.trim()) {i++;continue;}
-    if(/^```/.test(line.trim())) {
-      const body=[];i++;while(i<lines.length && !/^```/.test(lines[i].trim())) body.push(lines[i++]);
-      const pre=node('pre');pre.append(node('code',body.join('\n')));content.append(pre);i++;continue;
-    }
-    if(line.includes('|') && i+1<lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i+1])) {
-      const wrap=node('div',undefined,'chat-table-wrap'),table=node('table'),head=node('thead'),row=node('tr');
-      cells(line).forEach(value=>add('th',value,row));head.append(row);table.append(head);const body=node('tbody');i+=2;
-      while(i<lines.length && lines[i].trim() && lines[i].includes('|')) {const row=node('tr');cells(lines[i++]).forEach(value=>add('td',value,row));body.append(row);}
-      table.append(body);wrap.append(table);content.append(wrap);continue;
-    }
-    const heading=/^\s*(#{1,3})\s+(.+)$/.exec(line);
-    if(heading) {add('h'+(heading[1].length+1),heading[2]);i++;continue;}
-    const bullet=/^\s*(?:[-*]|\d+[.)])\s+(.+)$/.exec(line);
-    if(bullet) {
-      const ordered=/^\s*\d/.test(line),list=node(ordered?'ol':'ul');
-      while(i<lines.length) {const next=(ordered?/^\s*\d+[.)]\s+(.+)$/:/^\s*[-*]\s+(.+)$/).exec(lines[i]);if(!next) break;add('li',next[1],list);i++;}
-      content.append(list);continue;
-    }
-    const paragraph=[line];i++;
-    while(i<lines.length && lines[i].trim() && !/^\s*(?:#{1,3}\s|[-*]\s|\d+[.)]\s|```)/.test(lines[i]) && !(lines[i].includes('|') && i+1<lines.length && /^[\s|:-]+$/.test(lines[i+1]))) paragraph.push(lines[i++]);
-    add('p',paragraph.join('\n'));
-  }
-}
 async function copyChatMessage(text) {
   if(navigator.clipboard?.writeText) {
     try {
@@ -2550,6 +2512,7 @@ function scheduleConversationSave(item) {
   clearTimeout(item.saveTimer);item.saveTimer=setTimeout(()=>{if(state.assistantConversation===item.id) saveAssistantConversation(false);guarded(()=>persistConversation(item));},600);
 }
 async function persistConversation(item) {
+  if(inReport && !item.revision && !item.input && !item.transcript?.length && !item.attachments?.length)return;
   if(!state.user || item.owner!==state.user.id || item.unloaded || item.conflict || item.deleted) return;
   const generation=state.generation,snapshot=conversationSnapshot(item);
   item.saveQueue=(item.saveQueue || Promise.resolve()).catch(()=>{}).then(async()=>{
@@ -2566,7 +2529,7 @@ async function loadSavedConversations() {
   state.conversationListing=saved;
   for(const item of saved) if(!assistantConversations.some(x=>x.id===item.id)) assistantConversations.push({...item,owner:state.user.id,unloaded:true});
   renderConversationList();
-  if(!state.assistantConversation && saved.length && !$('conversation-search').value && !$('conversation-archived').checked) await openSavedConversation(saved.reduce((latest,item)=>item.updated>latest.updated?item:latest).id);
+  if(!inReport && !state.assistantConversation && saved.length && !$('conversation-search').value && !$('conversation-archived').checked) await openSavedConversation(saved.reduce((latest,item)=>item.updated>latest.updated?item:latest).id);
 }
 async function openSavedConversation(id) {
   const item=assistantConversations.find(x=>x.id===id);if(!item) return;
@@ -2620,8 +2583,23 @@ function updateAssistantComposer() {
   const busy=!!conversation?.busy;
   $('assistant-panel').dataset.provider='auto';
   $('assistant-input').placeholder='询问报告、深入调查，或添加 Trace 开始分析';
+  if(inReport){
+    const pin=conversation?.reportFrame, scope=$('assistant-scope');
+    const current=state.selectedJob===reportJob;
+    const platform={guest:'卓易通客体 · ',harmony:'鸿蒙 · '}[pin?.frame.section] || '';
+    scope.textContent=pin?platform+pin.label:current?'当前报告 · '+reportJob.slice(-8):'关联当前报告';
+    scope.title=pin?scope.textContent+' · 点击返回报告对话':current?'取消关联，开始普通对话':'返回当前报告对话';
+    $('assistant-attach').hidden=Boolean(pin);
+    document.querySelector('.assistant-shortcuts').hidden=Boolean(pin);
+    if(pin){
+      $('assistant-input').placeholder='追问这帧的原因、调用链或时间证据';
+      const welcome=$('assistant-messages').querySelector('.chat-welcome');
+      if(welcome) welcome.replaceChildren(node('h2','想了解这帧的什么问题？'),node('p','可以追查等待链、定位耗时调用，或核对根因证据。'));
+    }
+  }
   $('assistant-attach').disabled=busy;
   if($('assistant-help')) $('assistant-help').textContent='原始 Trace 不发送给对话模型 · 任务操作保留原确认流程';
+  if(conversation?.reportFrame) $('assistant-help').textContent='当前帧只读调查 · 点击帧标签返回报告对话';
   if(busy) $('assistant-form').dataset.busy='true';else delete $('assistant-form').dataset.busy;
   for(const control of $('assistant-form').querySelectorAll('button[type=submit]')) control.disabled=busy;
   $('assistant-status').textContent=busy?'正在处理，可切换页面或新建对话':'报告问答 · 深入调查 · 分析操作';
@@ -2719,11 +2697,11 @@ async function openAssistantJob(id) {
 function updateAssistantJobs() {
   for(const item of state.assistantJobNodes || []) {const job=state.jobs.find(x=>x.id===item.id);if(job) renderAssistantJobProgress(item.box,job);}
 }
-function newAssistantConversation(provider='langchain') {
+function newAssistantConversation(provider='langchain',selectedJob=null,reportFrame=null) {
   if(state.assistantMutationBusy) return;
   if(assistantConversations.length>=200) {notice('最多保存 200 个会话，请删除不再需要的对话。');return;}
   saveAssistantConversation();
-  const conversation={id:randomId(),owner:state.user?.id,title:'新对话',provider,messages:[],history:[],attachments:[],input:'',selectedJob:null};
+  const conversation={id:randomId(),owner:state.user?.id,title:'新对话',provider,messages:[],history:[],attachments:[],input:'',selectedJob,reportFrame};
   assistantConversations.unshift(conversation);selectAssistantConversation(conversation.id);
 }
 function saveAssistantConversation(persist=true) {
@@ -2733,6 +2711,7 @@ function saveAssistantConversation(persist=true) {
 function selectAssistantConversation(id) {
   if(state.assistantMutationBusy) return;
   saveAssistantConversation();const conversation=assistantConversations.find(x=>x.id===id);if(!conversation) return;
+  if(inReport) $('workspace-sidebar').hidePopover();
   state.assistantConversation=id;state.assistantHistory=conversation.history;state.assistantAttachments=conversation.attachments;
   state.assistantProvider='langchain';
   state.selectedJob=conversation.selectedJob;

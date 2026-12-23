@@ -47,6 +47,21 @@ form.addEventListener('submit',async event=>{
   finally{send.disabled=false;}
 });
 
+const assistant=document.getElementById('report-assistant');
+const assistantView=document.getElementById('assistant-view');
+const toggle=document.getElementById('report-assistant-toggle');
+let assistantReady=false, pendingFrame=null;
+function expandAssistant(expand){
+  assistant.classList.toggle('collapsed',!expand);
+  toggle.textContent=expand?'收起':'展开';
+  toggle.setAttribute('aria-expanded',String(expand));
+}
+toggle.addEventListener('click',()=>expandAssistant(assistant.classList.contains('collapsed')));
+function sendReportContext(){
+  assistantView.contentWindow.postMessage({type:'codrax.report-context',job,selection:pendingFrame},location.origin);
+  pendingFrame=null;
+}
+
 frame.addEventListener('load', () => { loading.hidden = true; });
 frame.addEventListener('error', () => {
   loading.textContent = '报告加载失败，请刷新页面重试。';
@@ -56,7 +71,7 @@ frame.addEventListener('error', () => {
 function loadReport(page='', platform='', issue=null) {
   loadId = crypto.getRandomValues(new Uint32Array(4)).join('-');
   reportPlatform = platform;
-  const params = new URLSearchParams({load_id:loadId,feedback:'1',viewer:'compact'});
+  const params = new URLSearchParams({load_id:loadId,feedback:'1',frame_chat:'1',viewer:'compact'});
   if(issue)for(const key of ['issue_key','issue_index','issue_side'])params.set(key,issue.get(key));
   if (platform) params.set('app_platform',platform);
   status.replaceChildren();
@@ -66,6 +81,11 @@ function loadReport(page='', platform='', issue=null) {
 }
 
 window.addEventListener('message',async event => {
+  if(event.source===assistantView.contentWindow && event.origin===location.origin && event.data?.type==='codrax.assistant-ready'){
+    assistantReady=true;
+    sendReportContext();
+    return;
+  }
   if (event.source !== frame.contentWindow || event.origin !== 'null') return;
   const data = event.data;
   if (!data || data.load_id !== loadId) return;
@@ -85,6 +105,13 @@ window.addEventListener('message',async event => {
       }
     }catch{ /* Send an empty response so the reader can retry. */ }
     if(load_id===loadId)frame.contentWindow.postMessage(reply,'*');
+    return;
+  }
+  if(data.type==='perfsage.frame-chat' && data.frame && typeof data.label==='string'){
+    const {section,side,index}=data.frame;
+    pendingFrame={frame:{revision,section,side,index},label:data.label};
+    expandAssistant(true);
+    if(assistantReady)sendReportContext();
     return;
   }
   if(data.type==='perfsage.frame-feedback' && data.frame && typeof data.label==='string'){
@@ -126,6 +153,7 @@ window.addEventListener('message',async event => {
     if (data.load_id === loadId) status.textContent = '证据加载失败，请稍后重试。';
   }
 });
+assistantView.src='/?report_assistant=1';
 const issue = new URLSearchParams(location.hash.slice(1));
 if(issue.has('issue_key') && issue.get('revision')===revision){
   loadReport('frame',issue.get('section'),issue);

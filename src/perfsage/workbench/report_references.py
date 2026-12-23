@@ -165,7 +165,9 @@ class ReportReferences:
             raise WorkbenchError('invalid_report_citation',503,message='任务状态和统计结果没有报告引用编号。')
         if (self.jobs or (require_report and not workspace_read)) and (cited-allowed or not cited and not re.search(r'未提供|没有提供|无法|不足|未记录|未知|请.*(?:明确|确认|指定)',reply)):
             raise WorkbenchError('invalid_report_citation',503,message='部分引用无法对应本轮已核验的报告证据，暂不能发布该结论。')
-        if len(cited)>24:raise WorkbenchError('agent_budget_exceeded',429)
+        if len(cited)>24:
+            raise WorkbenchError('invalid_report_citation' if repair_scope else 'agent_budget_exceeded',
+                                 429,message=f'回答引用了 {len(cited)} 条摘录，最多 24 条。请合并重复事实，只引用关键证据。')
         if self.findings:
             # Never promote a later suggestion to first place when a rank is missing.
             ordinal = re.compile(r'第([一二三四五六七八九1-9])优先(级)?(?=关注|解决|处理|排查|优化|核查|检查|[：:、，\s*])')

@@ -6,6 +6,8 @@ from perfsage.workbench.report_query_session import ReportQuerySession
 from perfsage.workbench.report_references import ReportReferences, validate_context, validate_sources
 from test_report_followups import publish, reports
 from test_workbench_app import service
+from test_agent_chat import fake_model
+from test_inquiry_lightweight import client
 
 
 def card(number, value, *, match=True, name='布局', source='A'):
@@ -23,6 +25,96 @@ def html(rows, section='report'):
     prefix='' if section=='report' else f'<template data-platform-report="{section}">'
     return prefix+'<script>const REPORT_DATA = '+json.dumps(dict(frame=dict(
         items=rows,baseline_items=[card(80,3)])),ensure_ascii=False)+';</script>'
+
+
+@pytest.mark.parametrize('section,side,index,expected',[
+    ('report','target',1,'目标 B VSync 10'), ('harmony','baseline',0,'基线 A VSync 80'),
+    ('guest','target',1,'卓易通客体')])
+def test_frame_chat_reopens_exact_card_on_each_turn(service,fake_model,section,side,index,expected):
+    import hashlib
+    app,browser,headers,project=client(service)
+    report=html([card(10,3),card(10,8,source='B',match=False)],section)
+    if section=='guest':
+        report=html([card(10,1),card(10,2)],'harmony')+report
+    job,path=publish(app.state.store,project,'e',report)
+    frame=dict(revision=hashlib.sha256(path.read_bytes()).hexdigest(),section=section,side=side,index=index)
+    payload=dict(message='为什么这帧慢？',selected_job_id=job,report_frame=frame)
+    url='/api/workbench/v1/chat?stream=false'
+    install,AI=fake_model
+    install([AI(content='这帧有布局负载[1]。')])
+    for question in ('为什么这帧慢？','还有别的证据吗？'):
+        response=browser.post(url,headers=headers,json=dict(payload,message=question))
+        assert response.status_code==200,response.text
+        result=response.json()
+        source,=result['sources']
+        assert expected in source['text'] and source['job_id']==job
+        if side=='target':
+            assert '目标 B VSync 10' in source['text'] and '仅供参考的基线' in source['text']
+        assert [call['tool'] for call in result['tool_calls']]==['read_report']
+        payload['history']=[dict(role='user',content=question),dict(role='assistant',content=result['reply'])]
+    for change,status in [({'index':True},422),({'index':99},409),({'revision':'0'*64},409)]:
+        response=browser.post(url,headers=headers,json=dict(payload,report_frame=dict(frame,**change)))
+        assert response.status_code==status,response.text
+    assert browser.post(url,json=payload).status_code==403
+
+
+def test_frame_chat_workspace_drills_into_selected_card(service,fake_model,monkeypatch):
+    import hashlib
+    from test_agent_chat import MODEL
+    from perfsage.workbench.app import create_app
+    from fastapi.testclient import TestClient
+    original,_,_,project,_=service
+    app=create_app(original.state.store.root,hosts=('testserver',),origins=('http://testserver',),
+                   assistant_model=MODEL,agent_chat=dict(enabled=True,report_harness='langchain'))
+    browser=TestClient(app,headers={'Origin':'http://testserver'})
+    api='/api/workbench/v1'
+    login=browser.post(api+'/login',json=dict(username='analyst',password='synthetic-password-1234'))
+    browser.headers['X-CSRF-Token']=login.json()['csrf']
+    row=card(10,8,source='B')
+    row['target']['analysis_results'][0]['merged_explanations']=[dict(evidence='保存的调用路径',caller='loadView')]
+    job,path=publish(app.state.store,project,'e',html([card(10,3),row],'guest'))
+    install,AI=fake_model
+    model=install([AI(content='',tool_calls=[dict(name='read_report',id='detail',args=dict(
+        path='guest.frame.items.1.target.analysis_results.0.merged_explanations.0.caller'))]),
+        AI(content='已保存的调用路径[1]包含 loadView[2]。')])
+    bound=set()
+    def bind(self,tools,**kwargs):
+        bound.update(tool.name for tool in tools)
+        return self
+    monkeypatch.setattr(type(model),'bind_tools',bind)
+    response=browser.post(api+'/chat?stream=false',json=dict(message='为什么会走到这里？',selected_job_id=job,
+        report_frame=dict(revision=hashlib.sha256(path.read_bytes()).hexdigest(),section='guest',side='target',index=1)))
+    assert response.status_code==200,response.text
+    first,detail=response.json()['sources']
+    assert '保存的调用路径' in first['text'] and 'loadView' in detail['text']
+    assert 'read_report' in bound and not bound.intersection({'prepare_task','prepare_analysis','inspect_trace','investigate_frame'})
+
+
+def test_saved_nested_lock_keeps_actual_wait_separate_from_owner_marker():
+    from perfsage.workbench.report_index import _frame_causes
+    detail=dict(evidence='锁等待',lock_events=[dict(start_ns=40,blocking_from='void A.load(int)',
+        owner_reported_name='worker',owner_reported_id='17')],wait_intervals_ns=[dict(start_ns=45,end_ns=61)],
+        blocking_chain=[dict(thread_id=31,owner_source='wakeup_edge',
+            result=dict(thread_id=31,states_ns=dict(running=12000,runnable=1000)))])
+    row=card(30,2)
+    row['target']['analysis_results'][0]['merged_explanations']=[detail]
+    text=_frame_causes(dict(frame_card=row,thread_id=20,side='target'),30)
+    for fact in ['布局','[45, 61)','标记起点 40 ns','A.load','worker（原始 ID 17）',
+                 '唤醒关联调度 TID 31','不证明','running 0.012 ms','runnable 0.001 ms']:
+        assert fact in text
+
+
+def test_excessive_citations_are_repairable_without_raising_the_limit():
+    from perfsage.workbench.contracts import WorkbenchError
+    refs=ReportReferences()
+    refs.register(dict(status='ready',job_id='j',excerpts=[dict(text=str(i)) for i in range(25)]),'why')
+    reply=''.join(f'[{i}]' for i in range(1,26))
+    with pytest.raises(WorkbenchError,match='最多 24 条') as repair:
+        refs.finish(reply,repair_scope=True)
+    assert repair.value.code=='invalid_report_citation'
+    with pytest.raises(WorkbenchError,match='最多 24 条') as final:
+        refs.finish(reply)
+    assert final.value.code=='agent_budget_exceeded'
 
 
 @pytest.mark.parametrize('section,platform',[('report','aosp'),('harmony','鸿蒙'),('guest','卓易通客体')])

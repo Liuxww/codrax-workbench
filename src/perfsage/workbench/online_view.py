@@ -106,8 +106,32 @@ def _layout(html, platform):
             return None
     elif limit-start > 128 or html[start:limit].strip():
         return None
+    # Older compact reports (including those predating feedback) keep the
+    # same page-local visibleFrames and original items in the renderer closure.
+    resume = hook+len(MISSING)
+    suffix = ((resume,len(html)),)
+    card = html.find(b'function frameCard(i,idx,index,side){', resume)
+    if card >= 0 and html.find(b'perfsage.frame-chat',card) < 0:
+        title = html.find(b'${badge}${priorityBadge}',card)
+        listener = b"frlist?.addEventListener('click',async event=>{"
+        handler = html.find(listener,card)
+        if card < title < handler and html.find(b'visibleFrames.map(',handler) >= 0:
+            insert = handler + len(listener)
+            suffix = ((resume,title), '<button type="button" class="pager-btn" data-chat-card="${index}">对此帧提问</button>'.encode(),
+                      (title,insert), """
+    const ask=event.target.closest('[data-chat-card]');
+    if(ask){
+      const item=visibleFrames[Number(ask.dataset.chatCard)];
+      const section=document.querySelector('[data-app-platform][aria-pressed="true"]')?.dataset.appPlatform||'report';
+      const side=frSide?.value||'target';
+      parent.postMessage({type:'perfsage.frame-chat',load_id:new URLSearchParams(location.search).get('load_id'),
+        frame:{section,side,index:items.indexOf(item)},
+        label:[side==='baseline'?'基线帧':'目标帧',item.interval_label||frameDisplayName(item),item.app_name,item.test_scene_name,item.atom_scene_operation].filter(Boolean).join(' · ')},'*');
+      return;
+    }
+""".encode(), (insert,len(html)))
     # Preserve the selected template's closing tag and the shared navigation.
-    return View(before+((begin,start),(end,limit),(tail,hook),(hook+len(MISSING),len(html))),start,end)
+    return View(before+((begin,start),(end,limit),(tail,hook),None,*suffix),start,end)
 
 
 def _parts(html, view):
@@ -189,7 +213,7 @@ def online_view(store,path,request,headers):
     headers['Content-Security-Policy'] += "; frame-ancestors 'self'"
     compress = _accepts_gzip(request.headers.get('accept-encoding',''))
     if part is None:
-        pieces = (*view.ranges[:-1],BRIDGE.replace(b'__TOKEN__',token.encode()),view.ranges[-1])
+        pieces = tuple(BRIDGE.replace(b'__TOKEN__',token.encode()) if p is None else p for p in view.ranges)
         media = 'text/html'
     else:
         start,end,packed = entry
