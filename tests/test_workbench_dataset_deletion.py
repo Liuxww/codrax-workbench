@@ -9,6 +9,29 @@ from perfsage.workbench.storage import encode
 
 API='/api/workbench/v1'
 
+def test_nightly_prepared_cleanup_preserves_busy_inputs_and_reports(service,monkeypatch):
+    from perfsage.workbench import maintenance,version_trace_retention
+    app,client,headers,project,_=service
+    store=app.state.store
+    job,dataset,asset,directory=task(service)
+    with store.db(write=True) as db:
+        db.execute("UPDATE datasets SET created=1 WHERE id=?",(dataset,))
+        db.execute("UPDATE jobs SET status='queued' WHERE id=?",(job['id'],))
+    category='prepared_datasets'
+    result=maintenance.run_cleanup(store,categories=[category],dry_run=False)
+    assert result['categories'][category]['skipped']['dataset_in_use']==1 and asset.exists()
+    with store.db(write=True) as db:
+        db.execute("UPDATE jobs SET status='completed' WHERE id=?",(job['id'],))
+    preview=maintenance.run_cleanup(store,categories=[category])['categories'][category]
+    assert preview['candidate_datasets']==1 and preview['candidate_bytes']>=asset.stat().st_size
+    assert asset.exists()
+    monkeypatch.setattr(version_trace_retention,'midnight_date',lambda:'2030-01-01')
+    version_trace_retention.nightly_cleanup(store,'2030-01-01')
+    assert not asset.exists() and (directory/'codrax-report.html').exists()
+    with store.db() as db:
+        assert db.execute('SELECT status FROM datasets WHERE id=?',(dataset,)).fetchone()[0]=='deleted'
+        assert db.execute('SELECT status FROM jobs WHERE id=?',(job['id'],)).fetchone()[0]=='completed'
+
 def test_upload_delete_preserves_history_and_reports(service):
     app,client,headers,project,_=service
     job,dataset,asset,directory=task(service)

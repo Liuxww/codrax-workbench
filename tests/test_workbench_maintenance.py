@@ -60,6 +60,24 @@ class Maintenance(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.url=API_PREFIX+'/maintenance/cleanup'
 
+    def test_prepared_dataset_age_and_status(self):
+        now=time.time()
+        with self.store.db(write=True) as db:
+            db.executemany("""INSERT INTO datasets(id,project_id,creator,status,request,created)
+                VALUES(?,'project','user',?,'{}',?)""",[
+                ('old','completed',now-31*DAY),('boundary','ready',now-30*DAY),
+                ('pending','preparing',0),('registered','registered',0),
+                ('failed','failed',0),('cancelled','cancelled',0),('retry','deletion_failed',0),
+                ('deleted','deleted',0),('recent','failed',now)])
+        url=self.url+'?categories=prepared_datasets'
+        with patch('time.time',return_value=now):
+            assert self.client.post(url).json()['categories']['prepared_datasets']['candidate_datasets']==6
+            result=self.client.post(url+'&dry_run=false').json()
+            assert result['categories']['prepared_datasets']['removed_datasets']==6
+            assert self.client.post(url).json()['categories']['prepared_datasets']['candidate_datasets']==0
+        with self.store.db() as db:
+            assert {r[0] for r in db.execute("SELECT id FROM datasets WHERE status!='deleted'")}=={'boundary','recent'}
+
     def file(self,path,days=31):
         path.parent.mkdir(parents=True,exist_ok=True)
         path.write_bytes(b'abc')

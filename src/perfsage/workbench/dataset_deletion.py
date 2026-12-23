@@ -102,13 +102,16 @@ def _plan(store,db,data):
     return dict(workspace=str(store.root),root=str(project),targets=sorted(str(path) for path in targets),retained=retained)
 
 
-def delete_dataset(store,dataset_id,actor):
+def delete_dataset(store,dataset_id,actor,*,maintenance=None,expected=None):
     from ..vnext.task_publication import PublicationGate
     if not re.fullmatch('[A-Za-z0-9_-]+',dataset_id):raise WorkbenchError('not_found',404)
-    with PublicationGate(store.root/'dataset-deletions',dataset_id).hold():
+    gate=PublicationGate(store.root/'dataset-deletions',dataset_id)
+    with gate.hold(timeout_seconds=0) if maintenance else gate.hold():
         with store.db() as db:
             data=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
             if not data:raise WorkbenchError('not_found',404)
+            if maintenance and any(data[key]!=expected[key] for key in expected.keys()):
+                raise WorkbenchError('state_conflict',409)
             if data['status']=='deleted':return dict(id=dataset_id,deleted=True)
             users=_check_users(store,db,dataset_id,actor)
             request=json.loads(data['request'])
@@ -123,6 +126,15 @@ def delete_dataset(store,dataset_id,actor):
             if Path(plan['root'])!=root:raise WorkbenchError('unsafe_deletion_path',409)
             for target in plan['targets']:owned(target)
             assets=[dict(row) for row in db.execute('SELECT * FROM assets WHERE dataset_id=?',(dataset_id,))]
+        if maintenance:
+            files=[]
+            for target in plan['targets']:
+                path=Path(target)
+                if path.is_file():files.append(path)
+                elif path.is_dir():files.extend(p for p in path.rglob('*') if p.is_file())
+            stats=maintenance.items['prepared_datasets']
+            before=stats['candidate_bytes']
+            if not maintenance.plan('prepared_datasets',files):return
         with store.db(write=True) as db:
             current=db.execute('SELECT * FROM datasets WHERE id=?',(dataset_id,)).fetchone()
             if (not current or dict(current)!=dict(data) or _users(db,dataset_id)!=users or
@@ -134,6 +146,8 @@ def delete_dataset(store,dataset_id,actor):
             protected.extend(Path(row[0]).absolute() for row in db.execute('SELECT path FROM artifacts') if row[0])
             protected=_protected_targets(protected)
             targets=[target for target in plan['targets'] if Path(target) not in protected]
+            if maintenance and len(targets)!=len(plan['targets']):
+                raise WorkbenchError('dataset_in_use',409)
             plan=dict(plan,targets=targets,retained=plan['retained']+len(plan['targets'])-len(targets))
             request['deletion']=dict(plan=plan,actor=actor['id'],at=time.time())
             if request.get('version_groups'):request['version_abandoned']=True
@@ -155,6 +169,9 @@ def delete_dataset(store,dataset_id,actor):
                     request['version_cleanup']=dict(status='released',at=time.time())
                 db.execute("UPDATE datasets SET status='deleted',request=?,error_code=NULL,revision=revision+1 WHERE id=?",(encode(request),dataset_id))
                 audit(db,actor['id'],'dataset.deleted',dataset_id,data['project_id'],dict(retained_files=plan['retained']))
+            if maintenance:
+                stats['removed_datasets']+=1
+                maintenance.done('prepared_datasets',len(files),stats['candidate_bytes']-before)
             return dict(id=dataset_id,deleted=True,retained_files=plan['retained'])
         except (OSError,WorkbenchError) as exc:
             with store.db(write=True) as db:

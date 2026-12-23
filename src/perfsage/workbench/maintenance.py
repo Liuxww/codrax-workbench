@@ -13,7 +13,7 @@ from .contracts import API_PREFIX, WorkbenchError
 from .storage import audit
 
 LOG = logging.getLogger(__name__)
-CATEGORIES = ('traces','uploads','completed_work','failed_work','cancelled_jobs','worker_logs','agent_metrics','archive')
+CATEGORIES = ('traces','uploads','completed_work','failed_work','cancelled_jobs','prepared_datasets','worker_logs','agent_metrics','archive')
 
 
 class Report:
@@ -57,6 +57,7 @@ class Report:
             size += p.stat().st_size
         item = self.items[category]
         if category=='cancelled_jobs':item['candidate_jobs']+=1
+        if category=='prepared_datasets':item['candidate_datasets']+=1
         item['candidate_files'] += len(paths)
         item['candidate_bytes'] += size
         return not self.dry_run
@@ -99,6 +100,28 @@ def _completed(store, report, stopped):
                 report.failed('completed_work')
 
 
+def _prepared_datasets(store, report, stopped, actor):
+    from .dataset_deletion import delete_dataset
+    category='prepared_datasets'
+    report.items[category].update(candidate_datasets=0,removed_datasets=0)
+    with store.db() as db:
+        rows=db.execute("""SELECT id,status,created,revision FROM datasets
+            WHERE status != 'deleted' AND created < ? ORDER BY created,id""",
+            (report.now-30*86400,)).fetchall()
+    for row in rows:
+        if stopped and stopped():return
+        try:
+            delete_dataset(store,row['id'],actor or dict(id=None,admin=True),maintenance=report,expected=row)
+        except TimeoutError:
+            report.skip(category,'busy')
+        except WorkbenchError as error:
+            if error.code in ('dataset_in_use','task_must_stop_before_delete','state_conflict','not_found'):
+                report.skip(category,error.code)
+            else:report.failed(category)
+        except Exception:
+            report.failed(category)
+
+
 def run_cleanup(store, archives=None, *, dry_run=True, categories=CATEGORIES, stopped=None, actor=None):
     from .version_trace_retention import reconcile
     from .version_trace_history import sweep_history
@@ -106,6 +129,7 @@ def run_cleanup(store, archives=None, *, dry_run=True, categories=CATEGORIES, st
     from .maintenance_jobs import clean_jobs, clean_cancelled
     report = Report(categories,dry_run)
     actions = [('cancelled_jobs',lambda:clean_cancelled(store,archives,report,stopped,actor)),
+               ('prepared_datasets',lambda:_prepared_datasets(store,report,stopped,actor)),
                ('traces',lambda:reconcile(store,stopped=stopped,report=report)),
                ('traces',lambda:sweep_history(store,stopped=stopped,report=report)),
                ('uploads',lambda:recover_stopped_writers(store,maintenance=report)),
@@ -212,6 +236,7 @@ def register_maintenance(app,store,auth,user,archives):
               description='管理员从 GET /api/workbench/v1/session 获取 csrf。默认仅预览。设置 dry_run=false 会删除过期数据。'
                           'categories 填 all 或逗号分隔的 '+', '.join(CATEGORIES)+'。'
                           'all 和 cancelled_jobs 会永久删除取消超过 14 天的任务、结果及独占的托管数据，保留共享输入和外部原件。'
+                          'all 和 prepared_datasets 会清理创建超过 30 天的所有状态的数据集及独占托管文件，跳过任务占用的数据，保留历史任务和报告，重跑需重新接入数据。'
                           '配置归档后，归档报告需要加载后查看。')
     def cleanup(request:Request,dry_run:bool=True,categories:str='all',
                 csrf:str=Header(...,alias='X-CSRF-Token')):
