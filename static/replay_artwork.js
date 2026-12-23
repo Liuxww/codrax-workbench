@@ -79,16 +79,20 @@ store|Google_Play 029569 com.android.vending
     const tail=id.slice(-15);
     suffixes.set(tail,suffixes.has(tail)?null:profile);
   }
+  // Android private processes retain the complete package before the colon.
+  function processProfile(name){
+    return lookup(name)??(name?.includes('.')&&name.includes(':')?lookup(name.split(':')[0]):undefined);
+  }
   function forOperation(raw,fallback){
     const identity=raw?.application_identity;
     if(!identity){
       // Older projections may carry only the 15-character comm in app_name.
       // A scene label passed as fallback is not a process observation.
-      return lookup(raw?.app_name||fallback)??suffixes.get(raw?.app_name)??undefined;
+      return processProfile(raw?.app_name||fallback)??suffixes.get(raw?.app_name)??undefined;
     }
     if(!identity.name)return undefined;
     if(identity.basis==='short_name')return suffixes.get(identity.name)??undefined;
-    return lookup(identity.name);
+    return processProfile(identity.name);
   }
   // Replay route leaves are structural identifiers. Match entire identifiers,
   // never substrings of a screen name, operation label or control text.
@@ -134,6 +138,7 @@ store|Google_Play 029569 com.android.vending
   function panelFor(profile,component){
     if(!profile?.panels||!component)return;
     const leaf=component.split(/[./]/).at(-1);
+    if(profile.panels.has('小程序')&&/^(?:AppBrandUI\d*|AppBrandPluginUI\d*|MiniProgramPage)$/.test(leaf))return '小程序';
     if(profile.panels.has(leaf))return leaf;
     const key=leaf.replace(/(?:Activity|Fragment|Page|Screen)$/,'').toLowerCase();
     return profile.routes.get(key);
@@ -236,12 +241,32 @@ WPS|最近 文档 表格 演示 PDF 新建 云文档 我的|新建 文字 表格
     tools:'工具 常用 设置',record:'录音 所有录音 收藏',settings:'网络连接 显示和亮度 声音和振动 通知 应用 存储',
     lock:'安全设置 隐私保护 访问权限',input:'输入 文本 图片 更多'
   };
-  function illustration(p,landscape,offset,panel){
+  function illustration(p,landscape,offset,panel,mini){
     const {type,name}=p;
     const controls=p.panels?.get(panel);
     const items=controls||p.shortcuts||(name==='蜂鸟众包'?'工作台 配送任务 路线 消息 服务中心':topics[type]).split(' ');
     const grid=values=>'<section class="ra-tiles">'+values.split(' ').map(s=>'<label>'+s+'</label>').join('')+'</section>';
     const band=text=>'<section class="ra-band">'+text+'</section>';
+    if(mini){
+      const view=mini.view;
+      const recent=view==='最近小程序',detail=view==='商品详情';
+      const pickup=view==='到店取',top=/^人气/i.test(view);
+      const labels=view==='小程序'?'菜单 到店取 订单 我的':pickup?'附近门店 常用门店':
+        detail?'选择规格 商品介绍 商品评价 加入购物车':'人气TOP 新品 推荐 全部';
+      const heading=band('<b class="ra-mini-title"></b><br>'+view+' · 示意');
+      if(recent)return heading+'<div class="ra-search">⌕　搜索小程序</div>'+
+        grid('最近使用 我的小程序 收藏 更多')+'<section class="ra-strip">'+landscape(0)+landscape(3)+landscape(1)+'</section>';
+      let rows='';
+      for(let i=0;i<9;i++){
+        const n=((i+offset)%12+12)%12;
+        const label=pickup?'门店 '+(n+1):detail?['商品介绍','规格','详情','评价'][n%4]:'商品 '+(n+1);
+        const icon=top?'<i class="ra-control">'+(n+1)+'</i>':landscape(n);
+        rows+='<div class="ra-row">'+icon+'<div>'+label+'<small>'+(pickup?'到店自取':'—　—　—')+'</small></div>›</div>';
+      }
+      return heading+(pickup?'<div class="ra-search">⌕　搜索门店</div>':
+        detail?'<section class="ra-cover">'+landscape(0)+'</section>':'')+grid(labels)+
+        '<div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
+    }
     const hero={
       ai:'✦　'+name+'<br>今天想了解什么？',wallet:'账户总览<br>••••　　••••',market:'行情概览<br>▁▃▅▂▃▅▇▆',
       travel:'出发地　　 ⇄ 　　目的地<br>选择日期　　　　查询',taxi:'◎　出发地<br>○　输入目的地',

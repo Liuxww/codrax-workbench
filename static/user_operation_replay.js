@@ -93,6 +93,7 @@ globalThis.PerfSageReplay=(()=>{
         op.cards.push(ref);
         owners.set(card,{run,op,ref});
         if(series){
+          ref.series=series;
           op.series=series;
           if(side==='target'&&series.baseline_source){
             const other=bySource.get('baseline:'+series.baseline_source);
@@ -110,12 +111,30 @@ globalThis.PerfSageReplay=(()=>{
       for(const slot of run.operations)for(const op of slot.candidates){
         op.ordinal=slot.ordinal;
         op.candidates=slot.candidates;
+        let bestRank=-1;
         for(const raw of op.raws){
+          // Rank existing recordings only. A mini program may run on its own
+          // thread while another app produces more frames in the same cut.
+          let rank=0;
+          if(op.raws.length>1){
+            const profile=artwork.forOperation(raw);
+            if(profile?.panels?.has('小程序')&&raw.application_identity?.basis!=='short_name'&&
+               (/小程序/.test(op.name)||/^(?:启动|打开|返回)?微信/.test(op.name)||
+                /^微信/.test(scene)&&!/^(?:启动|打开|切换到|退出)/.test(op.name))){
+              rank=1;
+              if(raw.events?.some(([,kind,layer,params,scope])=>scope==='owner'&&
+                 (raw.platform!=='guest'||layer==='guest')&&pageEvidence.has(kind)&&
+                 artwork.panelFor(profile,params.component)==='小程序'))rank=2;
+            }
+          }
           // Count once, without allocating a frame array.
           let n=0;
           const frames=raw.frames||'';
           for(let i=frames.indexOf(';');i>=0;i=frames.indexOf(';',i+1))n++;
-          if(!op.raw||n>op.frameCount){op.raw=raw;op.frameCount=n;}
+          if(rank>bestRank||rank===bestRank&&n>op.frameCount){op.raw=raw;op.frameCount=n;bestRank=rank;}
+        }
+        if(op.raws.length>1&&op.series){
+          op.series=op.cards.find(ref=>ref.series&&ref.clock.thread_id===op.raw.thread_id)?.series;
         }
         const compatible=op.tracks.filter(({track})=>!op.raw||
           (op.raw.thread_id===track.thread_id&&
@@ -183,7 +202,10 @@ globalThis.PerfSageReplay=(()=>{
         const prior=current.devicePrevious?.visual.checkpoint;
         const profile=artwork.forOperation(current.raw,current.app);
         current.visual=presentation(current.raw,current.previous?prior:prior?.device,profile);
-        if(!current.visual.taskLaunch)current.visual.profile=profile;
+        if(!current.visual.taskLaunch){
+          current.visual.profile=profile;
+          if(profile?.panels?.has('小程序'))miniProgram(current,prior?.mini);
+        }
       }
     }
     const side=op.run.side,series=op.series,track=op.track;
@@ -215,7 +237,7 @@ globalThis.PerfSageReplay=(()=>{
     const marks=new Map(frames.filter(p=>p[2]===1).map(p=>[p[0],{at:p[0],duration:p[1]}]));
     for(const ref of op.cards){
       // Background producers may share the operation label and clock.
-      if(ref.position==null&&raw?.thread_id!=null&&ref.clock.thread_id!=null&&
+      if((ref.position==null||op.raws?.length>1)&&raw?.thread_id!=null&&ref.clock.thread_id!=null&&
           ref.clock.thread_id!==raw.thread_id){
         ref.otherThread=true;
         continue;
@@ -936,7 +958,7 @@ globalThis.PerfSageReplay=(()=>{
     const panel=artwork.panelFor(profile,state.component);
     const feed=video&&profile?.type==='short'&&!state.live;
     const current=feed?Math.floor(clip):0;
-    const key=[kind,search,tabs,offset,pictures,!!state.audio,profile?.name,panel,current,state.live].join('/');
+    const key=[kind,search,tabs,offset,pictures,!!state.audio,profile?.name,panel,current,state.live,state.mini?.view,state.mini?.title].join('/');
     if(art.dataset.key!==key){
       art.dataset.key=key;
       art.dataset.skin=kind;
@@ -966,7 +988,7 @@ globalThis.PerfSageReplay=(()=>{
           ['湖畔的清晨','傍晚的街道','夜色与星光','花开的时候'].map((title,i)=>
             '<div>'+title+'</div>'+landscape(i)+'<p></p><p></p><p></p>').join('')+'</div></div>';
       }else if(profile&&['list','feed'].includes(kind)){
-        body=artwork.illustration(profile,landscape,offset,panel);
+        body=artwork.illustration(profile,landscape,offset,panel,state.mini);
       }else{
         const music=kind==='music',chat=kind==='chat';
         const banner=music?'<div class="ra-album">'+landscape(2)+'<div>每日精选<br><small>轻听 · 舒缓</small></div>▷</div>':
@@ -991,6 +1013,7 @@ globalThis.PerfSageReplay=(()=>{
       const searchBar=search&&!video&&!camera&&!web&&!body.includes('class="ra-search"')?
         '<div class="ra-search">⌕　搜索</div>':'';
       art.innerHTML=heading+searchBar+body+bottom+(state.audio?'<div class="ra-audio">♫　音频写入 <i></i><i></i><i></i><i></i></div>':'');
+      if(state.mini)art.querySelector('.ra-mini-title').textContent=state.mini.title||'微信';
     }
     const frame=state.source?.i??state.heldFrame??0;
     if(video){
@@ -1013,6 +1036,38 @@ globalThis.PerfSageReplay=(()=>{
     if(items)items.style.transform='translate('+panX+'px,'+(panY+(offset-position)*(gallery?55:46))+'px)';
     if(map)art.querySelector('.ra-city').style.transform='translate('+panX+'px,'+panY+'px)';
   }
+  // Illustration only. Never add inferred controls or timestamps to the Trace.
+  function miniProgram(op,previous){
+    const {raw,name=raw.atom_scene_operation||'',visual:v}=op;
+    const local=e=>e[6]==='owner'&&(raw.platform!=='guest'||e[4]==='guest');
+    const route=v.signals.find(e=>local(e)&&pageEvidence.has(e[1])&&
+      artwork.panelFor(v.profile,e[5].component)==='小程序');
+    const open=name.match(/(?:点击|点开|打开|进入|启动)\s*(.{0,24}?)小程序/);
+    let next=previous;
+    if(/退出微信|返回桌面|启动微信|返回微信|退出小程序/.test(name))next=undefined;
+    else if(/最近(?:使用的?)?小程序/.test(name))next={view:'最近小程序'};
+    else if(/返回|后退/.test(name))next=previous?.back;
+    else if(open||route&&(!previous||previous.view==='最近小程序'))next={view:'小程序',title:open?.[1].trim(),back:previous};
+    else if(previous&&previous.view!=='最近小程序'){
+      const target=name.match(/(?:点击|进入|选择|打开)\s*(菜单|人气\s*TOP|到店取|点单|(?:第[一二三四五六七八九十\d]+个)?商品)/i)?.[1];
+      if(target)next={view:target.endsWith('商品')?'商品详情':target,title:previous.title,back:previous};
+    }
+    if(!previous&&!next)return;
+    const click=v.signals.find(e=>local(e)&&(e[1]==='text_click'||e[1]==='system_interaction'&&e[5].scene==='ACE_CLICK'));
+    const contact=v.contacts.find(c=>c.state==='complete'&&c.a>=0&&(raw.platform!=='guest'||c.layer==='guest'));
+    const span=(raw.end_ns-raw.start_ns)/1000;
+    const entering=next?.view==='小程序'&&next!==previous;
+    const at=(entering?route?.[0]:undefined)??click?.[0]??contact?.b??span*.35;
+    // An inherited launcher checkpoint expires on owner activity. A fresh
+    // display transition (including guest host focus) remains authoritative.
+    const input=v.inputs.find(e=>local(e)||e[5].app_channel&&(raw.platform!=='guest'||e[4]==='guest'));
+    if(v.focus[0]?.[0]===-Infinity&&(click||route||input||v.scrolls.length||contact&&raw.platform!=='guest'))
+      v.focus.shift();
+    v.mini={previous,next,at};
+    v.checkpoint.device.desktop=v.focus.at(-1)?.[1];
+    if(!v.checkpoint.device.desktop)v.checkpoint.mini=next;
+  }
+
   function presentation(raw,checkpoint,profile){
     const points=[],signals=[],sizes=new Map(),transforms=[];
     const seen=new Set();
@@ -1775,7 +1830,9 @@ globalThis.PerfSageReplay=(()=>{
       if(action.rects&&!rect)continue;
       floating.push({panel:{...action,until:Infinity},measured:rect});
     }
-    return {content,at,gap,life,pageState,background,leave,desktop,home,page,splash,waiting,unknownTask,
+    const mini=page&&!splash&&!recent&&!background&&v?.mini?
+      (content<v.mini.at?v.mini.previous:v.mini.next):undefined;
+    return {content,at,gap,life,pageState,mini,background,leave,desktop,home,page,splash,waiting,unknownTask,
       recent,returning,viewport,windows,primary,panel,measured,cue,floating};
   }
   function paintPhone(screen,track,t,event,phone){
@@ -1832,12 +1889,13 @@ globalThis.PerfSageReplay=(()=>{
       !observedPage?.source&&!observedPage?.audio;
     // The launch window is on the system clock. Do not replace it with a
     // generic grid while the first application frame is still outstanding.
-    const state=placeholder?{kind:'list'}:illustratedPage(visual?.profile,observedPage,phone.layouts);
+    const state=phone.mini&&!observedPage?.source&&!observedPage?.modal?
+      {...observedPage,kind:'list',mini:phone.mini,search:false,tabs:false}:placeholder?{kind:'list'}:illustratedPage(visual?.profile,observedPage,phone.layouts);
     const captionLine=screen.closest('.replay-lane').querySelector('.replay-page-source');
     const pageName=state?.component?.split('.').at(-1);
     const evidence=state?.feature!==state?.component&&state?.feature||state?.evidence;
     const output=state?.source||state?.audio;
-    captionLine.textContent=state?[state.inherited?'延续上段':null,state.sharedLayout?'同路由共用素材':null,state.modal?'模态页':null,state.field!=null?'输入框焦点':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,state.live?'直播间示意':state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
+    captionLine.textContent=state?[state.inherited?'延续上段':null,state.sharedLayout?'同路由共用素材':null,state.modal?'模态页':null,state.field!=null?'输入框焦点':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,state.mini?state.mini.view+' · 页面示意':state.live?'直播间示意':state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
     captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,(output?.line??state.line)!=null?'Trace 行 '+(output?.line??state.line):null,
       output?.request?'同期相机服务请求行 '+output.request+'，未确认会话归属':null].filter(Boolean).join(' · '):'';
     art.hidden=!state;
@@ -1992,6 +2050,12 @@ globalThis.PerfSageReplay=(()=>{
       art.style.transform=surface.style.transform='';
       target.style.transformOrigin=pose?.origin||'';
       target.style.transform=pose?.transform||'';
+      const transition=visual.mini;
+      if(!pose&&state?.mini&&transition.next!==transition.previous&&content>=transition.at){
+        const remaining=Math.max(0,1-(content-transition.at)/200000)**3;
+        if(remaining)art.style.transform=state.mini.view==='最近小程序'?
+          'translateY('+(-24*remaining)+'%)':'translateX('+((transition.previous?.back===state.mini?-1:1)*24*remaining)+'%)';
+      }
       if(!pose&&(panX||panY))surface.style.transform='translate('+panX+'px,'+panY+'px)';
       const spring=visual.actions.findLast(a=>a.scene==='ACE_SPRING'&&a.at<=content&&content<a.until);
       if(spring&&!pose){

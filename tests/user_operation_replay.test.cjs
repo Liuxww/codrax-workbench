@@ -1102,3 +1102,58 @@ test('Android and guest app actions drive one estimated turn without borrowing s
     }
   }
 });
+
+test('mini program illustration follows the selected app, child process and back stack across cuts',()=>{
+  for(const platform of ['harmony','android','guest']){
+    const rows=['启动微信','下滑调出最近小程序页面','点击示例小程序','点击菜单','点击人气TOP','点击第一个商品','上划两次下滑两次','返回微信首页','下滑调出最近小程序','点击另一家小程序','点击到店取','向下滑动浏览三次','返回上一层','返回微信主页面','上滑退出微信'];
+    const raws=rows.map((name,i)=>({
+      test_scene_name:'微信',side:'target',execution_id:1,source_id:'s',operation_index:i,platform,
+      app_name:i<2||i===7||i===8||i>=13?'com.tencent.mm':'com.tencent.mm:appbrand0',
+      atom_scene_operation:name,thread_id:i<2?1:2,start_ns:i*1e9,end_ns:(i+1)*1e9,
+      frames:'0,10000,0;340000,10000,0;',events:i===0?[[900000,'surface_focus',platform==='guest'?'host':platform,{scene:'SCBDesktop'},'context']]:
+        [[320000,'text_click',platform,{},'owner']],gestures:[]}));
+    const noise={...raws[2],thread_id:9,app_name:'com.ss.android.ugc.aweme',frames:'0,10000,1;10000,10000,1;30000,10000,1;'};
+    const {runs}=buildCase({frame:{user_operation_replays:[noise,...raws]}},'微信');
+    const ops=runs[0].operations;
+    assert.equal(ops[2].raw.thread_id,2);
+    assert.equal(timeline(ops[2]).marks.length,0);
+    const at=(i,t=800000)=>phoneStateAt(timeline(ops[i]),t);
+    assert.equal(at(12).mini.title,'另一家');
+    assert.equal(at(2,310000).mini.view,'最近小程序');
+    assert.equal(at(2).mini.title,'示例');
+    assert.equal(at(3).desktop,false);
+    assert.deepEqual(ops.map((_,i)=>at(i).mini?.view),[undefined,'最近小程序','小程序','菜单','人气TOP','商品详情','商品详情',undefined,'最近小程序','小程序','到店取','到店取','小程序',undefined,undefined]);
+  }
+});
+
+test('only owner mini program routes can open an illustration and current host focus wins',()=>{
+  const raw={platform:'guest',app_name:'com.tencent.mm:appbrand2',gestures:[],start_ns:0,end_ns:1e9};
+  const route=[420000,'performResume','guest',{component:'com.tencent.mm.plugin.appbrand.ui.AppBrandUI2'},'owner'];
+  const screen=(events,t=700000,extra={})=>phoneStateAt(timeline({run:{side:'target'},cards:[],
+    raw:{...raw,events,...extra}}),t);
+  assert.equal(screen([route],410000).mini,undefined);
+  assert.equal(screen([route]).mini.view,'小程序');
+  assert.equal(screen([[...route.slice(0,4),'context']]).mini,undefined);
+  assert.equal(screen([[0,'performResume','host',route[3],'owner']]).mini,undefined);
+  assert.equal(screen([route],700000,{application_identity:{name:'',basis:'conflict'}}).mini,undefined);
+  assert.equal(screen([],700000,{atom_scene_operation:'点击菜单'}).mini,undefined);
+  const home=[550000,'surface_focus','host',{scene:'SCBDesktop'},'context'];
+  assert.equal(screen([route,home]).desktop,true);
+  assert.equal(screen([route,home]).mini,undefined);
+});
+
+test('a different producer with a drawing series cannot supply mini program jank',()=>{
+  const raw={source_id:'s',test_scene_name:'case',execution_id:1,side:'target',thread_id:5,
+    operation_index:1,atom_scene_operation:'点击示例小程序',app_name:'com.tencent.mm',platform:'android',
+    start_ns:0,end_ns:1e9,gestures:[],events:[[310000,'text_click','android',{},'owner']]};
+  const other={...raw,thread_id:8,app_name:'com.ss.android.ugc.aweme',frames:'0,50000,1;'};
+  const card={test_scene_name:'case',atom_scene_operation:raw.atom_scene_operation,operation_ordinal:1,
+    replay_clock:{source_id:'s',thread_id:8},drawing_timeline:{series_id:'other',positions:[0]}};
+  const {runs,owners}=buildCase({frame:{user_operation_replays:[other,raw],items:[card],
+    drawing_series:{other:{execution_id:1,target:other.frames}}}},'case');
+  const track=timeline(runs[0].operations[0]);
+  assert.equal(track.visual.profile.name,'微信');
+  assert.equal(owners.get(card).ref.otherThread,true);
+  assert.equal(track.marks.length,0);
+  assert.equal(phoneStateAt(track,400000).mini.title,'示例');
+});
