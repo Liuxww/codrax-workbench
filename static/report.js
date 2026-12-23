@@ -3067,7 +3067,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const difference=framePairAttribution(i);
     if(difference?.status==='new_frame'){
       const title='差异分析 · 新增问题（未匹配基线帧） · +'+(difference.duration_us/1000).toFixed(3)+' ms';
-      return targetFrameAnalysis(i.target,title,i.key_evidence,displayedFrameRows(i));
+      const rows=displayedFrameRows(i);
+      if(!rows?.length)
+        return `<div class="analysis-result-group"><div class="analysis-result-group-title">${esc(title)}</div><p class="muted">未匹配基线，按零记账。暂无可展示的劣化根因。</p></div>`;
+      return targetFrameAnalysis(i.target,title,i.key_evidence,rows);
     }
     if(!hasFrameMatch(i))return '';
     if(difference?.status==='measured'){
@@ -3615,6 +3618,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const executionLabel=execution!=null?'执行 ID '+execution:capture?'执行 ID 未提供（原始采集 '+capture+'）':'执行 ID 未提供';
     const singleDataset=Boolean(i?.baseline_match?.not_applicable&&!i.baseline_traces?.some(trace=>trace.trace_url));
     const matched=hasFrameMatch(i);
+    const newFrame=side!=='baseline'&&framePairAttribution(i)?.status==='new_frame';
     const score=i?.baseline_match?.score;
 
     const verified=i.operation_frame_match;
@@ -3624,6 +3628,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const options=baselineOptions(i,selectedBaseline);
     const option=options[candidateIndex(i)];
     const activeBaseline=option?.original?null:option?.detail;
+    const showPair=matched&&!candidatePanel&&!activeBaseline;
+    const singleTitle=side==='baseline'?'基线帧根因':newFrame?'目标帧根因':i.interval_label?'分析结论':'单帧分析';
     let groupPanel=verified?.panel;
     if(groupPanel?.scheduler_ranges_ns){
       const labels={running_ns:'Running',runnable_ns:'Runnable',sleep_ns:'Sleep',blocked_ns:'Blocked'};
@@ -3692,10 +3698,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               <section class="frame-analysis-column" aria-label="目标帧分析">${targetFrameAnalysis(i.target,"目标帧根因",i.key_evidence)}</section>
               <section class="frame-analysis-column baseline-candidate-analysis" aria-label="基线帧分析">${candidateAnalysis(activeBaseline)}</section>
             </div>`
-          : matched&&!candidatePanel
-          ? pairedFrameAnalysis(i)+frameDifferenceAnalysis(i)
-          : side!=='baseline'&&framePairAttribution(i)?.status==='new_frame'?frameDifferenceAnalysis(i)
-          : targetFrameAnalysis(i.target,side==='baseline'?"基线帧根因":i.interval_label?"分析结论":"单帧分析",i.key_evidence)}
+          : showPair?pairedFrameAnalysis(i):targetFrameAnalysis(i.target,singleTitle,i.key_evidence)}
+          ${showPair||newFrame?frameDifferenceAnalysis(i):''}
           ${independent.length?analysisResultList([],independent[0].scope==='operation'?'同操作独立对照（非帧对）':'同执行锚点间独立对照（非帧对）',[],true,
             independent.map(sample=>'<div class="analysis-result-evidence" data-independent-sample>'+esc(sample.observation||'缺少唯一可核实的双侧执行范围，无法比较。')+'</div>').join('')):''}
           ${selectedBaseline&&activeBaseline&&(framePairAttribution(i)?.status==='measured'||i.difference_investigation?.attribution||i.conclusion_mode==='difference'&&i.difference_results?.length)?

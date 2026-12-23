@@ -96,6 +96,33 @@ assert.deepEqual([remainder.target,remainder.baseline,remainder.delta],[0.089,0,
 const unpaired={frame_attribution:{duration_us:2000,totals_us:{io:2000},breakdown_us:{io:{}}},
   frame_attribution_difference:{status:'new_frame',duration_us:2000}};
 assert.match(ctx.displayedFrameRows({target:unpaired})[0].root_cause,/新增/);
+const unmatchedCard={baseline_match:{matched:false},target:unpaired};
+const unmatchedBefore=JSON.stringify(unmatchedCard);
+const unmatchedHtml=ctx.frameCard(unmatchedCard,0);
+const [singlePanel,newPanel]=unmatchedHtml.split('差异分析');
+assert.match(singlePanel,/目标帧根因/);
+assert(singlePanel.includes(ctx.frameAttributionRows(unpaired)[0].root_cause));
+assert.doesNotMatch(singlePanel,/新增|基线帧根因/);
+assert.match(newPanel,/新增问题（未匹配基线帧） · \+2\.000 ms/);
+assert(newPanel.includes(ctx.displayedFrameRows(unmatchedCard)[0].root_cause));
+assert.equal(JSON.stringify(unmatchedCard),unmatchedBefore);
+// Previewing a candidate doesn't turn the unmatched accounting into a measured comparison.
+ctx.preview={...unmatchedCard,preanalysis_candidates:[{source_id:'b',thread_id:1,frame_id:9,start_ns:10,end_ns:20}]};
+ctx.frame.candidate_details={'b:1:9:10:20':{baseline:item.baseline}};
+vm.runInContext('candidateSelections.set(preview,1)',ctx);
+const previewHtml=ctx.frameCard(ctx.preview,0);
+assert.match(previewHtml,/目标帧根因[\s\S]*基线帧根因[\s\S]*baseline cause[\s\S]*差异分析 · 新增问题（未匹配基线帧）/);
+assert.equal(previewHtml.split('差异分析').length,2);
+// A scheduler state can be visible on the single frame without qualifying as a regression.
+const stateOnly={frame_information:{...unpaired,frame_attribution:{
+  duration_us:2000,totals_us:{supply:2000},breakdown_us:{supply:{ready:2000}}}}};
+const stateCard={...unmatchedCard,target:stateOnly};
+const [stateSingle,stateDelta]=ctx.frameCard(stateCard,0).split('差异分析');
+assert(stateSingle.includes(ctx.frameAttributionRows(stateOnly)[0].root_cause));
+assert.match(stateDelta,/暂无可展示的劣化根因/);
+assert.doesNotMatch(stateDelta,/单帧根因|analysis-result-root/);
+assert.doesNotMatch(ctx.frameCard({...unmatchedCard,baseline_match:{not_applicable:true}},0),/差异分析/);
+assert.doesNotMatch(ctx.frameCard(unmatchedCard,0,0,'baseline'),/差异分析/);
 const eventName='H:Et:123,1000000,1000010,RefreshProduct,1,[page.cpp(Update:20)]';
 const eventTitle='RefreshProduct事件回调处理（提交自 page.cpp::Update）';
 const eventFn={role:'main',name:eventName,raw_name:eventName,load_us:2000,calls:1,
