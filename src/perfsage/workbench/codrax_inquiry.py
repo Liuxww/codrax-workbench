@@ -619,6 +619,7 @@ def _frame_measurements(prepared, clip, complete, cancelled, *, views=None, sour
         source=source, configuration=dict(load_configuration(),frame_platform=platform),
         thread_id=frame['thread_id'], start_ns=frame['start_ns'], end_ns=frame['end_ns'],
         operation_context_only=True, operation_evidence=True, operation_wait_evidence=views is not None,
+        **({'query_startup_application':frame['application']} if prepared.get('startup_context') else {}),
         operation_query_rows=prepared.get('query_rows',False)), cancelled=cancelled)
     if prepared.get('query_rows'):
         views.update(evidence,complete=complete,platform=platform,source_format=source_format)

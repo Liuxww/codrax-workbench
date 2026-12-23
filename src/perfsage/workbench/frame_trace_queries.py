@@ -23,6 +23,7 @@ class TraceScope:
     """Turn-local handles for cited pages, reviewed peers and measured series examples."""
     def __init__(self):
         self.pages = {}
+        self.capture_labels = {}
         self.anchors = {}
         self.derived = {}
         self.scanned = set()
@@ -42,6 +43,8 @@ class TraceScope:
                 for row in report['frame_candidates'] if row['excerpt_id'] in cited}
         if page:
             self.report_sha256 = report['sha256']
+            self.capture_labels.update({row['observation_id']:row['capture_label'] for row in report['frame_candidates']
+                                        if row['observation_id'] in page and row.get('capture_label')})
             self.anchors.update(page)
             report['scope_id'] = self._save_page(page)
 
@@ -94,6 +97,11 @@ class TraceScope:
                                                              if m.get('function')))[:16]
                 if peer := frame.get('peer'):
                     item['baseline']={k:peer[k] for k in public if k in peer}
+                for candidate in frame.get('alternatives',()):
+                    key=candidate['observation_id']
+                    self.derived[key]=(frame['observation_id'],candidate)
+                    item.setdefault('alternatives',[]).append({
+                        k:candidate[k] for k in (*public,'reference_only','rank','score') if k in candidate})
                 matches.append(item)
             return dict(matches=matches,anchors=selection['roots'])
         cursor={}
@@ -121,9 +129,27 @@ class TraceScope:
             frame=frames[identity]
             tid=arguments['thread_id']
             start,end=arguments['start_ns'],arguments['end_ns']
+            peer_rows=None
+            if include_matched:
+                peer=frame.get('peer')
+                if not peer:
+                    return dict(status='not_admitted',message='未确认单帧配对，不能计算版本差值。')
+                if not arguments['sql'] or any(arguments.get(k) is not None for k in
+                        ('thread_id','start_ns','end_ns','start_ms','end_ms')):
+                    return dict(status='invalid_query',message='配对 SQL 自动使用两侧各自帧线程和帧窗，请省略线程和时间参数。')
+                peer_rows=await query_frame(store,authorize,check_session,dispatch,job,
+                    dict(observation_id=peer['observation_id'],frame=peer,report_sha256=self.report_sha256),
+                    view='peer_rows',cache=self.thread_view,deadline=deadline,
+                    window={k:peer[k] for k in ('thread_id','start_ns','end_ns')})
+                if isinstance(peer_rows,dict):
+                    return peer_rows
             if tid is None:
                 tid=frame['thread_id']
             lo,hi=arguments.get('start_ms'),arguments.get('end_ms')
+            startup=arguments.get('startup_timeline',False)
+            if startup and (not frame.get('application') or tid!=frame['thread_id'] or include_matched
+                            or any(v is not None for v in (lo,hi,start,end))):
+                return dict(status='invalid_window',message='启动时间线需已知应用的单帧，省略线程和时间参数。')
             if lo is not None or hi is not None:
                 if (start is not None or end is not None or lo is None or hi is None
                         or not math.isfinite(lo*1e6) or not math.isfinite(hi*1e6)):
@@ -138,7 +164,13 @@ class TraceScope:
             result=await query_frame(store,authorize,check_session,dispatch,job,
                 dict(observation_id=identity,frame=frame,report_sha256=self.report_sha256),
                 view='rows',cache=self.thread_view,deadline=deadline,
-                window=dict(thread_id=tid,start_ns=start,end_ns=end),sql=arguments['sql'])
+                window=dict(thread_id=tid,start_ns=start,end_ns=end),sql=arguments['sql'],
+                **({'startup_context':True} if startup else {}),
+                **({'brief':True} if arguments.get('brief') else {}),
+                **({'peer':peer_rows} if peer_rows else {}))
+            if result.get('brief') is not None:
+                result['brief'].update(label=self.capture_labels.get(identity),frame_tid=frame['thread_id'],
+                    application=frame['application'],operation=frame['operation'],test_case=frame['test_case'])
             return dict(result,anchor=selection['roots'][identity])
         if action=='query_frame_trace':
             identity=observation_ids[0]
@@ -149,6 +181,23 @@ class TraceScope:
         selections=[dict(observation_id=i,frame=f) for i,f in frames.items()]
         result=await query_windows(store,authorize,check_session,dispatch,job,selections,action,arguments,
                                    self.details,deadline,self.derived,self.scan_receipts,companion)
+        if action=='verify_trace_sources':
+            cohorts={}
+            sides={}
+            for row in result.get('captures',()):
+                row['capture_label']=self.capture_labels.get(row['observation_id'])
+                if not row['capture_label']:continue
+                for app,peak in row.pop('longest_by_application').items():
+                    frame=frames[peak['observation_id']]
+                    key=(row['capture_label'],app,frame['platform'],frame['test_case'],frame['operation'])
+                    sides.setdefault(key,set()).add(row['side'])
+                    cohort=cohorts.setdefault(key,{})
+                    cohort.setdefault(row['content_group'],dict(peak,content_group=row['content_group'],
+                        jank_count=len(row['jank_by_application'][app])))
+            result['by_capture_label']=[dict(capture_label=label,application=app,platform=platform,
+                sides=sorted(sides[label,app,platform,case,operation]),
+                test_case=case,operation=operation,by_longest_window=sorted(cohort.values(),key=lambda p:p['window_ns']))
+                for (label,app,platform,case,operation),cohort in cohorts.items()]
         return dict(result,anchors={i:selection['roots'][i] for i in frames},**cursor)
 
 
@@ -212,6 +261,38 @@ async def query_windows(store, authorize, check_session, dispatch, job, selectio
             return dict(status='available', evidence=fact)
 
         authorized = time.monotonic()
+        if action=='verify_trace_sources':
+            # The same capture may have different immutable file keys on two
+            # sides. Only compare the bytes of authorized, equal-size candidates.
+            from collections import Counter
+            from ..vnext.importer import digest
+            selected={}
+            for frames,sources in groups.values():
+                for identity,frame in frames.items():
+                    key=frame['side'],frame['source_id']
+                    source,receipt=selected.setdefault(key,(sources[key[1]],dict(side=key[0],source_id=key[1],
+                        execution=frame.get('execution'),observation_id=identity,jank_by_application={},longest_by_application={})))
+                    if frame.get('metric_kind')=='jank':
+                        app=frame['application']
+                        receipt['jank_by_application'].setdefault(app,[]).append(frame['vsync_id'])
+                        # Only published windows in the requested scope, never an operation duration.
+                        longest=receipt['longest_by_application']
+                        duration=frame['end_ns']-frame['start_ns']
+                        if app not in longest or duration>longest[app]['window_ns']:
+                            longest[app]=dict(observation_id=identity,vsync_id=frame['vsync_id'],window_ns=duration)
+            sizes=Counter(Path(source['path']).stat().st_size for source,_ in selected.values())
+            equal={}
+            captures=[]
+            for source,receipt in selected.values():
+                check()
+                path=Path(source['path'])
+                size=path.stat().st_size
+                check_replay_access(store,authorize,job,source,cancelled.is_set)
+                key=(size,digest(path,check=check) if sizes[size]>1 else None)
+                check_replay_access(store,authorize,job,source,cancelled.is_set)
+                captures.append(dict(receipt,content_group=equal.setdefault(key,len(equal)+1)))
+            return dict(captures=captures,gaps=gaps,scope='仅本次调用内同组代表同一文件内容。只含已选帧来源，不能证明测试成功或执行总次数。',
+                        timing_s=dict(authorize=round(authorized-started,3),query_and_check=round(time.monotonic()-authorized,3)))
         results = []
         root = store.root / 'tmp'
         root.mkdir(exist_ok=True)
@@ -262,7 +343,8 @@ async def query_windows(store, authorize, check_session, dispatch, job, selectio
                     if not page.get('results') and 'status' not in page:
                         page['status']='no_verified_contrast'
                 elif action == 'inspect_frame_window':
-                    inspect = window_tool(inputs, application, frames, publish, check, window_details=window_details)
+                    inspect = window_tool(inputs, application, frames, publish, check, window_details=window_details,
+                                          include_frequency_totals=True)
                     page = [dict(observation_id=identity, **inspect(identity, **arguments)) for identity in frames]
                 else:
                     functions, states = frame_scan_tools(inputs, application, frames, publish, check,
@@ -286,7 +368,8 @@ async def query_windows(store, authorize, check_session, dispatch, job, selectio
         return dict(status='timeout', reason='Trace 补查超时，仅依据已取得的证据作答。')
 
 
-async def query_frame(store, authorize, check_session, dispatch, job, selection, view, cache, deadline, *, call_name='', window=None, sql=''):
+async def query_frame(store, authorize, check_session, dispatch, job, selection, view, cache, deadline, *, call_name='', window=None, sql='',peer=None,
+                      startup_context=False,brief=False):
     """Only the report-locked turn owns this cache. Never keep the raw clip across calls."""
     identity = selection['observation_id']
     cancelled = Event()
@@ -294,7 +377,7 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
     resources=None
     try:
         key = (identity,window['thread_id'],window['start_ns'],window['end_ns']) if window else identity
-        if saved or key not in cache:
+        if saved or key not in cache or (startup_context and 'query_startup' not in cache[key][2]):
             if window and (selection['frame'].get('source_id') or '').startswith('version-source-'):
                 resources=ExitStack()
             def prepare():
@@ -316,7 +399,7 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
             source=prepared['source']
             if window:
                 cache.clear()
-                prepared.update(frame=dict(prepared['frame'],**window),query_rows=True)
+                prepared.update(frame=dict(prepared['frame'],**window),query_rows=True,startup_context=startup_context)
             fmt=native_raw_format(source)
             if window and not fmt:
                 from ..vnext.importer import detect
@@ -357,8 +440,13 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
             scope=dict(window,side=frame['side'],vsync_id=frame['vsync_id'],source_id=frame['source_id'],
                        platform=views['platform'],source_format=views['source_format'],
                        frame_start_ns=frame['start_ns'],frame_end_ns=frame['end_ns'])
-            return await _run_query(dispatch,lambda: project_query(views,scope,source,sql,cancelled.is_set),
+            if view=='peer_rows':
+                return views,scope,source
+            result=await _run_query(dispatch,lambda: project_query(views,scope,source,sql,cancelled.is_set,peer,brief=brief),
                                     deadline,check_session,cancelled)
+            if startup_context:
+                result['startup']=views.get('query_startup') or dict(message='原生库未提供启动点位，请核对部署版本。')
+            return result
         result = dict(source='Trace 原生快查',observation_id=identity,scheduler=views['scheduler'])
         if view!='scheduler':
             result['scope']='同名最内层调用的状态累计时间，包含在调度时间内，不能推断单次耗时。'

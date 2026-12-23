@@ -28,7 +28,7 @@ def migrate_snapshot(value):
 
 
 def validate_snapshot(value):
-    if not isinstance(value,dict) or set(value)-{'title','messages','history','attachments','selected_job_id','draft','provider','inquiry_context','pending_investigation'}:raise WorkbenchError('invalid_conversation')
+    if not isinstance(value,dict) or set(value)-{'title','messages','history','attachments','selected_job_id','draft','provider','inquiry_context','pending_investigation','report_frame','related_frames'}:raise WorkbenchError('invalid_conversation')
     value=migrate_snapshot(value)
     provider=value.get('provider','task')
     if provider not in ('task','langchain'):raise WorkbenchError('invalid_conversation')
@@ -75,6 +75,15 @@ def validate_snapshot(value):
     if not isinstance(draft,str) or len(draft)>4096:raise WorkbenchError('invalid_conversation')
     if re.search(r'(?:密码|api_key|token|密钥)\s*[:：=]\s*\S+',draft,re.I):raise WorkbenchError('assistant_sensitive_input')
     snapshot=dict(title=title.strip(),messages=messages,history=history,attachments=attachments,selected_job_id=selected,draft=draft)
+    if 'report_frame' in value:
+        from .report_frame_table import validate_card
+        if not selected:raise WorkbenchError('invalid_conversation')
+        validate_card(value['report_frame'])
+        snapshot['report_frame']=value['report_frame']
+    if 'related_frames' in value:
+        from .report_frame_table import validate_related
+        validate_related(value['related_frames'])
+        snapshot['related_frames']=value['related_frames']
     if 'pending_investigation' in value:
         pending=value['pending_investigation']
         if not isinstance(pending,dict) or set(pending)!={'job_id','question'} or not isinstance(pending['job_id'],str) or not re.fullmatch(JOB_ID,pending['job_id']):

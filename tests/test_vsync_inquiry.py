@@ -73,6 +73,20 @@ def test_literal_refinement_queries_all_candidates_instead_of_selecting_first(fr
     finally:query.close()
 
 
+def test_trace_directory_keeps_duplicate_vsync_and_does_not_hydrate_cards(frames,monkeypatch):
+    app,_,_,job,_=frames
+    monkeypatch.setattr(ResultReader,'finding_at',lambda *a,**k:pytest.fail('hydrated a frame'))
+    query=ReportQuerySession(app.state.store,lambda *a:None)
+    try:
+        result=query.read(job,'挑一帧',filters=dict(directory=True,after=-1,vsync_id=77,app_hint='synthetic'))
+        assert [c['observation_id'] for c in result['frame_candidates']]==['duplicate-a','duplicate-b']
+        long=query.read(job,'长文本',filters=dict(directory=True,after=-1,vsync_id=88))
+        candidate,=long['frame_candidates']
+        assert (candidate['source_id'],candidate['thread_id'],candidate['vsync_id'])==('source-a',7,88)
+        assert 'observations' not in result and query.bytes_read==0
+    finally:query.close()
+
+
 def test_immutable_source_identity_is_not_misrepresented_as_content_sha():
     frame=dict(source_identity={'kind':'immutable_file/v1','key':'a'*64},source_sha256=None,trace_name='source.sys')
     source=dict(asset_id='asset-a',path='source.sys',sha256=None,source_identity=frame['source_identity'])

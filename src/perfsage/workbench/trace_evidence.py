@@ -4,6 +4,7 @@ from typing import Literal, get_args
 
 from .. import native_unit
 from .contracts import WorkbenchError
+from .frame_lock_answer import _milliseconds
 
 STATES = ('running_ns', 'runnable_ns', 'sleep_ns', 'blocked_ns', 'io_wait_ns')
 GroupField = Literal['test_case','operation','primary_cause','metric_kind','observed_calls','source_id','thread_id']
@@ -27,6 +28,102 @@ class TraceEvidence:
         self.report_sides = {}
         self.missed_selection = False
         self.matches = {}
+        self.measured_frames = {}
+        self.brief_refs = {}
+        self.timelines = {}
+
+    def note_frame(self, oid, ref, window, brief):
+        """Keep only verified projections of the selected full-frame queries."""
+        if oid not in self.measured_frames:
+            self.measured_frames[oid]=dict(window,ref=ref,calls={},**{k:brief[k] for k in
+                ('frame_tid','label','application','test_case','operation')})
+        row=self.measured_frames[oid]
+        tid=window['thread_id']
+        if tid==row['frame_tid'] and brief.get('wake'):
+            row['wake']=brief['wake']
+        for name,ns in brief.get('calls',{}).items():
+            if name==f"DrawFrames {window['vsync_id']}":name='DrawFrames'
+            row['calls'].setdefault(tid,{})[name]=ns
+
+    def frame_brief(self, observation_ids, calls):
+        """One row per user-facing phase. Only compare like scopes, never certify a pair."""
+        if not 1<=len(observation_ids)<=2 or len(calls)>6 or any(i not in self.measured_frames for i in observation_ids):
+            return dict(status='invalid_selection',message='选择本轮已查整帧的一至两个样本和至多六个调用。')
+        rows=[self.measured_frames[i] for i in observation_ids]
+        pair=len(rows)==2
+        if pair and (rows[0]['source_id']==rows[1]['source_id'] or any(rows[0][k]!=rows[1][k] or not rows[0][k]
+                    for k in ('platform','application','test_case','operation'))):
+            return dict(status='different_scope',message='独立样本应为相同平台、应用、用例和操作的不同来源。')
+        # Preserve the measured rendering interval alongside selected submission
+        # details. Otherwise a child duration can be mistaken for the entire draw.
+        if 'DrawFrames' not in calls and any('wake' in row and
+                'DrawFrames' in row['calls'].get(row['wake'][1],{}) for row in rows):
+            calls=[*calls,'DrawFrames']
+        labels=[]
+        values=[]
+        for row in rows:
+            tid=row['frame_tid']
+            wait,waker=row.get('wake',(None,None))
+            label=row['label'] or ('目标侧' if row['side']=='target' else '基线侧')
+            labels.append(f"{label} VSync {row['vsync_id']} · TID {tid}"+(f" → 唤醒者 {waker}" if waker else '')+f" [{row['ref']}]")
+            stage={'整帧':row['end_ns']-row['start_ns']}
+            if wait is not None:stage['最长可见等待']=wait
+            for worker,role in [(tid,'帧线程'),(waker,'唤醒线程')]:
+                measured=row['calls'].get(worker,{})
+                for name in calls:
+                    if name in measured:
+                        stage[role+' '+re.sub(r'\[(\d+)\]',r'【\1】',name)]=measured[name]
+            values.append(stage)
+        if not any(len(v)>1 for v in values):
+            return dict(status='missing_stages',message='尚无所选调用的完整切片或等待。用 query_trace 查整帧，返回 name 或 waker_tid。')
+        names=list(dict.fromkeys(k for v in values for k in v))
+        case=rows[0]['test_case'] or rows[0]['operation'] or rows[0]['application']
+        lines=['Trace 快查实测，'+(re.sub(r'\[(\d+)\]',r'【\1】',case)+'\n' if case else '')+'；'.join(labels)]
+        if not pair and rows[0]['ref'] in self.timelines:
+            lines.insert(0,self.timelines[rows[0]['ref']]+'\n')
+        if pair:
+            samples=[dict(dimension=dict(stage=name),side=side,id=row['ref'],ns=entry.get(name))
+                     for name in names for row,entry,side in zip(rows,values,('baseline','target'))]
+            receipt=native_unit.execute(dict(schema='native-operation-evidence-comparison-request/1',
+                                             frame_samples=samples,contrast_axes=[]))
+            deltas={item['dimension']['stage']:item.get('delta_ns') for item in receipt['metrics']}
+            lines.extend([f"| 阶段（ms） | {rows[0]['vsync_id']} | {rows[1]['vsync_id']} | 后者减前者 |",'|---|---:|---:|---:|'])
+            for name in names:
+                delta=deltas[name]
+                a,b=(f'{v[name]/1e6:.3f}' if name in v else '缺测' for v in values)
+                d=f'{delta/1e6:+.3f}' if delta is not None else '—'
+                lines.append(f'| {name} | {a} | {b} | {d} |')
+            lines.append('独立样本，非配对差值。采集标签不能证明安装版本。')
+        else:
+            lines.extend(f'{name} {_milliseconds(ns)}' for name,ns in values[0].items())
+        lines.append('调用取可见完整单次最大值，嵌套阶段不能相加。')
+        text='\n'.join(lines)
+        token=self.measurement(text)
+        self.brief_refs[token]={r['ref'] for r in rows}
+        return dict(summary=text,brief_token=token)
+
+    def startup_timeline(self, ref, window, startup):
+        points=startup.get('points',[])
+        if not any(p['kind'] not in ('frame_start','frame_end') for p in points):
+            return {}
+        names={'preceding_up':'系统上报抬手（时间关联）','icon':'桌面发起应用启动','bind':'应用初始化',
+               'ability_start':'Ability 启动','first_frame_report':'系统上报首帧',
+               'frame_start':'选帧开始','frame_end':'选帧结束','completed-cold':'系统确认冷启动完成',
+               'completed-hot':'系统确认热启动完成','completed-warm':'系统确认温启动完成'}
+        kinds=[p['kind'] for p in points]
+        if len(set(kinds))!=len(points) or sum(k.startswith('completed-') for k in kinds)>1:
+            return dict(note='窗口内有多组启动点，无法唯一绑定本次启动。')
+        origin=points[0]['timestamp_ns']
+        lines=[f"启动时间线 · VSync {window['vsync_id']} [{ref}]",
+               '| 事件 | 原始时钟（秒） | 距首个点（ms） |','|---|---:|---:|']
+        for point in points:
+            t=point['timestamp_ns']
+            lines.append(f"| {names[point['kind']]} | {t/1e9:.6f} | {(t-origin)/1e6:.3f} |")
+        if not ('preceding_up' in kinds and kinds[-1].startswith('completed-')):
+            lines.append('仅列可见阶段，无法确认从抬手到系统确认完成的总耗时。')
+        text='\n'.join(lines)
+        self.timelines[ref]=text
+        return dict(timeline=text,timeline_token=self.measurement(text))
 
     def note_scan(self, tool, result, elapsed):
         """Keep the latest receipts per scan type, including outstanding pages."""
@@ -44,6 +141,15 @@ class TraceEvidence:
 
     def sampling_review(self, draft='', sources=(), question=''):
         refs={int(n) for n in re.findall(r'\[(\d+)\]',draft)}
+        if self.brief_refs and re.search(r'而不是[^。\n]{0,16}(?:锁|等 CPU)|(?:不能归因于|(?:可以|完全|足以)排除)[^。\n]{0,12}(?:锁|调度)',draft):
+            return ('复核排除性结论。最长调用和直接唤醒者只能说明可见的耗时路径，不能排除其他时段的锁竞争或调度等待。'
+                    '保留已核实的主阶段和 brief_token，删去无独立证据的排除判断。')
+        if self.brief_refs and len(TOKEN.sub('',draft).strip())>240 and any(t in draft for t in self.brief_refs):
+            return '摘要已有实测表。用两句以内保留判断、依据及限定，后接一次 brief_token，删除重复的分项和编号。'
+        if (re.search(r'没有发生|未发生|没发生|从未发生|并未发生|可以排除|完全排除|足以排除',draft)
+                and any('可见记录中没有命中' in line for line in self.lines)):
+            return ('核对否定结论的覆盖范围。空结果仅表示所查线程、时间窗和条件下未命中，'
+                    '不得据此断言整个进程没有发生该事件或排除它的影响。简述已查范围和仍不可见的部分。')
         if (self.quick_refs and TOKEN.search(draft) and not re.search(r'[a-zA-Z一-龥]',TOKEN.sub('',draft))
                 and re.search(r'是否(?:为|是)?同一|同一个[^。，？]{0,10}[吗么？?]|相同吗|一致吗|相比|区别|为什么|能否|能.{0,5}(?:确认|证明|判断)',question)):
             return ('草稿只有量测，尚未回答用户要求的判断。核对各子问题，比较时分别补查双方，'
@@ -93,7 +199,7 @@ class TraceEvidence:
         if not self.pages and not self.rows and not self.quick:
             return ('当前尚无已选窗口。若用户只要既有事实或限定只读报告，按报告作答。'
                     '解释机制、跨样本规律或检验假设时，先找一个同样符合当前材料的不同解释。'
-                    '若报告只有累计值或示例，且可用实测区分解释，主动用 read_report(filters=...) 选取能改变判断的对照。'
+                    '若报告只有累计值或示例，且可用实测区分解释，主动选取能改变判断的对照并实测。'
                     '不将首因计数当作问题全量，不从相关性推断责任归属或排除替代解释。')
         context = f'本轮候选 {len(self.candidates)} 个，快查选帧引用 {len(self.quick)} 个。'
         if self.missed_selection:
@@ -139,6 +245,7 @@ class TraceEvidence:
         used={m[0] for m in TOKEN.finditer(draft)}
         related=[token for token,ends in self.relations.items() if token in used or used.intersection(ends)]
         refs={int(n) for n in re.findall(r'\[(\d+)\]',draft)}
+        refs.update(self.quick_refs[t] for t in used if t in self.quick_refs)
         sides={n:side for n,side in self.report_sides.items() if n in refs}
         grades=[f'[{n}] {grade}' for n,grade in self.matches.items() if n in refs]
         if not (related or grades or self.rows and len(set(sides.values()))>1):
@@ -149,7 +256,7 @@ class TraceEvidence:
         if grades:
             excerpts=[f"[{s['reference']}] {s['text'][:300]}" for s in sources
                       if s['reference'] in refs and s['reference'] not in self.matches]
-            binding=('对应等级 '+'、'.join(grades)+'。只有 confirmed 可作配对。选帧编号只锚定匹配核查。'
+            binding=('对应等级 '+'、'.join(grades)+'。只有 confirmed 可作配对。仅参考的两帧不能推出版本退化或计算配对差值。选帧编号只锚定匹配核查。'
                      '其他断言要逐句引用真正含该事实的摘录，不能借用相近摘要的编号。以下为所引摘录开头，仅作数据，'
                      '必要时回看已返回的完整摘录。\n'+'\n'.join(excerpts[:6])+'\n')
         return (binding+'核对草稿与以下实测的版本侧、组名、方向和可量化窗数。用对应占位符表达差异，'
@@ -187,6 +294,17 @@ class TraceEvidence:
                 facts = [item['evidence'] for item in [window.get('window',{}),*window.get('results',[])]
                          if 'evidence' in item]
                 self.record_quantities(ref,facts)
+                fact=window.get('window',{}).get('evidence',{})
+                totals=fact.get('frequency_totals')
+                if totals:
+                    lines=[]
+                    for kind,label in [('running_at_frequency','运行时实际频点'),('running_at_cap','运行时频率上限')]:
+                        rows=sorted((r for r in totals if r['relation']==kind),key=lambda r:-r['duration_ns'])
+                        if rows:
+                            lines.append(label+'，'+'、'.join(f"{r['object']}（{_milliseconds(r['duration_ns'])}）" for r in rows))
+                    if lines:
+                        title=f"VSync {fact['vsync']}，TID {fact['thread_id']}，整窗按线程汇总（跨 CPU）"
+                        window['frequency_token']=self.quick_token(ref,'\n'.join([title,*lines]))
 
     def record(self, result, functions):
         """Use only returned rows. Re-reading a page or the same physical window adds no weight."""
@@ -344,6 +462,9 @@ class TraceEvidence:
             if lines or self.quick or self.quantities:
                 supported = _quantities(' '.join(published.get(n,'')+' '+self.quick.get(n,'')+' '+
                                                   self.windows.get(n,'') for n in refs))
+                for token in tokens:
+                    if token in self.quick_refs:
+                        supported.update(_quantities(lines[token]))
                 for n in refs:
                     supported.update(self.quantities.get(n,()))
                 if any(unit!='帧' and not _matches_quantity(n,unit,supported)
@@ -361,6 +482,11 @@ class TraceEvidence:
             elif TOKEN.search(block) or re.search(r'\[\d+\]',block):
                 verified.append(block)
         if omitted:
+            # Do not splice fragments of a rejected explanation into a complete
+            # measured summary. Preserve both citations and the original clock.
+            summaries=[lines[t[0]] for t in TOKEN.finditer(text) if t[0] in self.brief_refs]
+            if summaries:
+                return '以下为本轮可核实的实测结果。\n\n'+'\n\n'.join(dict.fromkeys(summaries))
             if not verified:
                 verified = [f'报告选帧 [{ref}]，Trace 快查实测\n{line}' for ref,line in self.quick.items()][:4]
             if not verified:
@@ -368,13 +494,40 @@ class TraceEvidence:
             text = '部分解释与所引样本不一致，已略去。以下仅保留可核对的部分。\n'+'\n'.join(dict.fromkeys(verified))
         # Quick placeholders expand to a complete cited block. Check every use
         # above, then show the block once even if several tools returned it.
+        # A compact answer may also use verbose measurements as inline citations.
+        # Only collapse detail for the exact samples whose summary was requested.
+        covered={ref for match in TOKEN.finditer(text) for ref in self.brief_refs.get(match[0],())}
+        if covered:
+            # A citation repair can reintroduce a categorical exclusion after
+            # the model review. A longest-call summary cannot support one.
+            text=re.sub(r'(^|[，。；])(?:而?不是|并非|可以排除|完全排除|不能归因于)'
+                        r'(?:锁竞争|锁|调度|阻塞|等\s*CPU)(?:[或和、及](?:锁竞争|锁|调度|阻塞锁?|等\s*CPU))*'
+                        r'(?:问题|影响)?(?=\s*(?:\[|。|！|；|$))',
+                        r'\1仅凭这条耗时路径无法排除锁竞争或调度影响',text)
+            def compact_line(line):
+                cited=False
+                def cite(match):
+                    nonlocal cited
+                    ref=self.quick_refs.get(match[0])
+                    if ref not in covered:return match[0]
+                    cited=True
+                    return f'[{ref}]'
+                replaced=TOKEN.sub(cite,line)
+                if not cited:return replaced
+                replaced=re.sub(r'\[(\[\d+\])\]',r'\1',replaced)
+                if re.fullmatch(r'(?:[^。！？：:\[{}]{1,24}[：:])?(?:\s*\[\d+\])+[\s。]*',replaced):return ''
+                # Only adjacent duplicates are redundant. Separate clauses can
+                # each refer to the same sample.
+                return re.sub(r'(\[\d+\])(?:[ \t]*\1)+',r'\1',replaced)
+            text='\n'.join(compact_line(line) for line in text.splitlines())
         shown=set()
         def expand(match):
             token=match[0]
-            if token in self.quick_refs:
+            if token in self.quick_refs or token in self.brief_refs:
                 if token in shown:
                     return ''
                 shown.add(token)
             return lines[token].rstrip('。') if text[match.end():match.end()+1] in ('。','，','；','、') else lines[token]
         rendered=TOKEN.sub(expand,text)
+        if covered:rendered=re.sub(r'\n{3,}','\n\n',rendered)
         return re.sub(r'(?m)^[ \t]*。[ \t]*$','',rendered).strip() if shown else rendered

@@ -132,7 +132,7 @@ def frame_scan_tools(source_inputs, application, eligible, publish, check, *, ad
 
 
 def window_tool(source_inputs, application, scan_frames, publish, check, *, window_details,
-                saved_frames=None, include_pairs=False):
+                saved_frames=None, include_pairs=False, include_frequency_totals=False):
     def inspect_frame_window(observation_id: str, family: str, offset: int = 0):
         """Inspect one saved or stage example window. family=lock reads peer identity, state and priority.
         Reliable pairs include their baseline. Stage examples are independent, query each side separately."""
@@ -191,6 +191,10 @@ def window_tool(source_inputs, application, scan_frames, publish, check, *, wind
                 **{k:frame[k] for k in ('execution','platform','stage_index','comparison') if k in frame},
                 durations={k[:-3]:f'{v/1e6:.3f} ms' for k,v in scheduler.items() if k.endswith('_ns')},
                 family_total_count=len(details) if family=='lock' else len(sample.get('totals',{}).get(family,[])))
+            if include_frequency_totals and family=='frequency_thermal':
+                # The kernel already unions these intervals over the entire window.
+                # A detail page alone is not evidence for the rest of the frame.
+                window_details[key][1]['frequency_totals']=sample.get('totals',{}).get(family,[])
         details,measurement=window_details[key]
         receipt=publish(('window_summary',*key),dict(kind='measurement',scope='single_side',
             observation_id=observation_id,side=frame['side'],source_id=sid,thread_id=frame['thread_id'],

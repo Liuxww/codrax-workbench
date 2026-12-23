@@ -31,6 +31,74 @@
 namespace perfsage::unit {
 using facts::Array;
 using facts::Object;
+// Opt-in context for a published frame. Keep input, application and framework
+// observations distinct. The nearest input is a temporal clue, not a causal link.
+static Value query_startup_points(const facts::Store& store,const std::string& app,bool harmony,
+        I tid,I start,I end,I lo,I hi,const ControlView& control) {
+    struct Point { I stamp,line; std::string kind,package; };
+    std::vector<Point> points;
+    facts::PackageIndex packages;
+    std::vector<std::pair<I,I>> inputs;
+    if(!harmony)if(const auto* outcomes=store.metadata_family("operation_launch_outcomes")) {
+        for(const auto& row:outcomes->items()) {
+            const I stamp=row.at("timestamp_ns").integer();
+            if(stamp<start||stamp>=hi)continue;
+            const auto name=row.at("name").text();
+            const auto a=name.find(":completed-"),b=name.rfind(':');
+            if(a==std::string::npos||b<=a)continue;
+            const auto kind=name.substr(a+1,b-a-1),package=name.substr(b+1);
+            if(kind!="completed-cold"&&kind!="completed-warm"&&kind!="completed-hot")continue;
+            packages.witness(app,package);
+            points.push_back({stamp,row.at("source_line").integer(),kind,package});
+        }
+    }
+    for(const auto& [thread,calls]:store.function_threads()) {
+        auto it=std::lower_bound(calls.begin(),calls.end(),lo,[](const auto& f,I t){return f.start()<t;});
+        for(;it!=calls.end()&&it->start()<hi;++it) {
+            if((it->line&4095)==0&&control.cancelled&&*control.cancelled)throw std::runtime_error("startup query cancelled");
+            const auto& name=it->name();
+            const auto stamp=it->start();
+            if(harmony&&name.find("ReportEventFirstFrame app pid ")!=std::string::npos&&stamp>=start) {
+                timeline::Point p{};
+                if(timeline::describe(p,name)&&p.params["subject_pid"].integer()==tid)
+                    points.push_back({stamp,it->line,"first_frame_report",{}});
+            }
+            if(stamp>start)continue;
+            if(thread==tid&&!it->asynchronous) {
+                if(!harmony&&name=="bindApplication")points.push_back({stamp,it->line,"bind",{}});
+                if(harmony&&name.find("JsUIAbility::On")!=std::string::npos) {
+                    timeline::Point p{};
+                    if(timeline::describe(p,name)&&p.kind=="ability_start")points.push_back({stamp,it->line,p.kind,{}});
+                }
+            }
+            if(name.compare(0,2,"H:")!=0)continue;
+            const auto pkg=facts::icon_package(name);
+            if(!pkg.empty()) {
+                if(harmony)packages.witness(app,pkg);
+                points.push_back({stamp,it->line,"icon",std::string(pkg)});
+            } else if(name.find("service report touchId:")!=std::string::npos&&name.find("type: up")!=std::string::npos)
+                inputs.emplace_back(stamp,it->line);
+        }
+    }
+    points.push_back({start,0,"frame_start",{}});
+    points.push_back({end,0,"frame_end",{}});
+    const auto resolved=packages.resolve(app);
+    std::sort(inputs.begin(),inputs.end());
+    std::sort(points.begin(),points.end(),[](const auto& a,const auto& b){return a.stamp<b.stamp;});
+    Array result;
+    for(const auto& p:points) {
+        if(!p.package.empty()&&(resolved.empty()||p.package!=resolved))continue;
+        if(p.kind=="icon") {
+            auto it=std::upper_bound(inputs.begin(),inputs.end(),p.stamp,[](I stamp,const auto& row){return stamp<row.first;});
+            if(it!=inputs.begin()) {
+                --it;
+                result.emplace_back(Object{{"kind","preceding_up"},{"timestamp_ns",it->first},{"source_line",it->second}});
+            }
+        }
+        result.emplace_back(Object{{"kind",p.kind},{"timestamp_ns",p.stamp},{"source_line",p.line}});
+    }
+    return Object{{"start_ns",lo},{"end_ns",hi},{"points",std::move(result)}};
+}
 // Operation-summary only. These signatures carry the original application
 // points so a proposed match can be checked without trusting model prose.
 static const facts::Function* operation_frame_marker(const facts::Store& store,const FrameDirectoryRow& frame) {
@@ -1704,6 +1772,10 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const bool evidence=evidence_flag&&*evidence_flag;
     const auto* rows_flag=std::get_if<bool>(&request.at("operation_query_rows").data);
     const bool rows=evidence&&rows_flag&&*rows_flag;
+    const auto startup_app=request.at("query_startup_application").text();
+    const bool startup_context=rows&&!startup_app.empty();
+    const I context_lo=std::max<I>(0,start-5000000000LL);
+    const I context_hi=std::min<I>(end,(std::numeric_limits<I>::max)()-1000000000)+1000000000;
     const auto application=request.at("catalogue_application").text();
     const auto overview=request.at("workbench_trace_overview").text();
     const auto& resource_windows=request.at("operation_resource_windows");
@@ -1780,8 +1852,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         // switches crossing the edges, but admit only facts in [start,end).
         constexpr I context_ns=200000000;
         policy["_frame_fact_ranges"]=Object{{source.at("source_id").text(),
-            Array{Value(Array{std::max<I>(0,start-context_ns),
-                        std::min(end,(std::numeric_limits<I>::max)()-context_ns)+context_ns})}}};
+            Array{Value(Array{startup_context?context_lo:std::max<I>(0,start-context_ns),
+                        startup_context?context_hi:std::min(end,(std::numeric_limits<I>::max)()-context_ns)+context_ns})}}};
     }
     const auto& match_ranges=request.at("operation_match_ranges");
     const auto& needed=request.at("operation_match_required_frames");
@@ -2753,6 +2825,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
             details["query_threads"]=std::move(threads);
             details["query_states"]=std::move(states);
             details["query_slices"]=std::move(calls);
+            if(startup_context)details["query_startup"]=query_startup_points(store,startup_app,
+                source.at("frame_platform").text()=="harmony",tid,start,end,context_lo,context_hi,control);
         } else if(waits)project_operation_longest_wait(details,store,start,control);
         for(auto& [key,field]:std::get<Object>(details.data))result[key]=std::move(field);
     }

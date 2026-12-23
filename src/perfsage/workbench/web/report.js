@@ -109,7 +109,7 @@ window.addEventListener('message',async event => {
   }
   if(data.type==='perfsage.frame-chat' && data.frame && typeof data.label==='string'){
     const {section,side,index}=data.frame;
-    pendingFrame={frame:{revision,section,side,index},label:data.label};
+    pendingFrame={frame:{revision,section,side,index},label:data.label,preview:data.preview,vsync:data.vsync};
     expandAssistant(true);
     if(assistantReady)sendReportContext();
     return;

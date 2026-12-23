@@ -279,11 +279,13 @@ def _backfill(store,job_id,*,check):
 
 def validate_filters(value):
     if value is None:return None
-    allowed={'observation_id','source_id','vsync_id','application','thread_id','side','start_ns','end_ns','after','cause','contains','replay_threshold_ns','sample_terms'}
+    allowed={'observation_id','source_id','vsync_id','application','thread_id','side','start_ns','end_ns','after','cause','contains','replay_threshold_ns','sample_terms','directory','app_hint'}
     if not isinstance(value,dict) or not value or set(value)-allowed:
         raise WorkbenchError('invalid_agent_query')
     for key,item in value.items():
-        if key in ('observation_id','source_id','application','cause','contains','sample_terms'):
+        if key=='directory':
+            valid=item is True and 'after' in value and not set(value)-{'directory','after','app_hint','contains','source_id','side','vsync_id'}
+        elif key in ('observation_id','source_id','application','cause','contains','sample_terms','app_hint'):
             valid=isinstance(item,str) and 1<=len(item)<=(2048 if key=='cause' else 256)
         elif key=='side':valid=item in ('target','baseline')
         else:valid=type(item) is int and (0<=item<2**63 if key!='after' else -1<=item<FINDING_BASE)
@@ -432,7 +434,8 @@ def _trace_scope(db, path, requested, cache, cancelled, charge_read, *, review_p
     """Read only positions already delivered by this report session, including embedded normal controls."""
     from ..vnext.result_store import ResultReader, ResultReadBudgetExceeded
     from ..vnext.operation_count_projection import operation_key
-    from ..vnext.operation_summary_saved_frames import lookup_measurements, saved_pair_grade
+    from ..vnext.operation_summary_saved_frames import lookup_measurements
+    from .report_frame_table import comparison_grade
     from ..vnext.summary_frame_review import project_frame_review, review_index
     from ..vnext.workbench_frame_handoff import _frame_domain
     from .agent_queries import MAX_REPORT_BYTES
@@ -507,7 +510,7 @@ def _trace_scope(db, path, requested, cache, cancelled, charge_read, *, review_p
             match=card.get('baseline_match') or {}
             peer=card.get('baseline') or {}
             review=card.get('operation_frame_match') or {}
-            grade=saved_pair_grade(match)
+            grade=comparison_grade(card)
             if grade=='confirmed':
                 candidates=review.get('candidates') or []
                 if len(candidates)>1:
@@ -518,6 +521,25 @@ def _trace_scope(db, path, requested, cache, cancelled, charge_read, *, review_p
                     frame['peer']=dict(bind(peer,'baseline',peer.get('vsync_id'),peer),observation_id=identity+'/baseline',
                         paired_target_id=identity,baseline_observation_id=peer.get('observation_id'))
             frame['match']=dict(grade=grade,basis=review.get('basis'),reason=(match.get('reason') or '')[:300])
+            # Independent windows must never enter the confirmed peer slot.
+            choices=[]
+            if peer and grade in ('reference_only','fallback'):
+                choices.append(dict(peer,frame_id=peer.get('vsync_id'),reference_only=True))
+            choices.extend(card.get('preanalysis_candidates') or ())
+            shown=set()
+            if 'peer' in frame:
+                shown.add((peer.get('source_id'),peer.get('thread_id'),peer.get('start_ns'),peer.get('end_ns')))
+            for index,candidate in enumerate(choices):
+                if candidate.get('side','baseline')!='baseline' or not candidate.get('source_id'):
+                    continue
+                key=tuple(candidate.get(k) for k in ('source_id','thread_id','start_ns','end_ns'))
+                if key in shown:
+                    continue
+                shown.add(key)
+                window=bind(candidate,'baseline',candidate.get('frame_id'),candidate)
+                window.update(observation_id=f'{identity}/candidate/{index}',rank=candidate.get('rank'),
+                              score=candidate.get('score'),reference_only=True)
+                frame.setdefault('alternatives',[]).append(window)
         frames[identity]=frame
     return dict(status='ready',frames={i:frames[i] for i in requested})
 
@@ -630,9 +652,10 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         if filters and 'cause' in filters and (metadata.get('cause_selection')!=causes.CAPABILITY
                 or metadata.get('cause_bindings')!=causes.BINDING_CAPABILITY):
             return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],message='旧索引未保存根因关联或事件绑定，请离线补建；未启动MCP。')
-        if filters and ('vsync_id' in filters or 'application' in filters) and not frame_identity:
+        if filters and ('vsync_id' in filters or 'application' in filters or 'directory' in filters) and not frame_identity:
             return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],
                 message='该报告旧索引尚未保存vsync ID，请离线补建索引；未读取或重新分析Trace。')
+        directory=bool(filters and filters.get('directory'))
         clauses=[];arguments=[]
         requested=int(excerpt_id.split(':')[1]) if excerpt_id else None
         projections={DEPENDENCY_BASE:_dependency_schedule,FRAME_CAUSES_BASE:_frame_causes}
@@ -648,6 +671,9 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             if 'contains' in filters:
                 clauses.append('instr(e.text,?)>0')
                 arguments.append(filters['contains'])
+            if 'app_hint' in filters:
+                clauses.append('instr(e.text,?)>0')
+                arguments.append(filters['app_hint'])
             if threshold and 'observation_id' not in filters:
                 clauses.append('e.ordinal=?');arguments.append(seed if memory_selection else replay.seed_ordinal(db,threshold,bounds,eligible_sources))
             if 'start_ns' in filters and not threshold:
@@ -721,7 +747,7 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         excerpts=[dict(reference=i,text=text,anchor=anchor,excerpt_id=report['sha256']+':'+str(ordinal))
                   for i,(ordinal,text,anchor) in enumerate(citation_rows,1)]
         # A saved dependency is a separate citation, never a new selectable frame.
-        single=filters and filters.get('after')==-1 and ('vsync_id' in filters or 'observation_id' in filters)
+        single=filters and not directory and filters.get('after')==-1 and ('vsync_id' in filters or 'observation_id' in filters)
         if projection:
             excerpts=[]
         result_path=paths.get('analysis.json') or paths.get('result.json')
@@ -745,11 +771,28 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         candidates = []
         if filters and 'after' in filters and frame_identity and frame_rows:
             ordinals = [row[0] for row in frame_rows]
-            by_ordinal=dict(db.execute('SELECT ordinal,observation_id FROM entries WHERE ordinal IN ('
-                                      + ','.join('?' for _ in ordinals) + ')',ordinals))
-            candidates = [dict(observation_id=by_ordinal[ordinal],excerpt_id=report['sha256']+':'+str(ordinal))
-                          for ordinal in ordinals if by_ordinal[ordinal]]
-        include_observations=frame_identity and filters and ('vsync_id' in filters or 'observation_id' in filters or 'cause' in filters or threshold)
+            # Keep capture labels separate from the report side. Never expose a path
+            # or infer a verified build number from a filename.
+            fields='e.ordinal,e.observation_id'
+            join=''
+            if directory:
+                fields+=',s.trace_name,e.source_id,e.side,e.vsync_id,e.thread_id,e.start_ns,e.end_ns,e.application'
+                join='LEFT JOIN source_catalog s ON s.source_id=e.source_id AND s.side=e.side AND s.ambiguous=0 '
+            by_ordinal={ordinal:row for ordinal,*row in db.execute(
+                    'SELECT '+fields+' FROM entries e '+join+'WHERE e.ordinal IN ('+','.join('?' for _ in ordinals)+')',ordinals)}
+            for ordinal in ordinals:
+                identity,*details=by_ordinal[ordinal]
+                if not identity:continue
+                candidate=dict(observation_id=identity,excerpt_id=report['sha256']+':'+str(ordinal))
+                if directory:
+                    name,source,side,vsync,tid,start,end,app=details
+                    candidate.update(source_id=source,side=side,vsync_id=vsync,thread_id=tid,scope=dict(app_name=app))
+                    if start is not None and end is not None and end>start:
+                        candidate['window_ms']=(end-start)/1e6
+                    if label:=re.match(r'\d[\d.]{0,31}版本',name or ''):
+                        candidate['capture_label']=label[0]
+                candidates.append(candidate)
+        include_observations=frame_identity and filters and not directory and ('vsync_id' in filters or 'observation_id' in filters or 'cause' in filters or threshold)
         replay_selection=None
         if threshold:
             replay_selection=replay.select(db,frame_rows[0][0],threshold,bounds) if len(frame_rows)==1 else dict(
@@ -806,7 +849,9 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
     finally:db.close()
     # Historical compact cards had a placeholder in their indexed preview.
     result_path=paths.get('analysis.json') or paths.get('result.json')
-    if result_path and metadata.get('displayed_first')!='1':
+    # Discovery is index-only. Hydrating a legacy card per candidate can exhaust
+    # the shared result budget before the chosen observation is opened.
+    if not directory and result_path and metadata.get('displayed_first')!='1':
         pending={ordinal:excerpt for (ordinal,text,_),excerpt in zip(citation_rows,excerpts)
                  if FINDING_BASE<=ordinal<causes.CAUSE_BASE and '"primary_cause":"原因待确认"' in text}
         if pending:

@@ -3260,7 +3260,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const score=Number.isFinite(c.score)?' · 相似度 '+(c.score*100).toFixed(1)+'%':'';
       const origin=c.original_selection?'预分析原选，未进入排名':'预分析排名 '+c.rank+score;
       const note=[origin,baselinePriorityLabel[c.baseline_priority]].filter(Boolean).join(' · ')+'。查看候选不会更改配对结论。';
-      options.push({label:(c.original_selection?'原选 ':'候选 ')+c.frame_id,title:'预分析候选',preview:true,detail:{...detail,baseline:{...detail.baseline,
+      options.push({label:(c.original_selection?'原选 ':'候选 ')+c.frame_id,title:'预分析候选',preview:true,previewFrame:c.frame_id,detail:{...detail,baseline:{...detail.baseline,
         duration_label:detail.baseline.duration_label||'候选窗口时长',
         measurement_note:[note,detail.baseline.measurement_note].filter(Boolean).join(' ')}}});
     }
@@ -3777,7 +3777,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const item=visibleFrames[Number(chat?.dataset.chatCard??feedback.dataset.feedbackCard)];
       const side=frSide?.value||'target';
       const section=document.querySelector('[data-app-platform][aria-pressed="true"]')?.dataset.appPlatform||'report';
+      const preview=chat && side==='target' ? baselineOptions(item,codraxBaseline(item,side))[candidateIndex(item)]?.previewFrame : undefined;
       parent.postMessage({type:chat?'perfsage.frame-chat':'perfsage.frame-feedback',load_id:feedbackLoad,
+        preview,vsync:item.target?.vsync_id,
         frame:{section,side,index:items.indexOf(item),key:item.frame_key},
         label:[side==='baseline'?'基线帧':'目标帧',item.interval_label||frameDisplayName(item),item.app_name,item.test_scene_name,item.atom_scene_operation].filter(Boolean).join(' · ')},'*');
       return;

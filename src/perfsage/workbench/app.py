@@ -509,24 +509,34 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         actor=user(request,True)
         value=getattr(request.state,'unified_value',None)
         if value is None:
-            value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context','skill','has_analysis_draft','continue_preanalysis','report_frame'),('message',))
+            value=await body(request,('message','history','profile_id','selected_job_id','attachment_ids','inquiry_context','skill','has_analysis_draft','continue_preanalysis','report_frame','preview_vsync','related_frames'),('message',))
         if not isinstance(value.get('has_analysis_draft',False),bool):
             raise WorkbenchError('invalid_assistant_context')
         message,history=agent_runtime.validate_message(value)
         if 'report_frame' in value:
-            from .report_frame_table import card_reference
-            keys=('revision','section','side','index')
-            card=fields(value['report_frame'],keys,keys)
+            from .report_frame_table import validate_card, validate_related
+            excerpt=validate_card(value['report_frame'])
+            related=validate_related(value.get('related_frames',[]))
             job_id=value.get('selected_job_id')
-            if (not isinstance(job_id,str) or not isinstance(card['revision'],str)
-                    or not re.fullmatch('[a-f0-9]{64}',card['revision'])
-                    or card['section'] not in ('report','harmony','guest') or card['side'] not in ('target','baseline')
-                    or type(card['index']) is not int or not 0<=card['index']<10**10):
+            preview=value.get('preview_vsync')
+            if preview is not None and (type(preview) is not int or not 0<=preview<2**63):
+                raise WorkbenchError('invalid_frame')
+            if not isinstance(job_id,str):
                 raise WorkbenchError('invalid_frame',message='帧定位信息不完整，请刷新报告。')
-            resource(request,'jobs',job_id,'report.read')
+            reader,job=resource(request,'jobs',job_id,'report.read')
+            raw_denied=False
+            try:
+                auth.authorize(reader,job['project_id'],'raw_trace.read')
+            except WorkbenchError as error:
+                if error.status!=403:
+                    raise
+                # Previous replies may contain Trace-only details that can no
+                # longer be shared with the model under this session.
+                raw_denied=True
+                history=[row for row in history if row['role']=='user']
             request.state.workspace_scope={job_id}
             request.state.agent_value=dict(message=message,history=history,mode='task',selected_job_id=job_id,
-                                           frame_excerpt=card_reference(**card))
+                                           frame_excerpt=excerpt,preview_vsync=preview,related_frames=related,raw_denied=raw_denied)
             return await agent_chat_reply(request,stream=stream)
         if value.get('continue_preanalysis') is True:
             job_id=value.get('selected_job_id')
@@ -1029,6 +1039,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         candidate_pages={}
         from .frame_trace_queries import TraceScope
         trace_scope=TraceScope()
+        related=value.get('related_frames',{})
+        previous_scopes={}
         candidate_filters=None
         exploratory_frame=None
         next_page=None
@@ -1039,7 +1051,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             counts=re.findall(r'(?<![第\d.])([1-6一二两三四五六])\s*(?:个)?帧',message)
             if counts:
                 frame_limit=min(int(n) if n.isdigit() else '零一二三四五六'.index(n.replace('两','二')) for n in counts)
-            scan_limit=1 if pinned else frame_limit if counts else 48
+            # One pinned target, its confirmed peer and an independent preview.
+            scan_limit=3 if pinned else frame_limit if counts else 48
         job_scope=set(report_targets) or ({selected_job} if selected_job else set())
         discover=workspace_turn and not report_targets and not method
         charts=[]
@@ -1155,6 +1168,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                                                   {'document':document} if document is not None else {}))
                 if pinned and excerpt_id==value['frame_excerpt']:
                     pinned_filters=report.get('frame_filters')
+                    if value.get('preview_vsync') is not None:
+                        report['preview_vsync']=value['preview_vsync']
                 if (selecting or workspace_turn and job_id==selected_job) and filters and 'after' in filters and not excerpt_id and report.get('status')=='ready':
                     if report.get('excerpts') and not report.get('frame_candidates'):
                         return dict(status='index_upgrade_required',message='当前索引没有可用于自动选帧的身份，请补建本报告的查询索引。',excerpts=[])
@@ -1180,6 +1195,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     if mechanism and not method and (decision.mechanism_check!='lock_wait' or lock_filters is not None):
                         exploratory_frame=report.get('exploratory_frame')
                 return report
+            except WorkbenchError as error:
+                if error.code!='invalid_agent_query' or not workspace_turn:
+                    raise
+                return dict(status='invalid_query',excerpts=[],message=(
+                    '报告查询参数无效。请按工具定义修正，excerpt_id 只用已返回的完整值。'
+                    '筛选只用 observation_id、source_id、application、side、thread_id、vsync_id、'
+                    'start_ns 和 end_ns、cause、contains 或 after。按操作文字检索用 contains。'))
             finally:
                 elapsed=time.monotonic()-started
                 logging.getLogger(__name__).log(logging.WARNING if elapsed>=1 else logging.INFO,
@@ -1321,10 +1343,29 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 import asyncio,time,anyio
                 from .agent_limits import TURN_SECONDS
                 turn_deadline=time.monotonic()+TURN_SECONDS
-                async def query_trace_windows(action,observation_ids,reason,**arguments):
+                async def read_related(previous_frame,question):
+                    # A prior card is a locator, never a grant. Reopen its exact revision
+                    # under the current session and the same report byte budget.
+                    job_id,excerpt,vsync=related[previous_frame]
+                    card=await run_in_threadpool(report_queries.read,job_id,question,excerpt)
+                    if card.get('status')=='ready' and vsync is not None and card.get('vsync_id')!=vsync:
+                        return dict(status='invalid_query',message='历史帧号与选帧不符，请重新选择。',excerpts=[])
+                    if card.get('status')!='ready' or not card.get('frame_filters'):
+                        return card
+                    selected=await run_in_threadpool(report_queries.read,job_id,question,
+                        filters={'after':-1,**card['frame_filters']})
+                    if selected.get('status')=='ready' and len(selected.get('frame_candidates',()))==1:
+                        scope=previous_scopes.setdefault(previous_frame,TraceScope())
+                        scope.admit(selected)
+                        card=dict(card,excerpts=[*card['excerpts'],*selected['excerpts']],
+                                  related_candidate=selected['frame_candidates'][0])
+                    return card
+
+                async def query_trace_windows(action,observation_ids,reason,previous_frame=0,**arguments):
                     from .agent_limits import MODEL_TIMEOUT_MAX
-                    _,job=resource(request,'jobs',selected_job,'report.read')
-                    return await trace_scope.query(store,authorize,check_session,codrax_dispatch,job,report_queries,
+                    job_id,scope=(related[previous_frame][0],previous_scopes[previous_frame]) if previous_frame else (selected_job,trace_scope)
+                    _,job=resource(request,'jobs',job_id,'report.read')
+                    return await scope.query(store,authorize,check_session,codrax_dispatch,job,report_queries,
                         message[:2048],scan_limit,turn_deadline-2*MODEL_TIMEOUT_MAX,action,observation_ids,reason,
                         allow_intervals=not counts and not pinned,**arguments)
 
@@ -1386,7 +1427,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             handlers['read_analysis']=read_analysis
                             if discover:handlers['list_jobs']=list_jobs
                             if method or pinned:handlers.pop('prepare_task',None)
-                            report_restricted=agent_runtime.report_restricted(message)
+                            report_restricted=value.get('raw_denied') or agent_runtime.report_restricted(message,history)
+                            if related:
+                                handlers['read_related']=read_related
                             if selected_job and not attachment_ids and not report_restricted:
                                 handlers['investigate_frame']=investigate_frame
                                 if not method:
@@ -1402,6 +1445,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     prior=inquiry_context if inquiry_context and set(inquiry_context['job_ids'])==job_scope else {}
                     source=agent_runtime.reply(dict(turn_config,mcp_servers={}),assistant_model,message,history,mode,handlers,check_session,
                         **({'workspace':dict(selected_job_id=selected_job,explicit_job_ids=sorted(report_targets),
+                            related_frames={k:dict(job=job[-8:],vsync=vsync) for k,(job,_,vsync) in related.items()},
+                            raw_denied=value.get('raw_denied',False),
                             attachment_count=len(attachment_ids),frame_limit=frame_limit,scan_limit=scan_limit,
                             has_analysis_draft=value.get('has_analysis_draft',False),
                             mcp_available=bool(servers and not method and re.search('mcp',message,re.I)),
@@ -1433,6 +1478,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                                     yield dict(type='handoff')
                                     return
                                 if charts:event['result']['statistics']=charts
+                                if pinned and len(event['result'].get('inquiry_context',{}).get('job_ids',()))>2:
+                                    # Card selection is persisted separately. A three-card
+                                    # answer cannot become a two-job report comparison.
+                                    del event['result']['inquiry_context']
                                 if len(queried_jobs)==1 and 'inquiry_context' not in event['result'] and 'plan' not in event['result']:
                                     job_id,=queried_jobs
                                     event['result'].update(report_job_id=job_id,

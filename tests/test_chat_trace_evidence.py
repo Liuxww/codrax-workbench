@@ -17,6 +17,13 @@ def test_quick_detail_preserves_multi_sentence_wakeup_and_actual_frame():
         e.render('VSync 121 '+token,[],True)
 
 
+def test_empty_thread_search_cannot_exclude_process_activity():
+    evidence=TraceEvidence()
+    token=evidence.quick_token(1,'TID 123 可见记录中没有命中。')
+    assert '未命中' in evidence.sampling_review('没有发生 GC。'+token)
+    assert not evidence.sampling_review('所查线程未命中，不能排除其他线程活动。'+token)
+
+
 def test_comparison_requires_an_answer_in_addition_to_the_window_receipt():
     evidence=TraceEvidence()
     token=evidence.quick_token(1,'TID 123 运行 10 ms')
@@ -303,6 +310,70 @@ def test_resource_details_and_quick_views_share_their_frame_reference():
         receipts.render(text.replace('[2]','[3]'),[],True)
     fallback=receipts.render('无法核验 3.4 ms[3]。',[],False)
     assert receipts.quick[2] in fallback and '3.4' not in fallback
+
+
+def test_frequency_receipt_separates_limits_from_observed_frequencies():
+    receipts=TraceEvidence()
+    fact=dict(vsync=12,thread_id=31,frequency_totals=[
+        dict(relation='running_at_cap',object='2000000 kHz',duration_ns=2000000),
+        dict(relation='running_at_frequency',object='1000000 kHz',duration_ns=1500000)])
+    window=dict(observation_id='a',window=dict(evidence=fact))
+    receipts.record_window(dict(report_frame_references={'a':7},groups=[dict(measurements=[window])]))
+    text=receipts.render(window['frequency_token'],[],True)
+    assert '[7]' in text and 'TID 31' in text
+    assert '实际频点，1000000 kHz（1.5 ms）' in text
+    assert '频率上限，2000000 kHz（2 ms）' in text
+
+
+def test_launch_timeline_reports_observed_points_and_rejects_ambiguous_completion():
+    evidence=TraceEvidence()
+    points=[dict(kind=k,timestamp_ns=t) for k,t in zip(
+        ['preceding_up','icon','bind','frame_start','frame_end','completed-cold'],
+        [1_000_000,2_000_000,6_000_000,10_000_000,14_000_000,15_000_000])]
+    def timeline():return evidence.startup_timeline(1,dict(vsync_id=7),dict(points=points))
+    text=evidence.render(timeline()['timeline_token'],[],True)
+    assert '时间关联' in text and '系统确认冷启动完成 | 0.015000 | 14.000' in text
+    assert '[1]' in text and '选帧结束' in text
+    points.append(dict(kind='completed-hot',timestamp_ns=17_000_000))
+    assert 'timeline_token' not in timeline()
+    del points[-2:]
+    assert '无法确认' in timeline()['timeline']
+
+
+def test_frame_brief_uses_role_and_selected_order_not_report_side():
+    ev=TraceEvidence()
+    for oid,ref,duration,wait,worker in [('old',1,15,7,42),('new',2,11,8,66)]:
+        w=dict(vsync_id=ref,source_id=oid,platform='guest',side='target',start_ns=0,end_ns=duration*1000000)
+        common=dict(application='app',operation='op',test_case='case',label=oid,frame_tid=1)
+        ev.note_frame(oid,ref,dict(w,thread_id=1),dict(common,calls={'layout':3000000},wake=(wait*1000000,worker)))
+        ev.note_frame(oid,ref,dict(w,thread_id=worker),dict(common,calls={f'DrawFrames {ref}':wait*1000000}))
+        ev.note_frame(oid,ref,dict(w,thread_id=77),dict(common,calls={'layout':7000000}))
+    ev.measured_frames['new']['calls'][1].clear()
+    data=ev.frame_brief(['old','new'],['layout','DrawFrames'])
+    text=ev.render(data['brief_token'],[],True)
+    assert '15.000 | 11.000 | -4.000' in text and '7.000 | 8.000 | +1.000' in text
+    assert '帧线程 layout | 3.000 | 缺测 | —' in text
+    assert '唤醒线程 DrawFrames' in text and '非配对' in text
+    assert '唤醒线程 DrawFrames' in ev.frame_brief(['old'],['layout'])['summary']
+    fallback=ev.render('无法确认的 931 ms。\n'+data['brief_token'],[],False)
+    assert '931' not in fallback and fallback.endswith(text)
+    detail=ev.quick_token(1,'重复完整明细')
+    other=ev.quick_token(3,'其他帧明细')
+    answer=ev.render('布局'+detail+detail+'。\n'+detail+'\n'+data['brief_token']+'\n'+other,[],True)
+    assert '布局[1]。' in answer and '重复完整明细' not in answer and '其他帧明细' in answer
+    answer=ev.render(f'帧内调用见[{detail}]，最长等待见{detail}。\n帧内完整调用：{detail}\n'+data['brief_token'],[],True)
+    assert '帧内完整调用' not in answer
+    assert '帧内调用见[1]，最长等待见[1]。' in answer
+    assert '重复完整明细' in ev.render(detail,[],True)
+    assert '排除' in ev.sampling_review('耗时集中在绘制，而不是等 CPU 或阻塞锁。'+data['brief_token'])
+    assert '排除' in ev.sampling_review('不能归因于调度或阻塞。'+data['brief_token'])
+    repaired=ev.render('耗时集中在绘制和提交，不是锁或调度问题[1]。\n'+data['brief_token'],[],False)
+    assert '无法排除锁竞争或调度影响[1]' in repaired and '不是锁' not in repaired
+    assert '摘要' in ev.sampling_review('重复列举各阶段。'*40+data['brief_token'])
+    assert not ev.sampling_review('耗时集中在绘制，仍不能排除锁竞争。'+data['brief_token'])
+    assert ev.frame_brief(['old','old'],[])['status']=='different_scope'
+    ev.measured_frames['new']['application']='other'
+    assert ev.frame_brief(['old','new'],[])['status']=='different_scope'
 
 
 def test_existing_operation_distribution_retains_median_and_order():

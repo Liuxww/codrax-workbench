@@ -13,18 +13,61 @@ def card_reference(revision, section, side, index):
     return f"{revision}:-5{int(side == 'baseline')}{('report','harmony','guest').index(section)}{index:010d}"
 
 
-def _cards(data, side, check, charge):
+def comparison_grade(card):
+    """A ledger counterpart can be shown without establishing a paired difference."""
+    match=card.get('baseline_match') or {}
+    review=card.get('matching_review') or {}
+    decision=review.get('original_decision') or review.get('decision')
+    if match.get('reference_only') or decision in ('reference_only','no_correspondence','insufficient','target_only'):
+        return 'reference_only'
+    if not match.get('matched'):
+        return 'unconfirmed'
+    return 'fallback' if '兜底' in (match.get('reason') or '') else 'confirmed'
+
+
+def validate_card(value):
+    from .contracts import WorkbenchError, fields
+    keys=('revision','section','side','index')
+    card=fields(value,keys,keys)
+    if (not isinstance(card['revision'],str) or not re.fullmatch('[a-f0-9]{64}',card['revision'])
+            or card['section'] not in ('report','harmony','guest') or card['side'] not in ('target','baseline')
+            or type(card['index']) is not int or not 0<=card['index']<10**10):
+        raise WorkbenchError('invalid_frame',message='帧定位信息不完整，请刷新报告。')
+    return card_reference(**card)
+
+
+def validate_related(rows):
+    from .contracts import WorkbenchError, fields
+    from .identifiers import JOB_ID
+    if not isinstance(rows,list) or len(rows)>2:
+        raise WorkbenchError('invalid_frame')
+    cards={}
+    for number,row in enumerate(rows,1):
+        fields(row,('job_id','frame','vsync'),('job_id','frame'))
+        if 'vsync' in row and type(row['vsync']) is not int:
+            raise WorkbenchError('invalid_frame')
+        job=row['job_id']
+        if not isinstance(job,str) or not re.fullmatch(JOB_ID,job):
+            raise WorkbenchError('invalid_frame')
+        cards[number]=(job,validate_card(row['frame']),row.get('vsync'))
+    return cards
+
+
+def _cards(data, side, check, charge, section=None):
     collection = 'items' if side == 'target' else 'baseline_items'
     for root, kind, start, end in _blocks(data, check):
         if kind != 'json' or root not in ('report', 'guest', 'harmony'):
             continue
-        charge(end - start)
+        if section and root != section:
+            continue
         batch = ijson.sendable_list()
         parser = ijson.items_coro(batch, 'frame.' + collection + '.item')
         index = 0
         for pos in range(start, end, 65536):
             check()
-            parser.send(data[pos:min(pos + 65536, end)])
+            stop = min(pos + 65536, end)
+            charge(stop - pos)
+            parser.send(data[pos:stop])
             for card in batch:
                 yield root, index, card
                 index += 1
@@ -56,8 +99,11 @@ def query_cards(path, report, query, excerpt_id, check, charge):
     from ..vnext.result_store import ResultReadBudgetExceeded
     result = dict(job_id=report['job_id'], sha256=report['sha256'], excerpts=[])
     side = query.get('side', 'target')
+    section = None
     if excerpt_id:
-        side = 'baseline' if excerpt_id.split(':')[1][2] == '1' else 'target'
+        locator = excerpt_id.split(':')[1]
+        side = 'baseline' if locator[2] == '1' else 'target'
+        section = ('report','harmony','guest')[int(locator[3])]
     metric = query.get('metric', 'impact_ms')
     sort = query.get('sort', 'value')
     offset = query.get('offset', 0)
@@ -69,7 +115,7 @@ def query_cards(path, report, query, excerpt_id, check, charge):
     changes = Counter()
     try:
         with path.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            for root, index, card in _cards(data, side, check, charge):
+            for root, index, card in _cards(data, side, check, charge, section):
                 key = card_reference(report['sha256'], root, side, index)
                 if excerpt_id and key != excerpt_id:
                     continue
@@ -91,20 +137,22 @@ def query_cards(path, report, query, excerpt_id, check, charge):
                 available.update(values)
                 value = values.get(metric)
                 metrics = {k:str(v) for k,v in values.items()}
-                match = card.get('baseline_match') or {}
                 baseline = card.get('baseline') if side == 'target' else None
-                paired = bool(baseline and (match.get('matched') or match.get('reference_only')))
+                grade = comparison_grade(card)
+                paired = bool(baseline and grade=='confirmed')
+                visible = baseline and grade!='unconfirmed'
                 other = delta = None
                 label = '目标' if side == 'target' else '基线'
                 text = f"{platform} {fields['application']} {fields['operation']}｜{cause}"
-                peer_label = '仅供参考的基线' if match.get('reference_only') else '匹配基线'
-                for name, item in [(label, frame)] + ([(peer_label, baseline)] if paired else []):
+                peer_label = '匹配基线' if paired else '仅供参考的基线'
+                for name, item in [(label, frame)] + ([(peer_label, baseline)] if visible else []):
                     if name == peer_label:
                         evidence, values = _measurements(item, cause)
-                        other = values.get(metric)
+                        if paired:
+                            other = values.get(metric)
                     text += (f"｜{name} {item.get('source_id')} VSync {item.get('vsync_id')} "
                              + ' '.join(f'{k}={v}' for k,v in values.items()) + ' ms；' + evidence[:320])
-                if side == 'target' and not paired:
+                if side == 'target' and not visible:
                     text += '｜未匹配基线'
                 text = _PRIVATE.sub('[路径省略]', text)
                 if excerpt_id and causes:
@@ -122,7 +170,7 @@ def query_cards(path, report, query, excerpt_id, check, charge):
                     # The renderer uses the original observation as frame_key, including baseline-only cards.
                     if card.get('frame_key'):
                         result['frame_filters'] = dict(observation_id=card['frame_key'], side=side)
-                    return dict(result, status='ready', excerpts=[excerpt],
+                    return dict(result, status='ready', excerpts=[excerpt],vsync_id=vsync,
                                 card_path=f'{root}.frame.{collection}.{index}')
                 group_key = (platform, fields[group])
                 groups[group_key] += 1

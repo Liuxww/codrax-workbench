@@ -80,6 +80,53 @@ def html(rows, section='report'):
         items=rows,baseline_items=[card(80,3)])),ensure_ascii=False)+';</script>'
 
 
+def test_pinned_card_bills_only_parsed_chunks_in_selected_section(tmp_path):
+    from perfsage.workbench.report_frame_table import card_reference,query_cards
+    large=html([dict(card(90,1),unused='x'*200000)],'harmony')
+    path=tmp_path/'report.html'
+    path.write_text(large+html([card(10,8),dict(card(11,3),unused='x'*200000)],'guest'),encoding='utf8')
+    billed=[]
+    report=dict(job_id='job-sample',sha256='a'*64)
+    key=card_reference(report['sha256'],'guest','target',0)
+    result=query_cards(path,report,{},key,lambda:None,billed.append)
+    assert 'VSync 10' in result['excerpts'][0]['text']
+    assert billed==[65536]
+
+
+def test_invalid_report_filter_allows_correcting_the_same_turn(service,fake_model):
+    app,browser,headers,project=client(service)
+    job,path=publish(app.state.store,project,'e',html([card(10,3)]))
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='bad',name='read_report',args=dict(job_id=job,filters={'operation':'cold'}))]),
+             AI(content='',tool_calls=[dict(id='good',name='read_report',args=dict(job_id=job,question='首因'))]),
+             AI(content='已重新查阅报告。')])
+    response=browser.post('/api/workbench/v1/chat',headers=headers,json=dict(message='查当前报告中的典型帧',selected_job_id=job))
+    events=[json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]['type']=='result',events[-1]
+    assert [e['call']['status'] for e in events if e['type']=='tool_call' and e['call']['status']!='running']==['failed','succeeded']
+
+
+def test_reopen_previous_card_uses_its_revision_and_preserves_current_pin(service,fake_model):
+    import hashlib
+    app,browser,headers,project=client(service)
+    job,path=publish(app.state.store,project,'e',html([card(10,3),card(10,8,source='B')]))
+    current=dict(revision=hashlib.sha256(path.read_bytes()).hexdigest(),section='report',side='target',index=1)
+    previous=dict(job_id=job,frame=dict(current,index=0))
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='a',name='read_report',args=dict(previous_frame=1))]),
+             AI(content='之前是 A [2]，当前是 B [1]。')])
+    payload=dict(message='只看报告，对比前后两张卡',selected_job_id=job,report_frame=current,related_frames=[previous])
+    response=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=payload)
+    assert response.status_code==200,response.text
+    sources=response.json()['sources']
+    assert '目标 B' in sources[0]['text'] and '目标 A' in sources[1]['text']
+    from perfsage.workbench.conversations import validate_snapshot
+    snapshot=dict(selected_job_id=job,report_frame=current,related_frames=[previous])
+    assert validate_snapshot(snapshot)[0]['related_frames']==[previous]
+    previous['frame']['index']=True
+    assert browser.post('/api/workbench/v1/chat',headers=headers,json=payload).status_code==422
+
+
 @pytest.mark.parametrize('section,side,index,expected',[
     ('report','target',1,'目标 B VSync 10'), ('harmony','baseline',0,'基线 A VSync 80'),
     ('guest','target',1,'卓易通客体')])
@@ -220,6 +267,56 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
     assert '目标 source-inquiry VSync 500' in result.json()['sources'][0]['text']
 
 
+@pytest.mark.parametrize('message,history',[
+    ('挑一帧看看实际运行情况',[]),
+    ('回到最早那个，挑一次典型的看看',[dict(role='user',content='新版哪个操作卡？'),
+                                dict(role='assistant',content='终端重启后冷启动。'),
+                                dict(role='user',content='另一个呢？'),
+                                dict(role='assistant',content='容器重启后冷启动。')]),
+    ('这个操作卡在哪里？',[]),
+    ('老版本有没有同样的问题？',[dict(role='user',content='看一次典型执行'),
+                               dict(role='assistant',content='Trace 快查实测 VSync 999')])])
+def test_unpinned_chat_discovers_and_measures_without_report_loop(service,investigation,fake_model,monkeypatch,message,history):
+    from perfsage.workbench import chat_intent
+    async def classify(model,message,history,context):
+        return chat_intent.Decision('report',message,investigation['job'])
+    monkeypatch.setattr(chat_intent,'classify',classify)
+    _,browser,headers,_=client(service)
+    install,AI=fake_model
+    model=install([AI(content='',tool_calls=[dict(id='find',name='find_trace_frames',args=dict(side='target'))]),
+                   AI(content='',tool_calls=[dict(id='trace',name='query_trace',args=dict(
+                       observation_id='observation-500',reason='实测',thread_id=200,sql='SELECT tid FROM threads'))]),
+                   AI(content='{{M1}}')])
+    bound=[]
+    def bind(self,tools,**kwargs):
+        bound.append({t.name for t in tools})
+        return self
+    monkeypatch.setattr(type(model),'bind_tools',bind)
+    response=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
+        message=message,history=history,selected_job_id=investigation['job']))
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert 'find_trace_frames' in bound[0] and 'query_trace' not in bound[0]
+    assert 'query_trace' in bound[1]
+    assert [call['tool'] for call in result['tool_calls']]==['find_trace_frames','query_trace']
+    assert 'Trace 快查实测' in result['reply'] and '200' in result['reply']
+
+
+def test_unpinned_report_only_excludes_source_tools(service,investigation,fake_model,monkeypatch):
+    _,browser,headers,_=client(service)
+    install,AI=fake_model
+    model=install([AI(content='只根据已有报告作答。')])
+    bound=[]
+    def bind(self,tools,**kwargs):
+        bound.append({t.name for t in tools})
+        return self
+    monkeypatch.setattr(type(model),'bind_tools',bind)
+    response=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
+        message='只看报告，挑一帧说明',selected_job_id=investigation['job']))
+    assert response.status_code==200,response.text
+    assert bound and not set.union(*bound).intersection({'find_trace_frames','query_trace','verify_trace_sources'})
+
+
 def test_single_report_question_can_verify_frame_without_explicit_trace_keyword(service,investigation,fake_model,monkeypatch):
     from perfsage.workbench import chat_intent
     _,browser,headers,_=client(service)
@@ -297,11 +394,13 @@ def test_rows_pairing_citations_and_followup(reports,section,platform):
         refs=ReportReferences()
         result=session.read(job,'调查',document=dict(frames=dict(cause='布局',metric='自定义负载',side='target')))
         page=refs.register(result,'调查')['frame_page']
-        assert page['changes']=={'增加':2,'减少':1}
+        assert page['changes']=={'增加':1,'减少':1}
+        assert page['confirmed']==2
         assert page['groups']==[(platform,'操作甲',3)]
-        assert [r['delta'] for r in page['rows']]==['7','3','-2']
+        assert [r['delta'] for r in page['rows']]==[None,'3','-2']
         answer=refs.finish('调查结果 {{F1}}')
-        assert '| 20 | 12 | 21 | 5 | 7 | 操作甲 | [1]' in answer['reply']
+        assert '| 20 | 12 | — | — | — | 操作甲 | [1]' in answer['reply']
+        assert '仅供参考的基线' in answer['sources'][0]['text']
         assert f'10（{platform} B） | 8 | 11 | 5 | 3 | 操作甲 | [2]' in answer['reply']
         validate_sources(answer['sources'])
         validate_context(answer['inquiry_context'])

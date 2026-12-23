@@ -9,6 +9,55 @@ from perfsage.workbench import frame_trace_queries as ft
 from perfsage.workbench.trace_window_sql import project_query, select_rows
 
 
+def test_verify_trace_sources_compares_authorized_bytes_and_excludes_reference_frames(tmp_path,monkeypatch):
+    import time
+    from types import SimpleNamespace
+    async def prepare(fn,*args):return fn()
+    selections=[]
+    paths={}
+    checked=[]
+    for i,(side,data) in enumerate([('target',b'abc'),('baseline',b'abc'),('target',b'xyz')]):
+        sid=str(i)
+        path=tmp_path/(sid+'.sys')
+        path.write_bytes(data)
+        paths[sid]=str(path)
+        selections.append(dict(observation_id=sid,frame=dict(source_id=sid,application='app',side=side,
+            test_case='case',operation='op',vsync_id=4,start_ns=1,end_ns=7,metric_kind='jank_reference' if i==2 else 'jank')))
+    def authorize(store,auth,job,frame,*args,**kw):
+        return dict(frame=frame,source=dict(path=paths[frame['source_id']]),frame_platform='guest')
+    monkeypatch.setattr(ft,'authorize_frame',authorize)
+    monkeypatch.setattr(ft,'check_replay_access',lambda store,auth,job,src,check:checked.append(src['path']))
+    result=asyncio.run(ft.query_windows(None,None,None,SimpleNamespace(prepare=prepare),'job',selections,
+        'verify_trace_sources',{}, {},time.monotonic()+30))
+    captures={row['source_id']:row for row in result['captures']}
+    assert captures['0']['content_group']==captures['1']['content_group']!=captures['2']['content_group']
+    assert captures['0']['jank_by_application']=={'app':[4]} and not captures['2']['jank_by_application']
+    assert captures['0']['longest_by_application']['app']==dict(observation_id='0',vsync_id=4,window_ns=6)
+    assert all(checked.count(path)==2 and path not in str(result) for path in paths.values())
+
+
+def test_capture_labels_rank_distinct_contents_across_sides(monkeypatch):
+    import time
+    scope=ft.TraceScope()
+    frames={}
+    captures=[]
+    for oid,side,group,ns in [('a','target',1,30),('b','baseline',1,30),('c','target',2,10),
+                              ('d','target',3,20),('e','target',4,15)]:
+        frames[oid]=dict(platform='aosp',test_case='case',operation='op')
+        scope.capture_labels[oid]='105版本' if oid=='e' else '100版本'
+        captures.append(dict(observation_id=oid,content_group=group,side=side,jank_by_application={'app':[1]},
+            longest_by_application={'app':dict(observation_id=oid,window_ns=ns)}))
+    monkeypatch.setattr(scope,'select',lambda *args:dict(status='ready',frames=frames,roots={i:i for i in frames}))
+    async def measure(*args):return dict(captures=captures)
+    monkeypatch.setattr(ft,'query_windows',measure)
+    result=asyncio.run(scope.query(None,None,None,None,dict(id='job'),None,'对照',48,time.monotonic()+30,
+        'verify_trace_sources',list(frames),'检查内容',allow_intervals=True))
+    group,new=result['by_capture_label']
+    assert len(result['captures'])==5
+    assert group['sides']==['baseline','target'] and new['sides']==['target']
+    assert [p['observation_id'] for p in group['by_longest_window']]==['c','d','a']
+
+
 def test_selection_chooses_thread_and_bounds_without_changing_authorized_frame(monkeypatch):
     scope=ft.TraceScope()
     scope.anchors['a']=1
@@ -97,6 +146,27 @@ def test_sql_is_local_read_only_and_limited(monkeypatch,legacy):
         select_rows(data,'SELECT count(*) FROM threads a,threads b,threads c',lambda:True)
 
 
+def test_matched_query_uses_independent_frames_and_signed_visible_time():
+    current=dict(thread_id=7,start_ns=0,end_ns=2_000_000,frame_start_ns=0,frame_end_ns=2_000_000,vsync_id=4)
+    other=dict(thread_id=9,start_ns=5_000_000,end_ns=7_000_000,frame_start_ns=5_000_000,frame_end_ns=7_000_000,vsync_id=6)
+    data=dict(query_threads=[],query_states=[],query_slices=[('draw',0,500_000,1)],
+              operation_state_slices=[],wakeup_observations=[],complete=True,operation_scheduler=dict(covered_ns=2_000_000))
+    peer=dict(data,query_slices=[('draw',5_000_000,6_500_000,0)])
+    sql="""SELECT t.d AS target_ns,b.d AS baseline_ns,t.d-b.d AS delta_ns,t.clipped,b.clipped
+           FROM (SELECT end_ns-start_ns AS d,clipped FROM slices WHERE name='draw') t
+           CROSS JOIN (SELECT end_ns-start_ns AS d,clipped FROM baseline_slices WHERE name='draw') b"""
+    assert project_query(data,current,None,sql,lambda:False)['status']=='invalid_query'
+    result=project_query(data,current,None,sql,lambda:False,(peer,other,None))
+    assert result['baseline_window']==other
+    assert '确认基线 VSync 6 · TID 9' in result['selection']
+    assert '0.5 ms | 1.5 ms | -1 ms | 1 | 0' in result['selection']
+    clipped=project_query(data,dict(current,frame_end_ns=3_000_000),None,
+                          'SELECT name,clipped FROM slices',lambda:False)
+    assert 'clipped=1' in clipped['selection'] and '省略时间参数' in clipped['scope_note']
+    with pytest.raises(sqlite3.DatabaseError):
+        select_rows(data,'DELETE FROM baseline_slices',lambda:False,peer)
+
+
 @pytest.mark.parametrize('platform,callback',[
     ('guest','Choreographer#doFrame 42'),('aosp','Choreographer#doFrame 42'),
     ('harmony','H:ReceiveVsync name:WM_app dataCount: 24bytes now:4 vsyncId:42, fd:17')])
@@ -134,10 +204,51 @@ def test_native_worker_window_rows_and_custom_measurements(tmp_path,platform,cal
     assert rows("SELECT cpu,sum(end_ns-start_ns) FROM states WHERE state='running' GROUP BY cpu")==[(0,5_000_000)]
     assert rows("SELECT name,running_ns FROM calls ORDER BY running_ns DESC")==[('child',3_000_000),('worker',2_000_000)]
     assert rows("SELECT name,clipped FROM slices ORDER BY start_ns")==[('worker',1),('child',0)]
+    brief={}
+    select_rows(result,'SELECT name,9999999 AS duration_ns FROM slices',lambda:False,brief=brief)
+    assert brief=={'calls':{'child':3000000},'wake':None}
     assert rows("SELECT count(*) FROM spans WHERE name='worker' AND state='running'")==[(2,)]
     assert rows('SELECT tid FROM threads WHERE tid=200')==[(200,)]
     result=native_unit.execute(dict(request,operation_query_rows=True,thread_id=100,end_ns=1_020_000_000))
     assert rows('SELECT start_ns,end_ns,waker_tid FROM wakes')==[(1_012_000_000,1_020_000_000,200)]
+    main={}
+    select_rows(result,'SELECT name FROM slices',lambda:False,brief=main)
+    assert main['wake']==(8000000,200)
+
+@pytest.mark.parametrize('platform,binary',[('guest',True),('harmony',True),('guest',False),('harmony',False),('aosp',False)])
+def test_native_startup_context_keeps_frame_bounds_and_owner(tmp_path,platform,binary):
+    from perfsage.vnext.configuration import load_configuration
+    markers=[
+        (1,100,'B|100|H:service report touchId:2, type: up'),(2,100,'E'),
+        (3,100,'S|100|H:[Window]startSceneFromIcon bundleName:com.example.app|12'),
+        (4,100,'B|100|bindApplication'),(5,100,'E'),
+        (7,100,'B|100|work'),(9,100,'E'),
+        (11,100,'I|100|launchingActivity#3:completed-cold:com.wrong'),
+        (12,100,'B|100|H:RSJankStats::ReportEventFirstFrame app pid 100'),(13,100,'E'),
+        (14,100,'I|100|launchingActivity#4:completed-cold:com.example.app'),
+        (15,100,'F|100|H:[Window]startSceneFromIcon bundleName:com.example.app|12')]
+    if binary:
+        from test_sys_native_facts import capture,sw
+        path=capture(tmp_path/'start.sys',[(0,'sched_switch',100,sw(0,100)),
+            *((ms*1_000_000,'print',tid,dict(buf=s)) for ms,tid,s in markers),
+            (16_000_000,'sched_switch',100,sw(100,0,'S'))],names={100:'app'},processes={100:100})
+    else:
+        path=tmp_path/'start.ftrace'
+        path.write_text('app-100 (100) [000] .... 1.000000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=app next_pid=100 next_prio=120\n'+
+            ''.join(f'app-{tid} (100) [000] .... 1.{ms:03d}000: print: {s}\n' for ms,tid,s in markers)+
+            'app-100 (100) [000] .... 1.016000: sched_switch: prev_comm=app prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n',encoding='utf8')
+    src=dict(path=str(path),format='openharmony_sys' if binary else 'text_ftrace',source_id='s',side='target',frame_platform=platform,platform=platform)
+    request=dict(schema='native-summary-frame-scan-request/1',source=src,configuration=dict(load_configuration(),frame_platform=platform),
+                 thread_id=100,start_ns=1_006_000_000,end_ns=1_010_000_000,
+                 operation_context_only=True,operation_evidence=True,operation_query_rows=True)
+    original=native_unit.execute(request)
+    result=native_unit.execute(dict(request,query_startup_application='com.example.app'))
+    assert 'query_startup' not in original and original['query_slices']==result['query_slices']
+    assert result['query_states']==original['query_states']
+    points=result['query_startup']['points']
+    assert [p['kind'] for p in points]==(['preceding_up','icon','frame_start','frame_end','first_frame_report']
+        if platform=='harmony' else ['preceding_up','icon','bind','frame_start','frame_end','completed-cold'])
+
 
 @pytest.mark.parametrize('binary',[True,False])
 def test_query_frame_reads_original_and_rechecks_access(tmp_path,monkeypatch,binary):

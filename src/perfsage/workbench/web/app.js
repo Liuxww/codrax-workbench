@@ -1900,7 +1900,7 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
     const result=await request('/chat'+(streaming?'':'?stream=false'),{
       method:'POST',signal:conversation.controller.signal,timeout_ms:null,
       body:pin && !frameContext && !continuationJob
-        ? {message,history:conversation.history,selected_job_id:reportJob,report_frame:pin.frame}
+        ? {message,history:conversation.history,selected_job_id:conversation.selectedJob,report_frame:pin.frame,preview_vsync:pin.preview,related_frames:conversation.relatedFrames}
         : continuationJob?{message,history:conversation.history || [],selected_job_id:continuationJob,continue_preanalysis:true}:{message,...(conversation.analysisDraft?{has_analysis_draft:true}:{}),...(chosen?{skill:{id:chosen.id,version:chosen.version}}:{}),history:conversation.history || [],profile_id:$('profile-select').value,attachment_ids:attachments.map(item=>item.id).filter(Boolean),...(conversation.selectedJob?{selected_job_id:conversation.selectedJob}:{}),...(conversation.inquiryContext && (!conversation.selectedJob || conversation.inquiryContext.job_ids.includes(conversation.selectedJob))?{inquiry_context:conversation.inquiryContext}:{}),...(frameContext?{selected_job_id:frameContext.job_ids[0],inquiry_context:frameContext}:{})},
       ...(streaming?{onEvent:event=>{
         if(generation!==state.generation || conversation.cancelled) return;
@@ -1940,7 +1940,7 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
     result.tool_calls=result.tool_calls || [...toolCalls.values()];
     if(result.inquiry_context) {
       conversation.inquiryContext=result.inquiry_context;
-      conversation.selectedJob=pin?reportJob:result.report_job_id || null;
+      conversation.selectedJob=pin?conversation.selectedJob:result.report_job_id || null;
       if(state.assistantConversation===conversation.id) state.selectedJob=conversation.selectedJob;
     }
     if(result.plan?.action==='chat' && result.plan.report_job_id) {
@@ -2321,6 +2321,22 @@ if(inReport) {
   });
 }
 function selectReportContext(selection){
+  const active=assistantConversations.find(item=>item.id===state.assistantConversation);
+  if(active && (active.selectedJob===reportJob || active.reportFrame && selection) && !active.archived && !active.busy && !active.unloaded){
+    if(active.reportFrame && active.history.length){
+      const previous={job_id:active.selectedJob,frame:active.reportFrame.frame};
+      if(Number.isSafeInteger(active.reportFrame.vsync)) previous.vsync=active.reportFrame.vsync;
+      active.relatedFrames=[...(active.relatedFrames || []),previous].filter(item=>
+        item.job_id!==reportJob || JSON.stringify(item.frame)!==JSON.stringify(selection?.frame)).slice(-2);
+    }
+    state.selectedJob=active.selectedJob=reportJob;
+    active.reportFrame=selection;
+    delete active.inquiryContext;
+    scheduleConversationSave(active);
+    updateAssistantComposer();
+    openAssistant(true);
+    return;
+  }
   const key=JSON.stringify(selection?.frame);
   const existing=assistantConversations.find(item=>item.selectedJob===reportJob && !item.archived && JSON.stringify(item.reportFrame?.frame)===key);
   if(existing) selectAssistantConversation(existing.id);
@@ -2499,6 +2515,8 @@ function conversationSnapshot(item) {
   const snapshot={title:item.title,provider:item.provider || 'task',messages:messages.slice(-100),history:item.history || [],attachments:(item.attachments || []).filter(x=>x.id).map(x=>({dataset_id:x.id,name:x.file?.name || x.name,side:x.side,kind:x.kind || (/\.xlsx$/i.test(x.file?.name || x.name)?'windows':'trace')})),selected_job_id:item.selectedJob || null,...(item.inquiryContext?{inquiry_context:item.inquiryContext}:{}),draft:(item.input || '').slice(0,4096)};
   if(snapshot.provider==='langchain') {
     if(item.pendingInvestigation) snapshot.pending_investigation=item.pendingInvestigation;
+    if(item.reportFrame) snapshot.report_frame=item.reportFrame.frame;
+    if(item.relatedFrames?.length) snapshot.related_frames=item.relatedFrames;
     snapshot.history=snapshot.history.slice();
     while(new TextEncoder().encode(JSON.stringify(snapshot)).length>190000) {
       if(snapshot.messages.length>2) snapshot.messages.splice(0,2);
@@ -2554,6 +2572,8 @@ async function openSavedConversation(id) {
     });
     Object.assign(item,{...data,title:value.title,transcript,provider:'langchain',inquiryContext:value.inquiry_context,messages:transcript.slice(-30),history:value.history,attachments:value.attachments.map(x=>({id:x.dataset_id,name:x.name,side:x.side,kind:x.kind})),input:value.draft,selectedJob:value.selected_job_id || (value.provider!=='langchain'?[...value.messages].reverse().find(row=>row.report_job_id)?.report_job_id:null) || null,unloaded:false,conflict:false});
     item.pendingInvestigation=value.pending_investigation;
+    item.reportFrame=value.report_frame?{frame:value.report_frame,label:'已选帧 · '+value.selected_job_id.slice(-8)}:null;
+    item.relatedFrames=value.related_frames;
   if(item.selectedJob) {const link=node('div',undefined,'assistant-answer');link.append(node('p','此会话关联的分析任务'),button('查看任务',()=>openAssistantJob(item.selectedJob)));item.messages.push(link);}
   }
   selectAssistantConversation(id);
