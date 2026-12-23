@@ -39,6 +39,17 @@ def test_current_request_selects_evidence_path(message,attachments,expected):
     assert agent_chat.needs_investigation(message,attachments)==expected
 
 
+@pytest.mark.parametrize('message,restricted',[
+    ('不要只看报告，看看当时线程在等谁',False),
+    ('这帧是为什么？',False),
+    ('只依据报告里的内容',True),
+    ('不要打开原始 Trace',True),
+    ('别再去深挖原始Trace，也不用MCP。',True),
+])
+def test_explicit_report_scope(message,restricted):
+    assert agent_chat.report_restricted(message)==restricted
+
+
 def client(service):
     original,_,_,project,_=service
     app=create_app(original.state.store.root,hosts=('testserver',),origins=('http://testserver',),

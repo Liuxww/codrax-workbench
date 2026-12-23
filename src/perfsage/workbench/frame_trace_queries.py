@@ -21,6 +21,7 @@ class TraceScope:
         self.scanned = set()
         self.details = {}
         self.quick_views = {}
+        self.thread_view = {}
         self.scan_receipts = {}
 
     def _save_page(self, ids):
@@ -100,6 +101,23 @@ class TraceScope:
         if action in ('compare_frame_series','scan_operation_issues') and not allow_intervals:
             return dict(status='bounded_selection',message='用户限定了帧数，请只比较选中窗口，不展开锚点间的其他帧。')
         self.scanned.update(frames)
+        if action=='query_trace':
+            identity=observation_ids[0]
+            frame=frames[identity]
+            tid=arguments['thread_id']
+            start,end=arguments['start_ns'],arguments['end_ns']
+            if tid is None:
+                tid=frame['thread_id']
+            if start is None and end is None:
+                start,end=frame['start_ns'],frame['end_ns']
+            if not (0<tid<=2147483647 and start is not None and end is not None and
+                    0<=start<end<2**63-200_000_000 and end-start<=max(1_000_000_000,frame['end_ns']-frame['start_ns'])):
+                return dict(status='invalid_window',message='请给出正 OS TID 和原时钟半开纳秒窗，每次至多一秒。省略两端可查整帧。')
+            result=await query_frame(store,authorize,check_session,dispatch,job,
+                dict(observation_id=identity,frame=frame,report_sha256=self.report_sha256),
+                view='rows',cache=self.thread_view,deadline=deadline,
+                window=dict(thread_id=tid,start_ns=start,end_ns=end),sql=arguments['sql'])
+            return dict(result,anchor=selection['roots'][identity])
         if action=='query_frame_trace':
             identity=observation_ids[0]
             result=await query_frame(store,authorize,check_session,dispatch,job,
@@ -246,13 +264,14 @@ async def query_windows(store, authorize, check_session, dispatch, job, selectio
         return dict(status='timeout', reason='Trace 补查超时，仅依据已取得的证据作答。')
 
 
-async def query_frame(store, authorize, check_session, dispatch, job, selection, view, cache, deadline, *, call_name=''):
+async def query_frame(store, authorize, check_session, dispatch, job, selection, view, cache, deadline, *, call_name='', window=None, sql=''):
     """Only the report-locked turn owns this cache. Never keep the raw clip across calls."""
     identity = selection['observation_id']
     cancelled = Event()
     saved = view == 'diagnosis'
     try:
-        if saved or identity not in cache:
+        key = (identity,window['thread_id'],window['start_ns'],window['end_ns']) if window else identity
+        if saved or key not in cache:
             def prepare():
                 if saved:
                     return _prepare(store,authorize,job,selection['question'],[],None,cancelled.is_set,
@@ -270,16 +289,28 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
             root = store.root/'tmp'
             root.mkdir(exist_ok=True)
             prepared.update(measure_frame=True,views={})
+            if window:
+                cache.clear()
+                prepared.update(frame=dict(prepared['frame'],**window),query_rows=True)
             with tempfile.TemporaryDirectory(dir=root,prefix='frame-query-') as directory:
                 await _export_trace(prepared,Path(directory)/'frame.ftrace',deadline,check_session,cancelled,
                                     prepare=dispatch.prepare)
-            cache[identity] = selection['report_sha256'],prepared['source'],prepared['views']
-        digest,source,views = cache[identity]
+            cache[key] = selection['report_sha256'],prepared['source'],prepared['views']
+        digest,source,views = cache[key]
         if selection['report_sha256']!=digest:
             raise WorkbenchError('artifact_changed',409)
         check_replay_access(store,authorize,job,source,cancelled.is_set)
         if not views:
             return dict(status='insufficient',reason='原生查询未取得窗口证据，原因未知。')
+        if window:
+            from .trace_window_sql import project_query
+            if 'query_states' not in views:
+                return dict(status='unavailable',reason='当前原生库未提供线程窗口明细，请更新原生库。')
+            frame=selection['frame']
+            scope=dict(window,side=frame['side'],vsync_id=frame['vsync_id'],source_id=frame['source_id'],platform=views['platform'],
+                       frame_start_ns=frame['start_ns'],frame_end_ns=frame['end_ns'])
+            return await _run_query(dispatch,lambda: project_query(views,scope,source,sql,cancelled.is_set),
+                                    deadline,check_session,cancelled)
         result = dict(source='Trace 原生快查',observation_id=identity,scheduler=views['scheduler'])
         if view!='scheduler':
             result['scope']='同名最内层调用的状态累计时间，包含在调度时间内，不能推断单次耗时。'

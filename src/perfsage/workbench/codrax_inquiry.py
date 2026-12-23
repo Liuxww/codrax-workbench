@@ -611,7 +611,11 @@ def _frame_measurements(prepared, clip, complete, cancelled, *, views=None):
     evidence = native_unit.execute(dict(schema='native-summary-frame-scan-request/1',
         source=source, configuration=dict(load_configuration(),frame_platform=platform),
         thread_id=frame['thread_id'], start_ns=frame['start_ns'], end_ns=frame['end_ns'],
-        operation_context_only=True, operation_evidence=True, operation_wait_evidence=views is not None), cancelled=cancelled)
+        operation_context_only=True, operation_evidence=True, operation_wait_evidence=views is not None,
+        operation_query_rows=prepared.get('query_rows',False)), cancelled=cancelled)
+    if prepared.get('query_rows'):
+        views.update(evidence,complete=complete,platform=platform)
+        return None
     states = evidence['operation_scheduler']
     duration = frame['end_ns']-frame['start_ns']
     lines = [f"裁片调度覆盖 {_milliseconds(states['covered_ns'])}，" +
@@ -923,7 +927,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
     if decision is None and stop_requested(message) and not public_answer(message, history):
         return _reply('请点击当前调查的“停止等待”按钮停止本轮调查；这不会取消原分析任务。', stream)
     from . import performance_inquiry
-    generic = decision.intent=='performance' if decision else performance_inquiry.requested(message)
+    generic = not selected_frame and (decision.intent=='performance' if decision else performance_inquiry.requested(message))
     if not replay and ((decision is None and not generic and not selected_frame and not requested(message, history)) or public_answer(message, history)):
         return None
     if generic:
@@ -960,7 +964,7 @@ async def response(store, authorize, check_session, value, stream, dispatch, *, 
         authorize(job['project_id'], 'report.read')
         configuration_job = job
     native_lock=bool(selected_frame and not method and decision and decision.mechanism_check=='lock_wait')
-    reuse_diagnosis=bool(not generic and not replay and not method and not native_lock and
+    reuse_diagnosis=bool(not selected_frame and not generic and not replay and not method and not native_lock and
         (not decision or not decision.mechanism_check) and re.search(r'(丢帧原因|卡顿原因|根因|为什么.*(?:丢帧|卡顿))',focus) and
         not re.search(r'重新|重跑|再查|再分析|验证|核实',focus))
     endpoints = None if replay or native_lock else _endpoints(store, configuration_job, generic=generic)

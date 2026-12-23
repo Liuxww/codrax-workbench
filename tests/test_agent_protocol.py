@@ -74,6 +74,33 @@ def test_protocol_only_final_is_not_published_as_a_verified_answer(fake_model):
     assert error.value.code=='agent_incomplete'
 
 
+@pytest.mark.parametrize('last',['','<｜｜DSML｜｜ calls>','有效答复[1]。'])
+def test_cutoff_never_executes_tool_or_saves_draft(fake_model,last):
+    install,AI=fake_model
+    job='job-'+'a'*32
+    key='b'*64+':-5000000000000'
+    install([AI(content='未核实的推测',response_metadata={'finish_reason':'length'},
+                tool_calls=[dict(id='cut',name='read_report',args=dict(job_id=job,question='越界查询'))]),
+             AI(content=last)])
+    reads=[]
+    async def read(**kwargs):
+        reads.append(kwargs)
+        return dict(status='ready',job_id=job,excerpts=[dict(excerpt_id=key,text='已保存布局耗时')])
+    async def run():
+        return [e async for e in agent_chat.reply(dict(enabled=True,mcp_servers={},report_harness='langchain'),
+            MODEL,'为何耗时',[],'task',dict(read_report=read,regressed_operations=read),lambda:None,
+            report_frame=(job,key),workspace=dict(selected_job_id=job,attachment_count=0))]
+    events=asyncio.run(run())
+    result=events[-1]['result']
+    assert len(reads)==1 and sum(e.get('phase')=='waiting_model' for e in events)==2
+    assert '未核实' not in result['reply'] and 'DSML' not in result['reply']
+    if last.startswith('有效'):
+        assert result['reply']==last
+    else:
+        assert result['partial'] and '已保存布局耗时' in result['reply']
+        assert result['sources'][0]['excerpt_id']==key
+
+
 def test_held_private_final_still_fails_without_publishing(fake_model):
     install,AI=fake_model
     install([AI(content='先检查 src/perfsage/workbench/app.py，再查询。')])

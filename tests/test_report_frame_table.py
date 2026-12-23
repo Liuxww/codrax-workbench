@@ -8,6 +8,7 @@ from test_report_followups import publish, reports
 from test_workbench_app import service
 from test_agent_chat import fake_model
 from test_inquiry_lightweight import client
+from test_codrax_inquiry import investigation
 
 
 def card(number, value, *, match=True, name='布局', source='A'):
@@ -88,6 +89,94 @@ def test_frame_chat_workspace_drills_into_selected_card(service,fake_model,monke
     first,detail=response.json()['sources']
     assert '保存的调用路径' in first['text'] and 'loadView' in detail['text']
     assert 'read_report' in bound and not bound.intersection({'prepare_task','prepare_analysis','inspect_trace','investigate_frame'})
+
+
+@pytest.mark.parametrize('action',['trace_frame_context','query_trace','investigate_frame','report_only'])
+def test_frame_followup_binds_original_trace_before_model(service,investigation,fake_model,monkeypatch,action):
+    import hashlib
+    from perfsage.workbench.report_index import backfill
+    app,browser,headers,_=client(service)
+    case=investigation
+    row=card(500,8,source='source-inquiry')
+    row['frame_key']='observation-500'
+    case['report'].write_text(html([card(500,3),row]),encoding='utf8')
+    sha=hashlib.sha256(case['report'].read_bytes()).hexdigest()
+    with case['store'].db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='report.html'",(sha,case['job']))
+    backfill(case['store'],case['job'])
+    install,AI=fake_model
+    question='这帧的根因还有哪些调用证据？'
+    args=dict(observation_id='observation-500',reason='查帧卡没有的调用')
+    calls=[]
+    if action=='report_only':
+        question='只看报告，'+question
+    else:
+        calls.append(AI(content='',tool_calls=[dict(id='wrong',name='read_report',
+            args=dict(filters=dict(observation_id='observation-elsewhere')))]))
+        if action=='investigate_frame':
+            args.update(question=question)
+        if action=='query_trace':
+            args.update(thread_id=200,sql='SELECT tid FROM threads')
+        calls.append(AI(content='',tool_calls=[dict(id='trace',name=action,args=args)]))
+    model=install([*calls,AI(content='当前帧的布局负载[1]。')])
+    bound=[]
+    def bind(self,tools,**kwargs):
+        bound.append({t.name for t in tools})
+        return self
+    monkeypatch.setattr(type(model),'bind_tools',bind)
+    result=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
+        message=question,selected_job_id=case['job'],report_frame=dict(revision=sha,section='report',side='target',index=1)))
+    assert result.status_code==200,result.text
+    assert not bound[0].intersection({'prepare_task','prepare_analysis','inspect_trace','inspect_saved_frame'})
+    if calls:
+        assert action in bound[0]
+        assert 'query_trace' in bound[0]
+        assert [c['tool'] for c in result.json()['tool_calls']].count('read_report')==2
+        assert result.json()['tool_calls'][-2]['status']=='failed'
+        assert result.json()['tool_calls'][-1]['tool']==action
+        assert result.json()['tool_calls'][-1]['status']=='succeeded'
+    else:
+        assert not bound[0].intersection({'trace_frame_context','query_trace','investigate_frame','inspect_frame_window'})
+    assert case['record'].exists()==(action=='investigate_frame')
+    assert '目标 source-inquiry VSync 500' in result.json()['sources'][0]['text']
+
+
+def test_single_report_question_can_verify_frame_without_explicit_trace_keyword(service,investigation,fake_model,monkeypatch):
+    from perfsage.workbench import chat_intent
+    _,browser,headers,_=client(service)
+    job=investigation['job']
+    async def classify(model,message,history,context):
+        return chat_intent.Decision('report',message,job)
+    monkeypatch.setattr(chat_intent,'classify',classify)
+    install,AI=fake_model
+    install([AI(content='',tool_calls=[dict(id='measure',name='trace_scheduler',
+             args=dict(observation_id='observation-500',reason='核实调度覆盖'))]),
+             AI(content='{{M1}}')])
+    response=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
+        message='VSync 500 的调度覆盖如何？',selected_job_id=job))
+    assert response.status_code==200,response.text
+    result=response.json()
+    assert 'Trace 快查实测' in result['reply'] and 'VSync 500' in result['reply']
+    assert [call['tool'] for call in result['tool_calls']]==['read_report','trace_scheduler']
+
+
+@pytest.mark.parametrize('finish',['length','empty'])
+def test_card_recovers_incomplete_model_answer_without_repeating_tools(service,fake_model,finish):
+    import hashlib
+    app,browser,headers,project=client(service)
+    job,path=publish(app.state.store,project,'e',html([card(10,3)]))
+    install,AI=fake_model
+    draft=AI(content='未完成的推测[1]',response_metadata=dict(finish_reason='length')) if finish=='length' else AI(content='')
+    install([draft,AI(content='帧卡记录布局负载[1]。')])
+    response=browser.post('/api/workbench/v1/chat',headers=headers,json=dict(
+        message='原因呢？',selected_job_id=job,report_frame=dict(
+        revision=hashlib.sha256(path.read_bytes()).hexdigest(),section='report',side='target',index=0)))
+    events=[json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]['type']=='result',events[-1]
+    result=events[-1]['result']
+    assert result['reply']=='帧卡记录布局负载[1]。'
+    assert [c['tool'] for c in result['tool_calls']]==['read_report']
+    assert sum(e.get('phase')=='waiting_model' for e in events)==2
 
 
 def test_saved_nested_lock_keeps_actual_wait_separate_from_owner_marker():

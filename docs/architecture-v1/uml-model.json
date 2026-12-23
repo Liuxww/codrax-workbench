@@ -2399,6 +2399,8 @@
         "ReportQuerySession -> report_index.query_published -> ResultReader.finding_at projects a separate dependency scheduling citation for a unique frame. Native blocking_chain states and runnable_same_cpu_running_ns stay scoped to the dependency. TraceEvidence requests review of missing named-thread evidence and expands each quick measurement once.",
         "agent_chat.run_agent -> requested_vsync / frame_filters -> read_report prefetches one explicit frame before synthesis. report_index projects ordered native cause evidence as an independent citation. TraceEvidence.sampling_review distinguishes unresolved upstream questions from observed mechanisms.",
         "ResultReader.iter_source_headers(include_frame_context=True) supplies each side's execution and runtime environment. report_index recovers omitted immutable_shared identity kinds only for an exact task manifest match on side, key and path. Trace grants still validate the live file.",
+        "query_trace -> TraceScope.query -> query_frame -> authorize_frame -> _export_trace -> native-summary-frame-scan-request/1 with operation_query_rows. Thread, half-open interval and SELECT are chosen by the model, never the file or side.",
+        "trace_window_sql.project_query reads one scoped native receipt through SQLite in memory. Only the thread directory spans TIDs. TraceEvidence binds scheduler and selection tokens to the selected report frame.",
         "TraceScope.query also admits quick views through frame_trace_queries.query_frame and authorize_frame. Unknown IDs return not_admitted before any Trace access. The session caches measured views only within the shared window limit.",
         "agent_chat -> TraceEvidence.record / summarize -> native_unit.execute -> compare_operation_evidence(frame_samples) -> native-frame-sample-distributions/1. Repeated windows retain one sample per side, source, thread, interval and point. Independent median deltas do not prove pairing.",
         "WaitingModel -> TraceEvidence.decision_context: admitted scopes, per-side coverage, measured cost and remaining budget. summarize_trace_samples -> compare_operation_evidence(contrast_axes) -> fixed-stratum median comparisons. CitationCheck -> TraceEvidence.review uses the cited endpoints before final validation.",
@@ -2468,6 +2470,9 @@
       "members": [
         "Report page embeds the same-origin workbench assistant. A sandboxed card selection adds optional per-conversation frame context. Collapse retains the live session.",
         "POST /chat with report_frame uses report_frame_table.card_reference and agent_chat.reply to reopen the selected published card by revision, section, side and original index on each turn",
+        "query_cards supplies frame_filters from the original frame_key and side. The gateway pins TraceScope and investigate_frame to that observation for authorized read-only follow-ups",
+        "agent_chat.CitationCheck uses the remaining model budget for one tool-free completion after truncated or empty report output. Partial results retain verified evidence only",
+        "TraceEvidence.quick_token binds each returned call, scheduling and wakeup detail to its own frame citation for answer rendering",
         "analyze_frames uses report_frame_table.query_cards over the sealed report and ReportReferences for paired row citations, ranked pages and follow-up scope",
         "read_report(search, path, offset) delegates to workbench/report_document.py for authorized published HTML text, platform JSON and lazy evidence with exact excerpt replay",
         "operation ranking and exact excerpt rereads use the published report SHA256 and reserved comparison ordinals",

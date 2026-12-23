@@ -6,6 +6,26 @@ from perfsage.workbench.contracts import WorkbenchError
 from perfsage.workbench.trace_evidence import TraceEvidence
 
 
+def test_quick_detail_preserves_multi_sentence_wakeup_and_actual_frame():
+    e=TraceEvidence()
+    e.record_quick(2,dict(scheduler='VSync 120，running 8.10 ms。'))
+    token=e.quick_token(2,'worker[15] 睡眠 1.25 ms。TID 31 唤醒。不能证明持锁。')
+    answer=e.render(token+'\n'+token,[],True)
+    assert answer.count('TID 31 唤醒')==1 and '1.25 ms' in answer and '不能证明持锁' in answer
+    assert '[2]' in answer and '[15]' not in answer
+    with pytest.raises(WorkbenchError):
+        e.render('VSync 121 '+token,[],True)
+
+
+def test_comparison_requires_an_answer_in_addition_to_the_window_receipt():
+    evidence=TraceEvidence()
+    token=evidence.quick_token(1,'TID 123 运行 10 ms')
+    question='与前一个窗口相比，是同一个调用吗？'
+    assert '分别补查' in evidence.sampling_review(token,[],question)
+    assert not evidence.sampling_review(token+'\n两次调用不同。',[],question)
+    assert not evidence.sampling_review(token,[],'还是同一个唤醒者。它运行了多久？')
+
+
 def test_quick_measurement_is_expanded_once_even_after_scope_repair():
     e=TraceEvidence()
     first=e.record_quick(34,dict(scheduler='VSync 879，TID 11430，runnable 5.834 ms。'))

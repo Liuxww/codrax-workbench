@@ -1980,7 +1980,7 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
     if(generation===state.generation && !conversation.deleted) {
       for(const call of toolCalls.values()) if(call.status==='running') call.status='interrupted';
       if(preview) {preview.setAttribute('aria-busy','false');previewLabel.textContent='本轮未完成，以下内容未通过最终校验';}
-      const text=(conversation.cancelled?'已停止本轮等待；已提交的分析任务不受影响。':error.message)+' 已生成内容未作为正式答案保存。';
+      const text=(conversation.cancelled?'已停止本轮等待；已提交的分析任务不受影响。':error.message)+(preview?' 未校验的草稿未保存。':'');
       const answer=current()?assistantMessage(text):conversationMessage(text);
       appendInquiryToolCalls(answer,[...toolCalls.values()]);
       if(!current()) {conversation.transcript=[...(conversation.transcript || []),answer].slice(-100);conversation.messages=[...(conversation.messages || []),answer].slice(-30);}
@@ -2599,7 +2599,7 @@ function updateAssistantComposer() {
   }
   $('assistant-attach').disabled=busy;
   if($('assistant-help')) $('assistant-help').textContent='原始 Trace 不发送给对话模型 · 任务操作保留原确认流程';
-  if(conversation?.reportFrame) $('assistant-help').textContent='当前帧只读调查 · 点击帧标签返回报告对话';
+  if(conversation?.reportFrame) $('assistant-help').textContent='可按需回查本帧原始 Trace · 点击帧标签返回报告对话';
   if(busy) $('assistant-form').dataset.busy='true';else delete $('assistant-form').dataset.busy;
   for(const control of $('assistant-form').querySelectorAll('button[type=submit]')) control.disabled=busy;
   $('assistant-status').textContent=busy?'正在处理，可切换页面或新建对话':'报告问答 · 深入调查 · 分析操作';

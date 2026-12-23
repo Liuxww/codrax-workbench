@@ -514,7 +514,6 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             raise WorkbenchError('invalid_assistant_context')
         message,history=agent_runtime.validate_message(value)
         if 'report_frame' in value:
-            from .chat_intent import Decision
             from .report_frame_table import card_reference
             keys=('revision','section','side','index')
             card=fields(value['report_frame'],keys,keys)
@@ -525,12 +524,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     or type(card['index']) is not int or not 0<=card['index']<10**10):
                 raise WorkbenchError('invalid_frame',message='帧定位信息不完整，请刷新报告。')
             resource(request,'jobs',job_id,'report.read')
-            use_workspace=bool(agent_config.get('report_harness'))
-            if use_workspace:
-                request.state.workspace_scope={job_id}
-            else:
-                request.state.chat_intent=Decision('report',message,job_id)
-            request.state.agent_value=dict(message=message,history=history,mode='task' if use_workspace else 'inquiry',selected_job_id=job_id,
+            request.state.workspace_scope={job_id}
+            request.state.agent_value=dict(message=message,history=history,mode='task',selected_job_id=job_id,
                                            frame_excerpt=card_reference(**card))
             return await agent_chat_reply(request,stream=stream)
         if value.get('continue_preanalysis') is True:
@@ -763,6 +758,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             request.state.codrax_attachment_ids=attachments
             if decision.intent=='report':
                 request.state.agent_value['attachment_ids']=[]
+                if decision.target_job_id and not report_pair and not skill and not agent_runtime.report_restricted(message):
+                    request.state.workspace_scope={decision.target_job_id}
             return await agent_chat_reply(request,stream=stream)
         if decision:
             from .assistant_actions import resolve_job
@@ -965,7 +962,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         message,history=agent_runtime.validate_message(value)
         mode=value.get('mode','inquiry')
         decision=getattr(request.state,'chat_intent',None)
-        workspace_turn=mode=='task' and hasattr(request.state,'workspace_scope')
+        workspace_turn=hasattr(request.state,'workspace_scope') and (mode=='task' or decision is not None and decision.intent=='report')
         from .agent_frame_scope import without_vsync_ids
         focus=decision.focus if decision else message
         selected_job=value.get('selected_job_id')
@@ -1017,6 +1014,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         servers=agent_config['mcp_servers']
         disabled=disabled_agent_plugins(owner) if servers and not lightweight else set()
         turn_config=dict(agent_config,mcp_servers={name:server for name,server in servers.items() if name not in disabled})
+        pinned='frame_excerpt' in value
+        if workspace_turn and not autonomous:
+            autonomous=turn_config['report_harness']='langchain'
+        pinned_filters=None
         if not agent_capacity.acquire(blocking=False):
             raise WorkbenchError('agent_busy',429,message='调查并发已满，请稍后重试。')
         from .agent_queries import resources as query_resources
@@ -1038,7 +1039,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             counts=re.findall(r'(?<![第\d.])([1-6一二两三四五六])\s*(?:个)?帧',message)
             if counts:
                 frame_limit=min(int(n) if n.isdigit() else '零一二三四五六'.index(n.replace('两','二')) for n in counts)
-            scan_limit=frame_limit if counts else 48
+            scan_limit=1 if pinned else frame_limit if counts else 48
         job_scope=set(report_targets) or ({selected_job} if selected_job else set())
         discover=workspace_turn and not report_targets and not method
         charts=[]
@@ -1106,7 +1107,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 job_scope.update(job['id'] for job in context['jobs'])
             return context
         async def read_report(job_id,question,excerpt_id='',filters=None,*,ranking=False,analysis=None,document=None):
-            nonlocal report_queries,candidate_filters,next_page,exploratory_frame
+            nonlocal report_queries,candidate_filters,next_page,exploratory_frame,pinned_filters
+            if pinned and filters:
+                if not pinned_filters or any(filters.get(k,v)!=v for k,v in pinned_filters.items()):
+                    return dict(status='invalid_query',message='只能核验当前帧卡所绑定的原始帧。',excerpts=[])
+                filters={**filters,**pinned_filters}
             if selecting and job_id!=selected_job:
                 return dict(status='clarification_required',message='本轮只查询所选任务。',excerpts=[])
             if mechanism:
@@ -1148,6 +1153,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 report=await run_in_threadpool(report_queries.read,job_id,question,excerpt_id,filters,
                                                **({'ranking':True} if ranking else {'analysis':analysis} if analysis else
                                                   {'document':document} if document is not None else {}))
+                if pinned and excerpt_id==value['frame_excerpt']:
+                    pinned_filters=report.get('frame_filters')
                 if (selecting or workspace_turn and job_id==selected_job) and filters and 'after' in filters and not excerpt_id and report.get('status')=='ready':
                     if report.get('excerpts') and not report.get('frame_candidates'):
                         return dict(status='index_upgrade_required',message='当前索引没有可用于自动选帧的身份，请补建本报告的查询索引。',excerpts=[])
@@ -1319,7 +1326,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     _,job=resource(request,'jobs',selected_job,'report.read')
                     return await trace_scope.query(store,authorize,check_session,codrax_dispatch,job,report_queries,
                         message[:2048],scan_limit,turn_deadline-2*MODEL_TIMEOUT_MAX,action,observation_ids,reason,
-                        allow_intervals=not counts,**arguments)
+                        allow_intervals=not counts and not pinned,**arguments)
 
                 async def query_frame_trace(observation_id,reason,view,call_name=''):
                     from .agent_limits import MODEL_TIMEOUT_MAX
@@ -1378,12 +1385,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                         if workspace_turn:
                             handlers['read_analysis']=read_analysis
                             if discover:handlers['list_jobs']=list_jobs
-                            if method or 'frame_excerpt' in value:handlers.pop('prepare_task')
-                            if selected_job and not attachment_ids:
-                                if 'frame_excerpt' not in value:handlers['investigate_frame']=investigate_frame
+                            if method or pinned:handlers.pop('prepare_task',None)
+                            report_restricted=agent_runtime.report_restricted(message)
+                            if selected_job and not attachment_ids and not report_restricted:
+                                handlers['investigate_frame']=investigate_frame
                                 if not method:
                                     handlers.update(query_frame_trace=query_frame_trace,query_trace_windows=query_trace_windows)
-                            if 'frame_excerpt' not in value:handlers['start_investigation']=start_investigation
+                            if mode=='task' and not pinned and not report_restricted:handlers['start_investigation']=start_investigation
                     if selecting:handlers['investigate_frame']=investigate_frame
                 elif selecting:
                     handlers['request_frame_investigation']=request_frame_investigation

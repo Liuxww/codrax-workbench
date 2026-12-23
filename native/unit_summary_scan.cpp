@@ -2723,8 +2723,35 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         const auto* waits_flag=std::get_if<bool>(&request.at("operation_wait_evidence").data);
         const bool waits=waits_flag&&*waits_flag;
         const auto& store=*source_view.store;
-        auto details=operation_window_evidence(store,tid,start,end,aosp_scope,control,waits);
-        if(waits)project_operation_longest_wait(details,store,start,control);
+        const auto* rows_flag=std::get_if<bool>(&request.at("operation_query_rows").data);
+        const bool rows=rows_flag&&*rows_flag;
+        auto details=operation_window_evidence(store,tid,start,end,aosp_scope,control,waits||rows,rows);
+        if(rows) {
+            // Other visible threads are directory entries, not event rows.
+            Array threads,states,calls;
+            for(const auto& [id,records]:store.state_threads()) {
+                check();
+                auto it=std::upper_bound(records.begin(),records.end(),start,
+                    [](I t,const auto& state){return t<state.end();});
+                if(it==records.end()||it->start()>=end)continue;
+                const auto* name=store.thread_name(id);
+                const auto* pid=store.process_id(id);
+                threads.emplace_back(Array{id,pid?Value(*pid):Value(),name?Value(*name):Value()});
+            }
+            visit_window_states(store,tid,start,end,control,[&](const facts::State& row,I lo,I hi){
+                states.emplace_back(Array{lo,hi,I(row.kind),row.cpu()});
+            });
+            for(const auto& call:store.function_rows(tid)) {
+                check();
+                if(call.start()>=end)break;
+                if(!call.closed||call.asynchronous||call.end()<=start||call.start()>=call.end())continue;
+                calls.emplace_back(Array{call.name(),std::max(start,call.start()),std::min(end,call.end()),
+                    I(call.start()<start||call.end()>end)});
+            }
+            details["query_threads"]=std::move(threads);
+            details["query_states"]=std::move(states);
+            details["query_slices"]=std::move(calls);
+        } else if(waits)project_operation_longest_wait(details,store,start,control);
         for(auto& [key,field]:std::get<Object>(details.data))result[key]=std::move(field);
     }
     if(compact) {

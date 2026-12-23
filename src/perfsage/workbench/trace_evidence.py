@@ -44,6 +44,10 @@ class TraceEvidence:
 
     def sampling_review(self, draft='', sources=(), question=''):
         refs={int(n) for n in re.findall(r'\[(\d+)\]',draft)}
+        if (self.quick_refs and TOKEN.search(draft) and not re.search(r'[a-zA-Z一-龥]',TOKEN.sub('',draft))
+                and re.search(r'是否(?:为|是)?同一|同一个[^。，？]{0,10}[吗么？?]|相同吗|一致吗|相比|区别|为什么|能否|能.{0,5}(?:确认|证明|判断)',question)):
+            return ('草稿只有量测，尚未回答用户要求的判断。核对各子问题，比较时分别补查双方，'
+                    '保留相关实测占位符，另用一句话说明判断及依据，未知之处明确说明。')
         # Ask for a scoped explanation, never manufacture a cause when the investigation is incomplete.
         if re.search(r'直接归因于|同属.{0,8}线程池|确实主要由',draft) and any(
                 s['reference'] in refs and s['text'].startswith(('帧内根因｜','依赖线程调度｜')) for s in sources):
@@ -160,8 +164,13 @@ class TraceEvidence:
         scheduler = result['scheduler']
         self.quick[ref] = scheduler
         self.record_quantities(ref,[result])
-        token = self.measurement(f'报告选帧 [{ref}]，Trace 快查实测\n{scheduler}')
-        self.quick_refs[token] = ref
+        return self.quick_token(ref,scheduler)
+
+    def quick_token(self, ref, text):
+        # A call name can contain brackets. Only the server's frame reference is a citation.
+        text=re.sub(r'\[(\d+)\]',r'【\1】',text)
+        token=self.measurement(f'报告选帧 [{ref}]，Trace 快查实测\n{text}')
+        self.quick_refs[token]=ref
         return token
 
     def record_quantities(self, ref, facts):

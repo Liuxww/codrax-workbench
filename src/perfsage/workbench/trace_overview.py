@@ -202,7 +202,7 @@ def _detail(result, anchor, state, inspect_wait=False):
             scheduler=wait.get('waker_scheduler',{})
             if scheduler.get('covered_ns'):
                 detail='，'.join(f'{label} {_milliseconds(ns)}' for label,ns in _scheduler_parts(scheduler).items())
-                details.append('同一窗口内，唤醒线程已测状态为'+detail+'。')
+                details.append('仅在上述等待区间内，唤醒线程已测状态为'+detail+'。')
             details.append('该事件确认了直接唤醒关系，等待对象和上游因果仍需额外证据。')
     elif state=='waiting':
         details.append('切片显示等待发生在哪些调用，等待对象和阻塞链还需用唤醒或依赖证据核实。')

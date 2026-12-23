@@ -119,6 +119,9 @@ def query_cards(path, report, query, excerpt_id, check, charge):
                 excerpt = dict(excerpt_id=key, text=text)
                 if excerpt_id:
                     collection = 'items' if side == 'target' else 'baseline_items'
+                    # The renderer uses the original observation as frame_key, including baseline-only cards.
+                    if card.get('frame_key'):
+                        result['frame_filters'] = dict(observation_id=card['frame_key'], side=side)
                     return dict(result, status='ready', excerpts=[excerpt],
                                 card_path=f'{root}.frame.{collection}.{index}')
                 group_key = (platform, fields[group])
