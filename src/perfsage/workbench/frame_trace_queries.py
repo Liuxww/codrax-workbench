@@ -1,5 +1,7 @@
 """Authorized, turn-local queries of published frames and their original Trace windows."""
 import asyncio
+import logging
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
@@ -65,7 +67,15 @@ class TraceScope:
                     companion=(), **arguments):
         if not 1<=len(reason.strip())<=512:
             return dict(status='invalid_arguments',message='请提供简短的取证依据。')
-        selection = await asyncio.to_thread(self.select,session,job['id'],question,observation_ids,scope_ids,include_matched)
+        try:
+            selection = await asyncio.to_thread(self.select,session,job['id'],question,observation_ids,scope_ids,include_matched)
+        except sqlite3.OperationalError as error:
+            logging.getLogger(__name__).warning(
+                'trace_selection_failed action=%s job=%s sqlite=%s reason=%s',
+                action,job['id'],sqlite3.sqlite_version,error,exc_info=True)
+            return dict(status='trace_selection_failed',
+                        message='核对报告选帧与原始 Trace 来源时数据库查询失败，未打开 Trace。'
+                                '请说明该限制，只引用已有证据，不要重复查询。')
         if selection['status']!='ready':
             return selection
         frames = selection['frames']

@@ -91,7 +91,7 @@ def test_frame_chat_workspace_drills_into_selected_card(service,fake_model,monke
     assert 'read_report' in bound and not bound.intersection({'prepare_task','prepare_analysis','inspect_trace','investigate_frame'})
 
 
-@pytest.mark.parametrize('action',['trace_frame_context','query_trace','investigate_frame','report_only'])
+@pytest.mark.parametrize('action',['trace_frame_context','query_trace','query_trace_failure','investigate_frame','report_only'])
 def test_frame_followup_binds_original_trace_before_model(service,investigation,fake_model,monkeypatch,action):
     import hashlib
     from perfsage.workbench.report_index import backfill
@@ -106,6 +106,17 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
     backfill(case['store'],case['job'])
     install,AI=fake_model
     question='这帧的根因还有哪些调用证据？'
+    selection_error=action=='query_trace_failure'
+    if selection_error:
+        import sqlite3
+        from perfsage.workbench.report_query_session import ReportQuerySession
+        read=ReportQuerySession.read
+        def fail_selection(self,*args,**kwargs):
+            if kwargs.get('trace_frames'):
+                raise sqlite3.OperationalError('near ">>": syntax error')
+            return read(self,*args,**kwargs)
+        monkeypatch.setattr(ReportQuerySession,'read',fail_selection)
+        action='query_trace'
     args=dict(observation_id='observation-500',reason='查帧卡没有的调用')
     calls=[]
     if action=='report_only':
@@ -118,7 +129,8 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         if action=='query_trace':
             args.update(thread_id=200,sql='SELECT tid FROM threads')
         calls.append(AI(content='',tool_calls=[dict(id='trace',name=action,args=args)]))
-    model=install([*calls,AI(content='当前帧的布局负载[1]。')])
+    answer='未打开 Trace，仅能核实报告中的布局负载[1]。' if selection_error else '当前帧的布局负载[1]。'
+    model=install([*calls,AI(content=answer)])
     bound=[]
     def bind(self,tools,**kwargs):
         bound.append({t.name for t in tools})
@@ -134,7 +146,9 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         assert [c['tool'] for c in result.json()['tool_calls']].count('read_report')==2
         assert result.json()['tool_calls'][-2]['status']=='failed'
         assert result.json()['tool_calls'][-1]['tool']==action
-        assert result.json()['tool_calls'][-1]['status']=='succeeded'
+        assert result.json()['tool_calls'][-1]['status']==('failed' if selection_error else 'succeeded')
+        if selection_error:
+            assert result.json()['reply']==answer and 'syntax error' not in result.text
     else:
         assert not bound[0].intersection({'trace_frame_context','query_trace','investigate_frame','inspect_frame_window'})
     assert case['record'].exists()==(action=='investigate_frame')

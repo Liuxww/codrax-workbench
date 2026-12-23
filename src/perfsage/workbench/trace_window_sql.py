@@ -48,12 +48,15 @@ def select_rows(data, sql, cancelled):
                          kinds.get(r['state'],'unknown')) for r in data['wakeup_observations']
                         if r['end_ns']>data['start_ns']))
         db.execute('PRAGMA query_only=ON')
-        if not hasattr(db,'setlimit'):
-            raise sqlite3.OperationalError('自选 SQL 需要 Python 3.11 及以上')
-        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 16384)
-        db.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 16)
-        db.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 4096)
-        db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 32)
+        # Python 3.10 has the authorizer and progress handler but no setlimit.
+        legacy = not hasattr(db,'setlimit')
+        if not legacy:
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 16384)
+            db.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, 16)
+            db.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 4096)
+            db.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 32)
+        elif len(sql.encode('utf8'))>4096:
+            raise sqlite3.OperationalError('查询超过 4096 字节，请精简 SQL。')
         db.set_authorizer(allow)
         stop = time.monotonic()+1
         db.set_progress_handler(lambda: cancelled() or time.monotonic()>=stop, 1000)
@@ -67,7 +70,14 @@ def select_rows(data, sql, cancelled):
             if key in ('ms','us','seconds') or key.endswith(('_ms','_us','_seconds','毫秒','微秒')):
                 raise sqlite3.OperationalError('时长列请保留纳秒原值和 _ns 后缀，不做换算。'
                                                '直接选择 running_ns，计算差值可写 end_ns-start_ns AS duration_ns。')
-        return columns,cur.fetchmany(31)
+        if legacy and len(columns)>16:
+            raise sqlite3.OperationalError('查询最多返回 16 列。')
+        rows=cur.fetchmany(31)
+        if legacy and any(
+                sum(len(v.encode('utf8')) if isinstance(v,str) else len(v) for v in row if isinstance(v,(str,bytes)))>16384
+                for row in rows):
+            raise sqlite3.OperationalError('单行结果超过 16 KiB，请缩小查询范围。')
+        return columns,rows
 
 
 def project_query(data, window, source, sql, cancelled):
@@ -90,7 +100,8 @@ def project_query(data, window, source, sql, cancelled):
         return result
     try:
         columns,rows = select_rows(data,sql,cancelled)
-    except sqlite3.Error as error:
+    except (sqlite3.Error, sqlite3.Warning) as error:
+        # Python 3.10 raises Warning for a multi-statement execute().
         return dict(result,status='invalid_query',message=str(error))
     def display(key, value):
         if isinstance(value,str) and len(value)>84:

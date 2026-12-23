@@ -32,7 +32,38 @@ def test_selection_chooses_thread_and_bounds_without_changing_authorized_frame(m
         assert query(*invalid)['status']=='invalid_window'
 
 
-def test_sql_is_local_read_only_and_limited():
+def test_shared_file_lookup_uses_json1_and_keeps_project_role_and_identity():
+    import json
+    from contextlib import closing
+    from types import SimpleNamespace
+    from perfsage.source_identity import KIND
+    from perfsage.workbench.report_index import query_published
+
+    identity=dict(kind=KIND,key='a'*64,path='/fixture')
+    entry=dict(kind='trace',side='target',path='/fixture',sha256=identity['key'],file_identity=identity)
+    manifest=json.dumps(dict(entries=[entry,dict(entry,path='/changed'),dict(entry,sha256='b'*64),
+                                      dict(entry,file_identity=dict(identity,kind='other'))]))
+    job=dict(id='test',project_id='p',request=json.dumps(dict(dataset_ids=['d','other'],
+                                                             dataset_roles={'d':'baseline'})))
+    with closing(sqlite3.connect(':memory:')) as db:
+        db.executescript('CREATE TABLE artifacts(job_id,name); CREATE TABLE datasets(id,project_id,manifest);')
+        db.executemany('INSERT INTO datasets VALUES(?,?,?)',
+                       [('d','p',manifest),('other','p2',manifest),('unselected','p',manifest)])
+        cache={}
+        # No report index is needed to check the catalogue step preceding the index lookup.
+        assert query_published(SimpleNamespace(db=lambda:db),job,{},'query',frame_cache=cache) is None
+        assert cache['shared_files']=={('baseline',identity['key'],'/fixture'):KIND}
+
+
+@pytest.mark.parametrize('legacy',[False,True])
+def test_sql_is_local_read_only_and_limited(monkeypatch,legacy):
+    if legacy:
+        from functools import partial
+        class Connection310(sqlite3.Connection):
+            @property
+            def setlimit(self):
+                raise AttributeError('Python 3.10')
+        monkeypatch.setattr(sqlite3,'connect',partial(sqlite3.connect,factory=Connection310))
     data=dict(query_threads=[[i,7,'worker'] for i in range(32)],query_states=[],query_slices=[],
               operation_state_slices=[],wakeup_observations=[],complete=True,operation_scheduler=dict(covered_ns=0))
     def run(sql):
@@ -46,6 +77,8 @@ def test_sql_is_local_read_only_and_limited():
                 'SELECT end_ns-start_ns AS wait_ms FROM wakes'):
         assert run(sql)['status']=='invalid_query'
         assert '_ns' in run(sql)['message']
+    assert run('SELECT tid FROM threads '+' '*4100)['status']=='invalid_query'
+    assert run('SELECT '+','.join(['tid']*17)+' FROM threads')['status']=='invalid_query'
     assert '仅展示前 30 行' in run('SELECT tid FROM threads ORDER BY tid')['selection']
     data['operation_scheduler'].update(covered_ns=2,running_ns=1,runnable_ns=1,sleep_ns=0,blocked_ns=0)
     selected=run('SELECT count(*) FROM threads')

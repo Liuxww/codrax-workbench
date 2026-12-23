@@ -1573,7 +1573,9 @@ index 是原始 items 或 baseline_items 的零基序号。候选预览、排序
   窗内线程目录 query_threads、调度段 query_states 和裁剪的闭合同步调用 query_slices。
   唤醒落在右端点可解释窗内等待，不能计入窗后运行时间。关闭时保持原有摘要和根因输出。
 * query_trace 可在上述量测的临时内存 SQLite 表 threads、states、calls、slices、spans、
-  wakes 上执行单条只读 SELECT，Python 3.11 及以上支持限制查询资源，最多展示 30 行。
+  wakes 上执行单条只读 SELECT。Linux Python 3.10 使用 SQLite JSON1 的 json_extract
+  核对来源，和新版共用只读授权、进度中断、SQL 长度和结果预算，最多展示 30 行。
+  选帧时数据库操作失败则返回 trace_selection_failed，未打开 Trace，不能声称完成补查。
   仅线程目录跨线程。slices 含嵌套，spans 是排他区间，calls 按同名排他累计。
   区间和线程随实测占位符展示，报告编号只锚定原帧。无覆盖不能按零计算，唤醒不证明持锁。
 * trace_scheduler、trace_calls、trace_wakeup 和 trace_frame_context 共用上述本轮范围、

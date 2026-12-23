@@ -543,12 +543,13 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             if job.get('dataset_id'):datasets.add(job['dataset_id'])
             shared={}
             for asset in catalog.execute("""
-                SELECT d.id, e.value->>'$.side', e.value->>'$.sha256', e.value->>'$.path'
+                SELECT d.id, json_extract(e.value,'$.side'), json_extract(e.value,'$.sha256'),
+                       json_extract(e.value,'$.path')
                 FROM datasets d, json_each(d.manifest,'$.entries') e
                 WHERE d.project_id=? AND d.id IN (SELECT value FROM json_each(?))
-                  AND e.value->>'$.file_identity.kind'=? AND e.value->>'$.kind'='trace'
-                  AND e.value->>'$.file_identity.key'=e.value->>'$.sha256'
-                  AND e.value->>'$.file_identity.path'=e.value->>'$.path'
+                  AND json_extract(e.value,'$.file_identity.kind')=? AND json_extract(e.value,'$.kind')='trace'
+                  AND json_extract(e.value,'$.file_identity.key')=json_extract(e.value,'$.sha256')
+                  AND json_extract(e.value,'$.file_identity.path')=json_extract(e.value,'$.path')
             """,(job['project_id'],json.dumps(sorted(datasets)),KIND)):
                 shared[apply_role(dict(side=asset[1]),request,asset[0])['side'],asset[2],asset[3]]=KIND
             frame_cache['shared_files']=shared
