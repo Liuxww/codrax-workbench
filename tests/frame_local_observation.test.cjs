@@ -32,5 +32,18 @@ assert.equal(context.frameAttributionRows({frame_attribution:ledger})[0].root_ca
 assert.equal(context.frameAttributionRows(target,false,false,true).length,0);
 target.frame_attribution_difference={...ledger,status:'measured',target_duration_us:40000};
 assert.equal(context.frameAttributionRows(target,true).length,0);
+context.esc=String;
+const cut={root_cause_id:'trace_truncated',root_cause:'Trace 截断，帧证据不完整',
+  evidence:'帧头缺失 10.000 ms。仅展示采集范围内的记录，无法确定整帧根因。',causal_claim:false};
+const partial={frame_information:{frame_attribution:{...ledger,trace_truncation:cut},
+  frame_attribution_difference:{status:'trace_truncated',side:'baseline'}}};
+const partialPanel=context.targetFrameAnalysis(partial,'目标帧根因',[]);
+assert.match(partialPanel,/Trace 截断，帧证据不完整.*帧头缺失 10.000 ms/);
+assert.doesNotMatch(partialPanel,/原因待确认|影响时长/);
+assert.equal(context.frameAttributionRows(partial)[0].impact_us,null);
+assert.equal(context.frameAttributionRows(partial,false,true).reduce((sum,row)=>sum+row.impact_us,0),40000);
+const pair={target:partial,baseline_match:{matched:true}};
+assert.match(context.frameDifferenceAnalysis(pair),/基线帧被 Trace 截断/);
+assert.match(context.frameRootStatistics(['a'],new Map([['a',pair]]),false),/1 帧因 Trace 截断/);
 assert(source.includes('analysisResultList(results,"差异分析",[],true,summary)'));
 console.log('Explicit native frame-local observation displayed separately; original roots and relative differences preserved: passed');

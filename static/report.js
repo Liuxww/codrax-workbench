@@ -1723,6 +1723,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     const key=delta?'frame_attribution_difference':'frame_attribution';
     const data=frame?.[key]||frame?.frame_information?.[key];
     if(!data?.totals_us||!data.breakdown_us||(delta&&data.status!=='measured'))return null;
+    const cut=data.trace_truncation;
+    if(cut&&!fullLedger)return [{...cut,levels:[cut.root_cause],attribution_group:cut.root_cause_id,impact_us:null}];
       const labels={...frameCostLabels(),
       main:'主线程',render:'渲染线程',ipa_limit:'IPA 限频',thermal_limit:'温控频率上限限制',other_limit:'限频',
       frequency_ramp:'提频慢',sustained_low:'持续低频运行',other_frequency:'其他频率损失',
@@ -1778,7 +1780,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
       const clusters=group==='supply'?Object.entries(data.cluster_us||{}):[];
       if(!total&&!parts.length&&!functions.length&&!locks?.length&&!clusters.length&&!data.wait_rows?.[group]?.length)continue;
       if(clusters.length&&!parts.some(([key])=>key==='cluster'))parts.push(['cluster',0]);
-      const category=group==='d'?'D 状态阻塞':labels[group]||group;
+      const category=cut&&group==='unresolved'?'未归因时段':group==='d'?'D 状态阻塞':labels[group]||group;
       const waiting=group==='sleep'||group==='d'||group==='lock'||group==='io';
       const heading=waiting?'同步等待':group==='load'?'高负载':category;
       const evidence=[];
@@ -2296,6 +2298,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
   function framePairAttribution(item){
     const difference=item?.target?.frame_attribution_difference||item?.target?.frame_information?.frame_attribution_difference||
       item?.difference_investigation?.frame_attribution_difference;
+    if(difference?.status==='trace_truncated')return difference;
     if(difference?.status==='new_frame')
       return !hasFrameMatch(item)&&!item.baseline_match?.not_applicable?difference:null;
     return hasFrameMatch(item)?difference:null;
@@ -2396,14 +2399,16 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
   // END SHARED FRAME PROJECTION
   function frameRootStatistics(ids,cards,regression){
     const groups=new Map();
-    let missing=0;
+    let missing=0,truncated=0;
     for(const id of ids){
       const card=cards.get(id);
+      if(regression&&framePairAttribution(card)?.status==='trace_truncated'){truncated++;continue;}
       // Use only the rows the two frame-card panels actually display.
       const rows=regression
         ?card&&['measured','new_frame'].includes(framePairAttribution(card)?.status)&&displayedFrameRows(card)
         :frameAttributionRows(card?.target);
       if(!rows){missing++;continue;}
+      if(rows[0]?.root_cause_id==='trace_truncated'){truncated++;continue;}
       for(const row of rows){
         const [category,...path]=row.levels;
         const name=path.join('·')||category;
@@ -2438,7 +2443,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         const count=frames.size;
         const values=regression
           ?'<td>'+ms(target/count)+'</td><td>'+ms(baseline/count)+'</td><td><strong>+'+ms(total/count)+'</strong></td><td>+'+ms(total)+'</td>'
-          :'<td>'+(100*count/(ids.length-missing)).toFixed(1)+'%</td><td>'+ms(total)+'</td><td><strong>'+ms(total/count)+'</strong></td>';
+          :'<td>'+(100*count/(ids.length-missing-truncated)).toFixed(1)+'%</td><td>'+ms(total)+'</td><td><strong>'+ms(total/count)+'</strong></td>';
         const line='<tr>'+heading+'<th scope="row" class="root-cause-title">'+esc(name)+'</th>'+
           '<td><details class="root-cause-frames"><summary>'+count+' 帧</summary>'+links+'</details></td>'+values+'</tr>';
         heading='';
@@ -2447,10 +2452,11 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
       sections.push({first:issues[0],html:'<tbody>'+rows.join('')+'</tbody>'});
     }
     const body=sections.sort((a,b)=>rank(a.first,b.first)).map(s=>s.html).join('');
-    const note=missing?missing+' 帧缺少对应帧卡数据，未计入统计。':'';
+    const note=(missing?missing+' 帧缺少对应帧卡数据，未计入统计。':'')+
+      (truncated?truncated+' 帧因 Trace 截断，证据不完整，未计入根因耗时统计。':'');
     const empty=regression?'帧卡中没有可展示的劣化根因。':'没有达到展示门槛的单帧根因。';
     return body+(!body||note?'<tbody><tr><td colspan="'+(regression?7:6)+'">'+note+
-      (!body&&missing<ids.length?empty:'')+'</td></tr></tbody>':'');
+      (!body&&missing+truncated<ids.length?empty:'')+'</td></tr></tbody>':'');
   }
   function emptyFrameDifference(difference){
     const us=difference.duration_us;
@@ -3039,6 +3045,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">仅展示直接支撑当前结论的核心函数、线程或文件；完整明细请打开 Trace 查看。累计统计不表示阶段先后顺序或唤醒关系。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.slice(0,5).map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
   }
   function targetFrameAnalysis(target, title, evidence, attribution=frameAttributionRows(target)){
+    if(attribution?.[0]?.root_cause_id==='trace_truncated'){
+      const cut=attribution[0];
+      return `<div class="analysis-result-group"><div class="analysis-result-group-title">${esc(title.replace('根因','证据'))}</div><strong>${esc(cut.root_cause)}</strong><p class="analysis-result-evidence">${esc(cut.evidence)}</p></div>`;
+    }
     if(attribution?.length===0){
       const warning=target.trace_loss_observed?'Trace 完整性不足。':'';
       return `<div class="analysis-result-group"><div class="analysis-result-group-title">${esc(title)}</div><p class="muted">${warning}无符合展示条件的单帧根因（单项影响至少占帧长的 5%）。</p></div>`;
@@ -3065,6 +3075,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const investigation=i.difference_investigation||{};
     const {status,explained_ns,unexplained_ns}=investigation;
     const difference=framePairAttribution(i);
+    if(difference?.status==='trace_truncated'){
+      const side=difference.side==='baseline'?'基线帧':'目标帧';
+      return '<div class="analysis-result-group"><div class="analysis-result-group-title">差异分析</div><p class="muted">'+side+'被 Trace 截断，证据不完整，无法归因整帧差异。</p></div>';
+    }
     if(difference?.status==='new_frame'){
       const title='差异分析 · 新增问题（未匹配基线帧） · +'+(difference.duration_us/1000).toFixed(3)+' ms';
       const rows=displayedFrameRows(i);

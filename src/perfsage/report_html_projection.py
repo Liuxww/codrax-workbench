@@ -95,7 +95,7 @@ def _cause(value,seen=None,*,state=False):
 def _frame_cause_rows(frame, causes):
     """Fill only missing state explanations in the display copy, after root ranking."""
     displayed=[_cause(row) for row in causes]
-    if not frame.get('dominant_states'):
+    if not frame.get('dominant_states') or (causes and causes[0].get('root_cause_id')=='trace_truncated'):
         return displayed
     local=frame.get('frame_local_observation') or {}
     local_only=local.get('domain')=='frame_local_absolute'

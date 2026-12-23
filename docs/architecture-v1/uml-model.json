@@ -2181,6 +2181,7 @@
         "wait_rows.sleep/d worker_key and baseline_thread_name retain resolved changes under common_parent as non-additive evidence",
         "condition_evidence per execution specialty, linked_stages by lifecycle identity, wait_context_us and interrupt_overlap_us are non-additive",
         "one wall clock per UI or RS frame, exclusive admitted dependencies, signed microseconds",
+        "trace_truncation? records source trace_start_ns, trace_end_ns and missing_before_ns, missing_after_ns for frame evidence outside the capture. Retain observed states and counts with null causal impact. Difference status trace_truncated carries the affected side.",
         "execution_detail consumes admitted call columns, FunctionCompute and constraint evidence",
         "entry_blockers per lifecycle with responsibility, delegated and exclusive unions, scheduler evidence",
         "lock_groups by waiter and original lock_group with exclusive duration_us, parts_us and leader, lock_changes by role and lock_group with signed delta_us",

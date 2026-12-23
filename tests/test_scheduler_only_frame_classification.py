@@ -77,6 +77,50 @@ def external_context(tmp_path, format, paired, wakeups, *, tail_doframe=False,
                            publication_guard=nullcontext, started=perf_counter())
 
 
+@pytest.mark.parametrize('platform,format', [('aosp', 'text_ftrace'), ('guest', 'text_ftrace'),
+                                            ('harmony', 'openharmony_sys')])
+@pytest.mark.parametrize('before,after', [(100_000_000, 0), (0, 59_999_000), (100_000_000, 59_999_000), (0, 0)])
+def test_frame_capture_bounds(tmp_path, platform, format, before, after):
+    ctx = external_context(tmp_path, format, False, True)
+    ctx.manifest['sources'][0]['platform'] = platform
+    ctx.manifest['metrics'][0]['locations'][0].update(start=1_000_000_000-before, end=1_110_001_000+after)
+    request = _request(ctx.manifest, 'scheduler-only', 'scheduler-only', native_unit.implementation_identity())
+    request['input_assets'] = [dict(ctx.manifest['sources'][0], cache_directory=str(tmp_path / 'facts'))]
+    finding, = native_unit.execute(request)['analysis']['findings']
+    assert finding['states_ns']['running'] == 94_000_000
+    ledger = finding['frame_attribution']
+    if not before and not after:
+        assert 'trace_truncation' not in ledger
+        return
+    cut = ledger['trace_truncation']
+    assert (cut['trace_start_ns'], cut['trace_end_ns']) == (1_000_000_000, 1_110_001_000)
+    assert (cut['missing_before_ns'], cut['missing_after_ns']) == (before, after)
+    assert ledger['breakdown_us']['unresolved']['missing'] == (before + after) // 1000 + 1
+
+
+@pytest.mark.parametrize('side', ['target', 'baseline'])
+def test_truncated_frame_publication(tmp_path, monkeypatch, side):
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
+    ctx = external_context(tmp_path, 'text_ftrace', True, True)
+    next(m for m in ctx.manifest['metrics'] if m['side'] == side)['locations'][0]['start'] = 900_000_000
+    result, data = publish_html(ctx)
+    try:
+        card, = data['frame']['items']
+        frame = card['target'] if side == 'target' else data['frame']['baseline_items'][0]['target']
+        title = 'Trace 截断，帧证据不完整'
+        assert frame['root_cause'] == title
+        assert frame['analysis_results'][0]['root_cause'] == title
+        assert '帧头缺失 100.000 ms' in frame['analysis_results'][0]['evidence']
+        assert all('原因待确认' not in r['root_cause'] for r in frame['analysis_results'])
+        if side == 'target':
+            assert frame['frame_information']['frame_attribution_difference']['status'] == 'trace_truncated'
+            assert not card.get('difference_results')
+        counts = next(r for r in data['overview']['root_cause_distribution'] if r['root_cause'] == title)
+        assert counts['affected_frames' if side == 'target' else 'baseline_count'] == 1
+    finally:
+        result['findings'].close()
+
+
 @pytest.mark.parametrize('format', ['text_ftrace', 'openharmony_sys'])
 @pytest.mark.parametrize('paired', [False, True])
 @pytest.mark.parametrize('wakeups', [True, False])

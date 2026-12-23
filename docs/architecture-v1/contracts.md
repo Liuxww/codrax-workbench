@@ -120,6 +120,16 @@ frame_information.frame_attribution_ref 指向 [列表名, 下标或候选键, t
 
 鸿蒙、卓易通和安卓均在原生帧对比较完成后投影。帧卡检查点、analysis.json 的帧卡和离线 HTML
 保留分类账本、等待证据及差异结果。三平台单帧与差异 TOP 共用标题投影。
+
+鸿蒙、卓易通和安卓的帧分析区间越出本帧所属 Trace 的半开范围
+（首个事件至末个事件所在微秒结束）时，原生 `frame_attribution.trace_truncation`
+记录 `trace_start_ns`、`trace_end_ns`、`missing_before_ns`、`missing_after_ns` 和证据说明。
+卓易通按该帧实际来源独立判断，宿主和客体不互补。取证窗口、单线程首末调度事件、
+内部调度缺口和预览限额均不能证明采集截断。未越界和旧账本省略该字段。
+帧卡与概览按「Trace 截断，帧证据不完整」保留丢帧计数，影响时长为空。保留原帧长、
+原始调查、调度账本和匹配关系。任一侧截断时，差异账本以 `status=trace_truncated`
+和 `side` 标记证据不足，不计入劣化耗时，未匹配的截断目标也不按零基线归因。
+
 entry_blockers 和 wait_rows 中，线程展示名与原名不同时输出 display_thread_name 和
 display_waiter，复用原生线程规范化及结论标题清理规则。锁与持锁线程的 title 同样清理。
 原始线程名、线程 ID、锁键、配对、耗时及排序保持原义。旧账本可省略展示字段。

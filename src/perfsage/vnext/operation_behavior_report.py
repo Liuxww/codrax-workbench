@@ -149,7 +149,8 @@ def target_frame_balance(plan, flow):
         local = metrics.get('frame_local_observation') or {}
         native = metrics.get('frame_attribution') or {}
         amounts = sorted((native.get('totals_us') or {}).items(), key=lambda item: -item[1])
-        costs = '，'.join(f'{labels[key]} {us/1000:.3f} ms' for key, us in amounts if us and key in labels)
+        cost_labels = dict(labels, unresolved='未归因时段') if native.get('trace_truncation') else labels
+        costs = '，'.join(f'{cost_labels[key]} {us/1000:.3f} ms' for key, us in amounts if us and key in cost_labels)
         execution = plan.sources.get(sid, {}).get('test_case_execution_id') or (row.get('scope') or {}).get('test_case_execution_id')
         frames.append(dict(observation_id=identity, execution_id=execution,
             target=metrics.get('vsync_id'), duration_ms=metrics.get('frame_duration_ms'), inside=inside,

@@ -1351,9 +1351,11 @@ def _frame(row):
         if attribution:
             output['frame_attribution'] = {key:attribution[key] for key in
                 ('schema','revision','platform','domain','window_basis','duration_us',
-                 'totals_us','breakdown_us','display_titles') if key in attribution}
+                 'totals_us','breakdown_us','display_titles','trace_truncation') if key in attribution}
         difference = source.get('frame_attribution_difference') or info.get('frame_attribution_difference')
-        if role == 'target' and row.get('side') == 'target' and difference:
+        if difference and difference.get('status') == 'trace_truncated':
+            output['frame_attribution_difference'] = difference
+        elif role == 'target' and row.get('side') == 'target' and difference:
             delta = output['frame_attribution_difference'] = {key:difference[key] for key in
                 ('schema','revision','status','basis','duration_us','target_duration_us','baseline_duration_us',
                  'target_observation_id','baseline_observation_id','window_basis_changed','comparable_compute',

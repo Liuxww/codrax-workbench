@@ -35,6 +35,29 @@ def test_sleep_crossing_fact_window_before_do_frame(tmp_path, format, window):
     _assert_frame_bounds(tmp_path, format, window, 14, [(101, 100, 110, 130)], 130, carry_sleep=True)
 
 
+@pytest.mark.parametrize('side', ['target', 'baseline'])
+def test_truncated_pair_keeps_match_without_delta(tmp_path, side):
+    from test_native_frame_matching_parity import _native, _trace
+    target, baseline = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    for name, path in (('target', target), ('baseline', baseline)):
+        count = 9 if name == side else 2
+        _trace(path, [(41, 1., .02, [f'jank_event_sync: jank_frames={count}', 'SharedBusiness'])], render=True)
+    detection = dict(mode='jank_event_sync', jank_frames_gt=0, refresh_hz=60, jank_frame_period_ms=16)
+    result = _native(tmp_path, target, baseline, config_overrides={'jank_detection': detection}, frame_cards=True)
+    target_row, = [r for r in result['analysis']['findings'] if r['side'] == 'target']
+    card = target_row['frame_card']
+    assert card['baseline_match']['matched']
+    assert card[side]['root_cause'] == 'Trace 截断，帧证据不完整'
+    delta = card['target']['frame_attribution_difference']
+    assert (delta['status'], delta['side']) == ('trace_truncated', side)
+    assert card['ledger_heads']['difference'] is None and not card['difference_results']
+    from perfsage.vnext.version_summary import _frame
+    from perfsage.workbench.statistics import finding_problem
+    assert _frame(target_row)['frame_metrics']['frame_attribution_difference'] == delta
+    if side == 'target':
+        assert finding_problem(target_row) == ('Trace 截断，帧证据不完整', None)
+
+
 def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
                          main_marker='Choreographer#doFrame 42', render_marker='DrawFrames 42',
                          carry_sleep=False):
@@ -96,6 +119,16 @@ def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
             'sleep', do_frame - 137_400_000, do_frame - 2_000_000)
     result = prepare(raw, manifest)
     row = next(f for f in result['analysis']['findings'] if f['frame_card']['target']['vsync_id'] == 42)
+    card = row['frame_card']
+    cut = card['target'].get('frame_attribution', {}).get('trace_truncation')
+    if count == 9:
+        # 95 - 9 * 16.6 = -54.4 ms, but this capture starts at -20 ms.
+        assert cut['missing_before_ns'] == 34_400_000
+        assert cut['missing_after_ns'] == 0
+        assert card['ledger_heads']['single']['label'] == 'Trace 截断，帧证据不完整'
+        assert card['ledger_heads']['single']['impact_us'] is None
+    else:
+        assert cut is None
     scope = row['scope']
     assert row['count'] == 1
     assert scope['do_frame_end_ns'] - scope['do_frame_start_ns'] == 100_000_000

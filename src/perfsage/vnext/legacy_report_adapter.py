@@ -1299,6 +1299,16 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                 trace_evidence[side]=dict(chart,tracks=[
                     dict(track,thread_name=owner['application']) if str(track.get('thread_key'))==tid
                     else track for track in chart.get('tracks') or []])
+        for frame in (target, baseline_data):
+            if not frame:continue
+            cut=(frame.get('frame_attribution') or {}).get('trace_truncation')
+            if cut:
+                # The ledger and preview retain the measurements from inside the capture.
+                frame['root_cause']=cut['root_cause']
+                frame['analysis_results']=[dict(cut,rank=1,impact_duration_ns=None)]
+                frame.pop('frame_local_observation',None)
+                frame.pop('problem_causes',None)
+                mode='target'
         codrax_context=comparison['codrax_context'] if 'codrax_context' in comparison else (comparison.get('frame_match') or {}).get('codrax_context')
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            **{key:comparison['frame_match'][key] for key in ('preanalysis_candidates',)
