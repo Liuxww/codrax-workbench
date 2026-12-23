@@ -1334,3 +1334,126 @@ test('Chinese scroll counts move only the illustration and keep the original ope
   assert.equal(pageOffset(track.visual,null,500000).clip,0);
   assert.equal(pageOffset(track.visual,null,750000).clip,2);
 });
+
+test('embedded WebView output cannot navigate away from the active content between operations',()=>{
+  for(const [app,action,view] of [['快手','进入直播间','直播间'],['抖音','点开直播','直播间'],['QQ音乐','播放第一首','播放']]){
+    for(const platform of ['harmony','android','guest']){
+      const media_tracks=[['web_draw',7,[[200000,31]]],['web_visible',7,[[400000,32]]]];
+      const next=scriptTracks(app,[action,'向上滑动'],{0:{platform},1:{platform,media_tracks}})[1];
+      assert.equal(phoneStateAt(next,100000).splash,false);
+      for(const us of [650000,250000,650000]){
+        const state=phoneStateAt(next,us);
+        assert.equal(state.script?.view,view);
+        assert.notEqual(state.pageState?.kind,'web');
+        assert.equal(state.pageState.embeddedWeb.line,us<400000?31:32);
+      }
+    }
+  }
+});
+test('only the illustration can bridge an unrecorded gap on the same application track',()=>{
+  const next=patch=>scriptTracks('快手',['进入直播间','继续浏览'],{1:{start_ns:1100000000,...patch}})[1];
+  assert.equal(phoneStateAt(next({}),300000).script?.view,'直播间');
+  for(const patch of [{source_id:'other'},{thread_id:9},{operation_index:3},{app_name:'网易云'},
+    {application_identity:{basis:'conflict',name:''}}])
+    assert.equal(phoneStateAt(next(patch),300000).script,undefined);
+});
+test('foreground web navigation wins, while embedded draws keep the measured video source',()=>{
+  const media_tracks=[['video_output',3,[[100000,41]]],['web_draw',6,[[200000,42],[500000,43]]]];
+  const events=[[400000,'nav_destination','harmony',{component:'ArticleWebPage'},'owner']];
+  const t=scriptTracks('抖音',['进入直播间','打开详情'],{1:{media_tracks,events}})[1];
+  const page=phoneStateAt(t,300000);
+  assert.equal(page.pageState.source.kind,'video_output');
+  assert.equal(page.pageState.embeddedWeb.kind,'web_draw');
+  assert.equal(phoneStateAt(t,600000).script,undefined);
+  assert.equal(phoneStateAt(t,600000).pageState.kind,'web');
+});
+test('a named app launch opens from an illustrated desktop without adding measured contacts or launch anchors',()=>{
+  for(const platform of ['android','guest','harmony']){
+    for(const events of [[],[[0,'bind',platform,{},'owner'],[10000,'activityStart',platform,{},'owner']]]){
+      const [t]=scriptTracks('快手',['1、启动快手'],{0:{platform,events}});
+      assert.ok(t.start<0);
+      assert.equal(phoneStateAt(t,t.start).desktop,true);
+      assert.equal(phoneStateAt(t,t.start).page,false);
+      assert.equal(phoneStateAt(t,800000).page,true);
+      assert.equal(t.visual.launch,undefined);
+      assert.equal(t.visual.contacts.length,0);
+      assert.equal(t.end,1000000);
+      assert.equal(t.visual.signals.length,events.length);
+    }
+    const [resume]=scriptTracks('快手',['恢复前台'],{0:{platform,events:[[0,'performResume',platform,{},'owner']]}});
+    assert.equal(resume.start,0);
+    assert.equal(resume.visual.launchHint,undefined);
+  }
+});
+
+test('home to app illustration clears inherited desktop, without masking later measured home focus',()=>{
+  const desktop=[900000,'surface_focus','harmony',{scene:'SCBDesktop'},'context'];
+  const tracks=scriptTracks('快手',['回桌面','启动应用','继续浏览'],{0:{events:[desktop]},2:{events:[desktop]}});
+  assert.equal(phoneStateAt(tracks[1],tracks[1].start).desktop,true);
+  assert.equal(phoneStateAt(tracks[1],700000).page,true);
+  assert.equal(phoneStateAt(tracks[2],400000).page,true);
+  assert.equal(phoneStateAt(tracks[2],950000).desktop,true);
+  assert.equal(scriptTracks('微信',['启动示例小程序'])[0].visual.launchHint,undefined);
+});
+test('a music or live page keeps its foreground when an embedded web control draws',()=>{
+  const media_tracks=[['web_draw',7,[[200000,37]]]];
+  const control=[100000,'node_update','harmony',{component:'EmbeddedWebView'},'owner'];
+  for(const [app,component,expected] of [['QQ音乐','MusicPage','music'],['抖音','LiveRoomPage','video']]){
+    const [first,next]=scriptTracks(app,['浏览','滑动'],{
+      0:{events:[[0,'nav_destination','harmony',{component},'owner']]},
+      1:{events:[control],media_tracks}});
+    const page=phoneStateAt(next,300000).pageState;
+    assert.equal(globalThis.PerfSageReplay.illustratedPage(first.visual.profile,page).kind,expected);
+    assert.equal(page.embeddedWeb.line,37);
+  }
+});
+
+test('drawing card supplies its baseline frames even with no separate baseline replay or jank card',()=>{
+  const a=card('target-a',1,1200);
+  a.drawing_timeline={series_id:'paired',positions:[200,420]};
+  const series={execution_id:'internal-1',baseline_source:'base-b',baseline_tid:17,
+    target:'200,100,1;',baseline:'120,70;420,55,1;',operation_duration_us:[1000,900],
+    intervals:[{target:[[0,1000]],baseline:[[0,900]]}],events:{target:[],baseline:[[12,'resume','',1]]}};
+  const {owners,runs}=buildCase({frame:{items:[a],drawing_series:{paired:series}}},'用例');
+  const peer=globalThis.PerfSageReplay.counterpart(runs,owners.get(a).op);
+  assert.equal(peer?.run.side,'baseline');
+  assert.equal(peer.source,'base-b');
+  assert.equal(peer.raw,undefined);
+  assert.equal(timeline(peer).end,900);
+  assert.deepEqual(timeline(peer).frames,[[120,70],[420,55,1]]);
+  assert.deepEqual(timeline(peer).stages,[[0,900]]);
+  assert.deepEqual(timeline(peer).events,series.events.baseline);
+  assert.equal(timeline(peer).marks[0].at,420);
+  assert.equal(globalThis.PerfSageReplay.counterpart(runs,peer),owners.get(a).op);
+});
+test('a paired frame uses its own source and thread even when a different application owns the main replay',()=>{
+  const a=card('a',1,1250),b=card('a',1,1470);
+  const data={frame:{items:[a,b],drawing_series:{},user_operation_replays:[]}};
+  for(const [i,item] of [a,b].entries()){
+    const id='s'+i;
+    item.drawing_timeline={series_id:id,positions:[250+i*220,200]};
+    item.replay_clock.thread_id=10+i;
+    data.frame.drawing_series[id]={target:(250+i*220)+',80,1;',baseline:'200,60;',baseline_source:'b'+i,
+      baseline_tid:20+i,execution_id:4,operation_duration_us:[1000,1000]};
+    for(const side of ['target','baseline']){
+      const raw={test_scene_name:'用例',atom_scene_operation:'打开',operation_index:1,side,platform:'android',
+        start_ns:1000000,end_ns:2000000,source_id:side==='target'?'a':'b'+i,execution_id:side==='target'?4:6+i,
+        thread_id:(side==='target'?10:20)+i,gestures:[],events:[],frames:'1,10;2,10;'};
+      data.frame.user_operation_replays.push(raw);
+      if(side==='baseline')data.frame.user_operation_replays.push({...raw,thread_id:99,frames:'1,10;2,10;3,10;'});
+    }
+  }
+  const {owners,runs}=buildCase(data,'用例');
+  for(const [i,item] of [a,b].entries()){
+    const selected=owners.get(item);
+    const current=globalThis.PerfSageReplay.frameOperation(selected);
+    const peer=globalThis.PerfSageReplay.counterpart(runs,current);
+    assert.equal(current.raw.thread_id,10+i);
+    assert.equal(peer.raw.thread_id,20+i);
+    assert.equal(peer.run.id,6+i);
+    assert.equal(peer.series,current.series);
+    assert.equal(peer.source,'b'+i);
+    assert.deepEqual(timeline(current).marks.map(x=>x.at),[250+i*220]);
+    assert.equal(timeline(peer).frames[0][0],200);
+  }
+});

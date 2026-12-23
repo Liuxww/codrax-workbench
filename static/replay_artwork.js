@@ -359,6 +359,7 @@ WPS|最近 文档 表格 演示 PDF 新建 云文档 我的|新建 文字 表格
       const order=((visual?.desktopPage||0)+side)%2?[0,2,4,6,10,7,5,8]:[6,7,8,10,4,5,2,11];
       for(const [j,i] of order.entries()){
         const x=14+24*(j%4)+side*100,y=56+14*Math.floor(j/4);
+        if(!side&&visual?.launchHint&&(!origin||!bounds)&&(i===icon||j===1))continue;
         if(!side&&origin&&bounds&&(i===icon||Math.abs(x/100-origin[1]/bounds.width)<.17&&
            Math.abs(y/100-origin[2]/bounds.height)<.1))continue;
         grid.insertAdjacentHTML('beforeend','<label class="desktop-item" style="left:'+x+'%;top:'+y+'%">'+glyph(i)+names[i]+'</label>');

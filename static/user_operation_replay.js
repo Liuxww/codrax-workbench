@@ -7,12 +7,15 @@ globalThis.PerfSageReplay=(()=>{
   const label=run=>run.display!=null?'执行 ID '+run.display:
     run.capture?'原始采集 '+run.capture:'执行 ID 未提供';
 
-  function adjacent(prev,op,b){
+  function sameRecording(prev,op,b){
     const a=prev?.raw;
     return a&&b&&a.source_id&&a.source_id===b.source_id&&a.platform===b.platform&&
           a.execution_id!=null&&a.execution_id!==''&&a.execution_id===b.execution_id&&
-          prev.ordinal!=null&&+op.ordinal===+prev.ordinal+1&&a.end_ns===b.start_ns&&
+          prev.ordinal!=null&&+op.ordinal===+prev.ordinal+1&&
           a.start_ns<a.end_ns&&b.start_ns<b.end_ns;
+  }
+  function adjacent(prev,op,b){
+    return sameRecording(prev,op,b)&&prev.raw.end_ns===b.start_ns;
   }
   // Same script boundary as operation_story.operation_intent. The prefix
   // describes the test, not the action. Never replace the business key.
@@ -109,7 +112,8 @@ globalThis.PerfSageReplay=(()=>{
         const [series,position]=side==='target'?
           [frame.drawing_series?.[binding?.series_id],binding?.positions?.[0]]:baseline.get(card.frame_key)||[];
         const sid=clock.source_id||card.target?.source_id||(side==='baseline'?series?.baseline_source:null);
-        const run=owner(side,sid,series?.execution_id,card.display_execution_id,card.capture_label);
+        const execution=side==='baseline'?bySource.get('baseline:'+sid)?.id:series?.execution_id;
+        const run=owner(side,sid,execution,card.display_execution_id,card.capture_label);
         run.display??=card.display_execution_id;
         run.capture??=card.capture_label;
         const op=operation(run,card.atom_scene_operation||'未绑定操作',card.operation_ordinal,sid,card.app_name);
@@ -119,11 +123,13 @@ globalThis.PerfSageReplay=(()=>{
         if(series){
           ref.series=series;
           op.series=series;
-          if(side==='target'&&series.baseline_source){
-            const other=bySource.get('baseline:'+series.baseline_source);
-            const peer=other?.operations.find(x=>x.name===op.name&&
-              (card.operation_ordinal==null||String(x.ordinal)===String(card.operation_ordinal)))?.candidates.find(x=>x.source===series.baseline_source);
-            if(peer&&!peer.series)peer.series=series;
+          if(side==='target'&&series.baseline_source&&series.baseline){
+            // The drawing chart can be the only saved baseline, including
+            // operations without a jank card. Its execution need not be the target ID.
+            const other=owner('baseline',series.baseline_source,null);
+            if(card.operation_ordinal==null&&other.operations.filter(x=>x.name===op.name).length>1)continue;
+            const peer=operation(other,op.name,card.operation_ordinal,series.baseline_source,card.app_name);
+            peer.series??=series;
           }
         }
       }
@@ -174,8 +180,12 @@ globalThis.PerfSageReplay=(()=>{
           if(!exitsMini(text,bestHost))
             priorBySource.set(op.source,{raw:op.raw,ordinal:op.ordinal,host:bestHost});
         }
-        if(op.raws.length>1&&op.series){
-          op.series=op.cards.find(ref=>ref.series&&ref.clock.thread_id===op.raw.thread_id)?.series;
+        if(op.raw&&op.series){
+          if(run.side==='baseline'&&op.series.baseline_tid!=null){
+            if(String(op.series.baseline_tid)!==String(op.raw.thread_id))op.series=undefined;
+          }else if(op.raws.length>1){
+            op.series=op.cards.find(ref=>ref.series&&ref.clock.thread_id===op.raw.thread_id)?.series;
+          }
         }
         const compatible=op.tracks.filter(({track})=>!op.raw||
           (op.raw.thread_id===track.thread_id&&
@@ -204,13 +214,13 @@ globalThis.PerfSageReplay=(()=>{
       // Missing operations, independent captures and comparison peers are barriers.
       for(let i=1;i<run.operations.length;i++){
         const prev=run.operations[i-1],op=run.operations[i],a=prev.raw,b=op.raw;
-        if(adjacent(prev,op,b)){
-          // Desktop and task state belong to the display. Routes, controls and
-          // window modes belong to the application on one measured thread.
-          op.devicePrevious=prev;
-          const app=a.application_identity?.name??a.app_name;
-          if(a.thread_id>0&&a.thread_id===b.thread_id&&app&&app===(b.application_identity?.name??b.app_name))
-            op.previous=prev;
+        if(!sameRecording(prev,op,b)||a.end_ns>b.start_ns)continue;
+        if(a.end_ns===b.start_ns)op.devicePrevious=prev;
+        const app=a.application_identity?.name??a.app_name;
+        if(a.thread_id>0&&a.thread_id===b.thread_id&&app&&app===(b.application_identity?.name??b.app_name)){
+          // A gap may carry the illustration, never measured controls or window state.
+          if(op.devicePrevious)op.previous=prev;
+          else op.scriptPrevious=prev;
         }
       }
     }
@@ -218,12 +228,49 @@ globalThis.PerfSageReplay=(()=>{
     return {runs,owners};
   }
 
+  // Opening a specific drawing chart must not change the default producer
+  // used by case playback. Keep its frames, marks and controls on one clock.
+  function drawingOperation(op,series,tid){
+    const sameThread=row=>tid==null||String(row?.thread_id)===String(tid);
+    const raw=sameThread(op.raw)?op.raw:op.raws.find(sameThread);
+    const cards=op.cards.filter(ref=>ref.series===series||!ref.series&&sameThread(ref.clock));
+    if(series===op.series&&raw===op.raw&&cards.length===op.cards.length&&
+       (!op.track||sameThread(op.track)))return op;
+    const view={run:op.run,source:op.source,ordinal:op.ordinal,name:op.name,app:op.app,
+      series,raw,raws:raw?[raw]:[],cards:cards.map(ref=>({...ref,otherThread:false}))};
+    if(op.track&&sameThread(op.track))view.track=op.track;
+    if(raw&&raw===op.raw){
+      view.devicePrevious=op.devicePrevious;
+      view.previous=op.previous;
+      view.scriptPrevious=op.scriptPrevious;
+      view.miniHost=op.miniHost;
+      view.ambiguousHost=op.ambiguousHost;
+    }
+    return view;
+  }
+  function frameOperation({op,ref}){
+    if(!ref.series?.baseline)return op;
+    return drawingOperation(op,ref.series,ref.clock.thread_id??
+      (op.run.side==='baseline'?ref.series.baseline_tid:undefined));
+  }
   // Pair only on a saved alignment or a shared drawing series, never by display order.
   function counterpart(runs,op){
     if(!op)return;
-    const peers=runs.filter(r=>r.side!==op.run.side).flatMap(r=>r.operations).flatMap(o=>o.candidates||[o]).filter(o=>
-      o.name===op.name&&(o.ordinal==null||op.ordinal==null||String(o.ordinal)===String(op.ordinal))&&
-      (op.lane&&op.lane===o.lane||op.series&&op.series===o.series));
+    const candidates=runs.filter(r=>r.side!==op.run.side).flatMap(r=>r.operations).flatMap(o=>o.candidates||[o]).filter(o=>
+      o.name===op.name&&(o.ordinal==null||op.ordinal==null||String(o.ordinal)===String(op.ordinal)));
+    const series=op.series;
+    if(series?.baseline&&op.run.side==='target'){
+      const peers=candidates.filter(o=>series.baseline_source&&o.source===series.baseline_source);
+      if(peers.length===1)return drawingOperation(peers[0],series,series.baseline_tid);
+      // No unambiguous recording for gestures. Use only the saved chart.
+      return {run:{side:'baseline'},name:op.name,ordinal:op.ordinal,app:op.app,
+        source:series.baseline_source,series,cards:[]};
+    }
+    if(series&&op.run.side==='baseline'){
+      const owners=candidates.filter(o=>o.cards?.some(c=>c.series===series));
+      if(owners.length===1)return frameOperation({op:owners[0],ref:owners[0].cards.find(c=>c.series===series)});
+    }
+    const peers=candidates.filter(o=>op.lane&&op.lane===o.lane||series&&series===o.series);
     if(peers.length===1&&timeline(peers[0]).end)return peers[0];
   }
   const slowEnd=m=>m.at+Math.min(180000,Math.max(m.duration||0,90000));
@@ -233,19 +280,35 @@ globalThis.PerfSageReplay=(()=>{
     // Cache only presentation facts for preceding operations, not frame lanes.
     if(op.raw&&!op.visual){
       const pending=[];
-      for(let cursor=op;cursor&&!cursor.visual;cursor=cursor.devicePrevious)pending.push(cursor);
+      for(let cursor=op;cursor&&!cursor.visual;cursor=cursor.devicePrevious||cursor.scriptPrevious)pending.push(cursor);
       while(pending.length){
         const current=pending.pop();
         const prior=current.devicePrevious?.visual.checkpoint;
         const profile=current.ambiguousHost?undefined:artwork.forOperation(current.raw,current.app);
-        current.visual=presentation(current.raw,current.previous?prior:prior?.device,profile);
+        const text=operationText(current.name||current.raw.atom_scene_operation);
+        const namedLaunch=/^(?:冷|温|热)?启动/.test(text)&&!text.includes('小程序')||text==='打开应用'||
+          !!profile&&text==='打开'+profile.name;
+        current.visual=presentation(current.raw,current.previous&&!namedLaunch?prior:prior?.device,profile);
         if(!current.visual.taskLaunch){
           current.visual.profile=profile;
-          const text=operationText(current.name||current.raw.atom_scene_operation);
+          const v=current.visual;
+          if(namedLaunch&&!v.systemOnly&&!v.tasks.length&&!current.ambiguousHost&&
+             !v.actions.some(a=>/FROM_RECENTS?/.test(a.scene))){
+            // Negative time is illustrative only. Keep launch, contacts and anchors measured.
+            v.launchHint=true;
+            if(v.focus[0]?.[0]===-Infinity){
+              v.focus.shift();
+              v.checkpoint.device.desktop=v.focus.at(-1)?.[1];
+            }
+            if(v.start==null){
+              v.start=0;
+              v.opened=Math.min(340000,(current.raw.end_ns-current.raw.start_ns)/2000);
+            }
+          }
           if(current.miniHost||(!current.raws&&profile?.miniHost&&miniHost(current.raw)))
-            miniProgram(current,text,current.devicePrevious?.visual.profile?.miniHost===profile.miniHost?prior?.mini:undefined);
+            miniProgram(current,text,!namedLaunch&&current.devicePrevious?.visual.profile?.miniHost===profile.miniHost?prior?.mini:undefined);
           if(profile&&!current.visual.mini)
-            appPages(current,text,current.previous?prior?.script:undefined);
+            appPages(current,text,namedLaunch||v.launch!=null?undefined:(current.previous||current.scriptPrevious)?.visual.checkpoint.script);
           if(text&&profile)motionHints(current,text);
         }
       }
@@ -308,7 +371,9 @@ globalThis.PerfSageReplay=(()=>{
       else if(duration>0)holds.push({from:m.at,to:m.at+duration,display:false});
     }
     holds.sort((a,b)=>a.from-b.from);
-    op.timeline={completions,holds,start:op.devicePrevious?0:Math.min(raw?.prelude_start_us??0,0),end,events,frames,stages,life,handoffs,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
+    const prelude=op.devicePrevious?0:Math.min(raw?.prelude_start_us??0,0);
+    const start=visual?.launchHint&&visual.start<=prelude?visual.start-240000:prelude;
+    op.timeline={completions,holds,start,end,events,frames,stages,life,handoffs,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
     return op.timeline;
   }
   const pointTitles={
@@ -875,7 +940,8 @@ globalThis.PerfSageReplay=(()=>{
         /Music|Lyric|SongList|TrackList|AudioPlayer|MiniBar.*Button/i.test(leaf)?'music':
         /Chat|Conversation|Messenger|MessageList/i.test(leaf)?'chat':
         /CameraPreview|CameraView$/.test(leaf)?'camera':
-        /WebView$|WebPage$/.test(leaf)?'web':
+        webRoute(leaf)&&route?'web':
+        /WebView$|WebPage$/.test(leaf)&&!liveRoute(next.component)?'web':
         /Video(?:Feed|View|Player|Page)|ShortVideo/i.test(leaf)?'video':
         /ImageCard|FeedItem|PictureView/i.test(leaf)?'feed':'';
       const search=next.search||!!route&&/^Search(Results?)?(Activity|Fragment|Page)?$/i.test(leaf)||control&&/Search(?:Bar|View|Box|Field|Input)/i.test(leaf);
@@ -949,6 +1015,8 @@ globalThis.PerfSageReplay=(()=>{
     preview_output:'预览渲染',preview_start:'预览回调开始',preview_end:'预览回调结束',preview_candidate:'相机预览候选',
     web_draw:'网页绘制',web_layout:'网页布局',web_visible:'网页可见回调',web_hidden:'网页隐藏',map_output:'地图渲染'};
   // Surfaces have their own cadence. A submitted buffer is not a display fence.
+  const liveRoute=name=>/^(Live(Room|Stream)?(Activity|Page|Fragment)?|直播间?)$/i.test(name?.split(/[./]/).at(-1));
+  const webRoute=name=>/(?:WebView|WebPage|WebContainer|Browser|Web)(?:Activity|Page|Fragment|UI)?$/i.test(name);
   function mediaAt(visual,t,content,life){
     const base=pageAt(visual,content);
     if(!visual?.media?.length)return base;
@@ -971,14 +1039,22 @@ globalThis.PerfSageReplay=(()=>{
     if(recent(last.preview_output,800000)&&newer(last.preview_output,last.preview_end))show('camera',last.preview_output);
     if(newer(last.preview_start,last.preview_end))show('camera',last.preview_start);
     if(recent(last.preview_candidate,300000)&&newer(last.preview_candidate,last.preview_end))show('camera',last.preview_candidate);
-    if(newer(last.web_visible,last.web_hidden))show('web',last.web_visible);
-    if(recent(last.web_draw,800000,content)&&newer(last.web_draw,last.web_hidden))show('web',last.web_draw);
+    // A player can draw an embedded WebView (e.g. a comment overlay).
+    // Its render clock is not a foreground navigation or a video frame.
+    const script=visual.script?.[lastAt(visual.script,content)-1]?.[1];
+    const player=script&&(script.kind==='video'||!script.kind)||base?.kind==='music'||
+      liveRoute(base?.component);
+    const embedded=player&&!webRoute(base?.component);
+    const webDraw=recent(last.web_draw,800000,content)&&newer(last.web_draw,last.web_hidden)?last.web_draw:null;
+    const webVisible=newer(last.web_visible,last.web_hidden)?last.web_visible:null;
+    const web=newer(webDraw,webVisible)?webDraw:webVisible;
+    if(web&&!embedded)show('web',web);
     if(recent(last.map_output,900000)&&base?.kind==='map')show('map',last.map_output);
     const audio=recent(last.audio_write,250000)&&newer(last.audio_write,last.audio_stop)?last.audio_write:null;
     // Expiry of the output cue is not a navigation event. With no underlying
     // page, freeze only the most recent illustration, never the evidence.
     if(!source&&!base){
-      const frame=[last.video_output,last.video_render,last.preview_output,last.preview_candidate,last.web_draw]
+      const frame=[last.video_output,last.video_render,last.preview_output,last.preview_candidate,embedded?null:last.web_draw]
         .reduce((p,v)=>newer(v,p)?v:p,undefined);
       if(frame&&(!life||life[0]<=frame.us)){
         const skin=frame.kind==='web_draw'?'web':frame.kind.startsWith('video_')?'video':'camera';
@@ -986,6 +1062,7 @@ globalThis.PerfSageReplay=(()=>{
         if(newer(frame,stop))return {kind:skin,heldFrame:frame.i,audio};
       }
     }
+    if(embedded&&web)return {...base,kind:kind||base?.kind||'list',source,audio,embeddedWeb:web};
     if(!source&&!audio)return base;
     return {...base,kind:kind||base?.kind||'list',source,audio};
   }
@@ -1246,7 +1323,7 @@ globalThis.PerfSageReplay=(()=>{
     for(const [at,observed] of v.pages){
       if(at<0||observed?.since!==at||!observed.component)continue;
       const leaf=observed.component.split(/[./]/).at(-1);
-      if(!/^(?:Home|Launcher|Main)(?:Activity|UI|Page)$/.test(leaf))continue;
+      if(!webRoute(leaf)&&!/^(?:Home|Launcher|Main)(?:Activity|UI|Page)$/.test(leaf))continue;
       if(at>=history.at(-1)[0]){
         history.push([at,undefined]);
         page=undefined;
@@ -1986,7 +2063,7 @@ globalThis.PerfSageReplay=(()=>{
     // A category poster is not evidence of video playback. Only measured
     // output advances the video. Keep routed panels and other media intact.
     const route=observed?.component?.split(/[./]/).at(-1);
-    if(profile?.type==='short'&&/^(Live(Room|Stream)?(Activity|Page|Fragment)?|直播间?)$/i.test(route)&&
+    if(profile?.type==='short'&&liveRoute(route)&&
        ['list','feed','video'].includes(observed.kind))return {...observed,kind:'video',live:true,poster:!observed.source};
     if(profile?.type==='short'&&(!observed||observed.kind==='list'||
        (observed.kind==='feed'&&observed.feature!==observed.component))&&
@@ -2024,10 +2101,11 @@ globalThis.PerfSageReplay=(()=>{
     const focus=v?.focus[lastAt(v.focus,t)-1];
     const returning=!recent&&v?.tasks.findLast(q=>q.toHome&&q.end<=t&&t<q.end+180000&&
       !(focus?.[0]>q.end&&!focus[1])&&!(v.launch>=q.end&&v.launch<=t));
-    const before=v?.launch!=null&&t<v.start;
+    const before=(v?.launch!=null||v?.launchHint)&&t<v.start;
     const desktop=!recent&&(before||!!focus?.[1]||t>=v?.homeHint);
     const unknownTask=!recent&&!desktop&&v?.taskLaunch?.[0]<=t;
     const waiting=v?.media.length&&!v.signals.length&&!v.contacts.length&&
+      v.script?.[0]?.[0]!==-Infinity&&!v.pages[0]?.[1]?.inherited&&
       t<v.media[0][2][0][0]&&/^(preview_candidate|preview_output|video_output|video_render|web_draw)$/.test(v.media[0][0]);
     const awaitingDraw=v?.start!=null&&content<v.start&&track.completions.length&&
       track.completions.at(-1)[0]>=v.start;
@@ -2065,7 +2143,7 @@ globalThis.PerfSageReplay=(()=>{
       v.primary&&t>v.primary[2].at(-1)[0]+100000);
     const page=!removed&&!pending&&!taskPlaceholder&&leave<1&&(!desktop||!!primary)&&
       !(v?.taskWindow&&t<v.taskWindow[2][0][0]&&!recent);
-    const home=desktop||v?.launch!=null||!!pending||!!(primary&&viewport===v.closingWindow);
+    const home=desktop||v?.launch!=null||!!v?.launchHint||!!pending||!!(primary&&viewport===v.closingWindow);
     const latest=v?.actions.findLast(a=>a.at<=t);
     const cue=latest&&t<latest.until&&latest.scene!=='SCBDesktop'?latest.label:'';
     let panel=v?.panels[lastAt(v.panels,t)-1]?.[1];
@@ -2158,8 +2236,8 @@ globalThis.PerfSageReplay=(()=>{
     const captionLine=screen.closest('.replay-lane').querySelector('.replay-page-source');
     const pageName=state?.component?.split('.').at(-1);
     const evidence=state?.feature!==state?.component&&state?.feature||state?.evidence;
-    const output=state?.source||state?.audio;
-    captionLine.textContent=state?[state.inherited?'延续上段':null,state.sharedLayout?'同路由共用素材':null,state.modal?'模态页':null,state.field!=null?'输入框焦点':null,output?mediaLabels[output.kind]+' × '+output.i:null,pageName,output||evidence===state.component?null:evidence,state.script?state.script.view+' · 操作名示意':state.mini?(state.mini.label||state.mini.view)+' · '+(phone.miniStep[2]||'延续')+'示意':state.live?'直播间示意':state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
+    const output=state?.source||state?.audio||state?.embeddedWeb;
+    captionLine.textContent=state?[state.inherited?'延续上段':null,state.sharedLayout?'同路由共用素材':null,state.modal?'模态页':null,state.field!=null?'输入框焦点':null,output?mediaLabels[output.kind]+' × '+output.i:null,state.embeddedWeb?'同期 WebView':null,pageName,output||evidence===state.component?null:evidence,state.script?state.script.view+' · 操作名示意':state.mini?(state.mini.label||state.mini.view)+' · '+(phone.miniStep[2]||'延续')+'示意':state.live?'直播间示意':state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
     if(visual?.scrollHint)captionLine.textContent+=' · 滑动按操作名示意';
     if(t>=visual?.homeHint)captionLine.textContent='返回桌面 · 操作名示意';
     captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,(output?.line??state.line)!=null?'Trace 行 '+(output?.line??state.line):null,
@@ -2175,7 +2253,7 @@ globalThis.PerfSageReplay=(()=>{
     let shift='';
     const home=screen.querySelector('.replay-home'),splash=screen.querySelector('.replay-splash');
     home.hidden=!phone.home;
-    home.querySelector('strong').hidden=!visual?.icon||!visual?.bounds;
+    home.querySelector('strong').hidden=!visual?.launchHint&&(!visual?.icon||!visual?.bounds);
     page.style.opacity=String(1-leave);
     page.classList.toggle('background',!!phone.background);
     page.classList.toggle('in-tasks',!!recent);
@@ -2204,19 +2282,19 @@ globalThis.PerfSageReplay=(()=>{
         if(kind==='scale')zoom=v[0];
         else if(visual.bounds)shift='translate('+v[0]/visual.bounds.width*100+'%,'+v[1]/visual.bounds.height*100+'%)';
       }
-      if(visual.launch!=null){
+      if(visual.launch!=null||visual.launchHint){
         const icon=home.querySelector('strong'),coords=visual.icon?.coords[0];
-        const x=coords&&visual.bounds?coords[1]/visual.bounds.width*100:50;
-        const y=coords&&visual.bounds?coords[2]/visual.bounds.height*100:50;
+        const x=coords&&visual.bounds?coords[1]/visual.bounds.width*100:38;
+        const y=coords&&visual.bounds?coords[2]/visual.bounds.height*100:56;
         icon.style.left=x+'%';icon.style.top=y+'%';
-        icon.classList.toggle('pressed',t>=visual.icon?.a&&t<visual.start);
+        icon.classList.toggle('pressed',t>=(visual.icon?.a??visual.start-110000)&&t<visual.start);
         if(t>=visual.start&&t<visual.opened){
           page.style.opacity*=Math.min(1,(t-visual.start)/95000);
           const {scale,translate}=visual.openingMotion;
           const remaining=command=>Math.min(1,(visual.opened-t)/Math.max(1,visual.opened-(command?.[0]??visual.start)))**3;
           zoom=1- (1-(scale?.[2].from[0]??.13))*remaining(scale);
-          const vx=coords?x-50:translate&&visual.bounds?translate[2].from[0]/visual.bounds.width*100:0;
-          const vy=coords?y-50:translate&&visual.bounds?translate[2].from[1]/visual.bounds.height*100:0;
+          const vx=coords||visual.launchHint&&!translate?x-50:translate&&visual.bounds?translate[2].from[0]/visual.bounds.width*100:0;
+          const vy=coords||visual.launchHint&&!translate?y-50:translate&&visual.bounds?translate[2].from[1]/visual.bounds.height*100:0;
           shift='translate('+(vx*remaining(translate))+'%,'+(vy*remaining(translate))+'%)';
         }
       }
@@ -2400,6 +2478,7 @@ globalThis.PerfSageReplay=(()=>{
       turn?.host&&t<=turn.b&&state?.kind==='video'&&!state.live?'宿主滑动 · 画面联动示意':
       active.filter(c=>c.a<=t&&t<=c.b).length>1?'多指触摸':
       active.length?gestureLabel(active[0],t)+(active[0].type==='unbound'?' · 目标未知':''):
+      visual?.launchHint&&t<visual.opened&&!visual.icon?'桌面启动示意':
       visual?.inferred&&t>=visual.start&&t<visual.opened?'启动 · 入口未确认':
       scrolling?(scrolling[1]==='scroll_by'?'请求滚动':'列表滚动')+(direction?' · 跟随触点':' · 模拟上滑'):
       input&&t-input[0]<350000?(input[1]==='touch_listener'?input[5].component+' 收到触摸':
@@ -2537,12 +2616,13 @@ globalThis.PerfSageReplay=(()=>{
     function load(next){
       cancelAnimationFrame(raf);
       op=selected&&next?.candidates?.includes(selected.op)?selected.op:next;
-      const ref=op===selected?.op?selected?.ref:op?.cards.find(c=>!c.otherThread);
-      const main=op?timeline(op):null;
-      const peer=main?.end&&!ref?.otherThread?counterpart(runs,op):null;
+      const current=selected&&op===selected.op?frameOperation(selected):op;
+      const ref=selected&&op===selected.op?current.cards.find(c=>c.card===selected.ref.card):op?.cards.find(c=>!c.otherThread);
+      const main=current?timeline(current):null;
+      const peer=main?.end&&!ref?.otherThread?counterpart(runs,current):null;
       const paired=!!peer&&compareBoth;
       const note=$('.replay-note');
-      note.hidden=versions.length<2;
+      note.hidden=versions.length<2&&!peer;
       note.textContent=paired?'按操作起点同步 · 任一侧丢帧时两侧同步慢放 · 同一时刻不代表已匹配同一帧':
         peer?'仅显示当前版本':'未找到已对齐的另一侧操作，仅显示当前版本';
       mode.hidden=!peer;
@@ -2555,7 +2635,7 @@ globalThis.PerfSageReplay=(()=>{
         const root=template.cloneNode(true);
         lanes.append(root);
         const reference=o===op?ref:o===selected?.op?selected.ref:null;
-        let track=o?timeline(o):null;
+        let track=o===op?main:o?timeline(o):null;
         if(!track||reference?.otherThread)track={end:0,marks:[],events:[],frames:[],stages:[],life:[]};
         if(!track.end&&reference){
           const duration=Math.round(reference.card.target?.frame_duration_ms*1000);
@@ -2631,7 +2711,7 @@ globalThis.PerfSageReplay=(()=>{
       for(const [role] of visual?.surfaces||[]){
         const tile=document.createElement('div');tile.hidden=true;tile.dataset.role=role;plane.append(tile);
       }
-      $('.replay-device small').textContent=ref?.otherThread?'仅当前帧 · 与操作主线程不同':track.local?'仅当前帧 · 缺少完整操作时序':
+      $('.replay-device small').textContent=!visual&&op?.series?'仅保存帧、阶段与时间轴事件':ref?.otherThread?'仅当前帧 · 与操作主线程不同':track.local?'仅当前帧 · 缺少完整操作时序':
         op?.ambiguousHost?'小程序宿主不确定 · 仅展示所选轨道':visual?.systemOnly?'系统事件 · 无应用绘制帧 · 界面示意':
         visual?.primary?.[0]==='window'?'宿主 RS 候选窗口 · 客体内容模拟':
         visual?.primary?'RS 矩形实测 · 窗口归属推测 · 模拟内容':
@@ -2777,6 +2857,7 @@ globalThis.PerfSageReplay=(()=>{
       $('.replay-info p').textContent=!end?'仅保留了目录或帧卡，无法确定完整操作时序。':
         current?[cause||'未保存该帧根因',current.duration?('帧长 '+(current.duration/1000).toFixed(2)+' ms'):'',
           stage>=0?'绘制段 '+(stage+1):'',slowed?'慢放 8 倍':''].filter(Boolean).join(' · '):
+        track.visual?.launchHint&&t<track.visual.opened&&!track.visual.icon?'桌面启动示意 · 图标位置未确认':
         t<0?'操作前的采集上下文 · 不计入操作耗时与丢帧统计':
         track.visual?.inferred&&t<track.visual.opened?'启动过程示意 · 入口未确认':
         $('.replay-tasks.measured:not([hidden])')?'RS 绘制矩形 · 内容与层叠次序为示意':
@@ -2860,5 +2941,5 @@ globalThis.PerfSageReplay=(()=>{
     }
     dialog.showModal();
   }
-  return {open,buildCase,timeline,counterpart,phaseGuide,convertTime,screenClock,phoneStateAt,pageOffset,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage,pairedLayouts};
+  return {open,buildCase,timeline,frameOperation,counterpart,phaseGuide,convertTime,screenClock,phoneStateAt,pageOffset,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage,pairedLayouts};
 })();
