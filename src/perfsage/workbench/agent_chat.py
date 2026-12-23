@@ -16,6 +16,7 @@ from .contracts import WorkbenchError, fields
 from .agent_limits import (MODEL_CALL_LIMIT, MODEL_TIMEOUT_MAX, TOOL_CALL_LIMIT, TURN_SECONDS,
                            WINDOW_MODEL_LIMIT, WINDOW_TOOL_LIMIT)
 from .agent_diagnostics import exception_summary
+from .agent_tool_calls import TRACE_FAILURES
 from .dialogue_disclosure import (PUBLIC_POLICY, public_history,
                                   check_tool_arguments, require_public, public_preview,public_answer)
 
@@ -359,8 +360,10 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
         except asyncio.CancelledError:
             call['status'] = 'interrupted'
             raise
-        except WorkbenchError:
+        except WorkbenchError as error:
             call['status'] = 'failed'
+            if name=='query_trace':
+                call['failure']=TRACE_FAILURES.get(error.code,TRACE_FAILURES['unknown'])
             raise
         except Exception as error:
             call['status'] = 'failed'
@@ -370,6 +373,10 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                     result.get('status') in ('clarification_required','invalid_query') or
                     name=='query_trace' and result.get('status')):
                 call['status']='failed'
+                if name=='query_trace':
+                    call['failure']=TRACE_FAILURES.get(result['status'],TRACE_FAILURES['unknown'])
+                    logging.getLogger(__name__).warning('query_trace_failed status=%s elapsed_s=%.3f',
+                        result['status'],asyncio.get_running_loop().time()-call_started)
             else:
                 call['status'] = 'interrupted' if name=='investigate_frame' and result.get('partial') else 'succeeded'
         finally:
@@ -592,13 +599,14 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                      (read_frame_diagnosis,trace_frame_context,trace_scheduler,trace_calls,trace_wakeup))
     if window_queries:
         async def query_trace(reason: str, observation_id: str = '', thread_id: int | None = None,
-                              start_ns: int | None = None, end_ns: int | None = None, sql: str = ''):
-            """重读选帧同源 Trace。自主指定任意 OS thread_id（默认帧线程），原时钟 [start_ns,end_ns) 最长一秒，两端都省略为整帧。只有一个候选可省 observation_id。不传 sql 即返回该线程运行、等 CPU、睡眠和阻塞总量。传一条 SQLite SELECT 则只返回自选量测，最多展示30行。
+                              start_ns: int | None = None, end_ns: int | None = None, sql: str = '',
+                              start_ms: float | None = None, end_ms: float | None = None):
+            """重读选帧同源 Trace。自主指定任意 OS thread_id（默认帧线程），整帧省略时间。相对帧起点的毫秒窗用 start_ms 和 end_ms（前20毫秒传0和20，系统换算），原时钟纳秒窗用 start_ns 和 end_ns。两种方式互斥，半开窗最长一秒。只有一个候选可省 observation_id。不传 sql 即返回该线程运行、等 CPU、睡眠和阻塞总量。传一条 SQLite SELECT 则只返回自选量测，最多展示30行。
             threads(tid,pid,name) 为此窗有调度的线程目录。以下表仅含选中线程。states(start_ns,end_ns,state,cpu)，state 为 running/runnable/sleep/blocked。wakes(start_ns,end_ns,waker_tid,waker_name,state) 为本线程被唤醒的等待，起点裁到窗内，终点含右界。slices(name,start_ns,end_ns,clipped) 为同步调用，含嵌套。spans(name,state,start_ns,end_ns) 为最内层排他区间。calls(name,running_ns,runnable_ns,sleep_ns,blocked_ns) 为同名排他累计。时间只用纳秒，原列保留原名，派生时长列名必须以 _ns 结尾。不要改成 _ms 或自行换算，系统自动显示毫秒。"""
             if not observation_id and len(frame_references)==1:
                 observation_id=next(iter(frame_references))
             return await measure('query_trace',[observation_id],reason,thread_id=thread_id,
-                                 start_ns=start_ns,end_ns=end_ns,sql=sql.strip())
+                                 start_ns=start_ns,end_ns=end_ns,start_ms=start_ms,end_ms=end_ms,sql=sql.strip())
         tools.append(StructuredTool.from_function(coroutine=query_trace))
 
         planned_scans=[]
@@ -971,7 +979,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 prompt+='先核对 total、measured、confirmed、changes 和 available。按用户指定量选择原始指标，可再次传 metric 查询，区分帧状态与首因证据。只计算确认配对且同口径的差值。每行 evidence 属于本行，引用其 reference。需明细直接写工具的 table_token，如 {{F1}}，只列前三写 {{F1:3}}，系统会填入带引用的数值，禁止手抄表格。用文字解释发现、异常与证据局限。已满足就回答。仍缺的字段按 read_report 原文路径或授权工具继续调查。'
             if 'query_frame_trace' in handlers:
                 prompt+='\n先复用报告、预分析和已有诊断。报告不能回答具体问题时，按证据缺口自行选择只读 Trace 工具补查，不要求用户再说查 Trace，不等任务结束、不重跑。只读报告或用户禁止补查时不得打开原始数据。'
-                prompt+='当用户要求复核，或报告只有结论、缺少所问的调用或因果链时，主动打开授权原始 Trace。优先用 query_trace 自选线程、原始纳秒窗和 SQL 量测，仍需深入分析就用 investigate_frame 交给模型核验具体疑点。无需用户另外授权委派。将新证据与报告结论对照，指出支持、冲突和仍未知之处，不改写已发布结论。'
+                prompt+='当用户要求复核，或报告只有结论、缺少所问的调用或因果链时，主动打开授权原始 Trace。优先用 query_trace 自选线程、相对帧起点毫秒窗或原时钟纳秒窗和 SQL 量测，仍需深入分析就用 investigate_frame 交给模型核验具体疑点。无需用户另外授权委派。将新证据与报告结论对照，指出支持、冲突和仍未知之处，不改写已发布结论。'
                 prompt+='查单帧报告或补查具体指标时，read_report 的 filters 用 observation_id 或 vsync_id、侧别等缩小范围并带 after=-1，按 next_after 查完同一范围，只传真实 observation_id。指定对象不唯一时先澄清，不随意抽取。'
                 prompt+='追问具体线程时，选帧后直接用 query_trace 指定所问的 OS thread_id，按线程名、TID、版本侧和依赖窗口核对。不要用帧线程的快查替代其他线程。先回答等 CPU 多久、期间同核谁在运行，再说明不能确定的调度决策和持锁身份。唤醒关联的限制不否定实测延迟。同核重叠不能证明某线程独占、直接抢占或优先级反转。'
                 prompt+='只查帧线程调度、执行热点或唤醒者可直接用对应窄工具。指定调用用 call_name，不用未入前三推断没有。一次综合补查已有的内容不再查。补查结果注明“Trace 补查”、帧号及可见范围，不能把样本扩展到整个问题或当成已发布结论。'
@@ -1026,7 +1034,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                       '凡问线程、调用、时间、等待、归因或质疑结论，直接用 query_trace 查本轮证据，勿在报告中反复找数字。'
                       '仅用户问报告原文、已发布结论时查 read_report。按本轮原话选择线程、窗口、SQL，按结果继续核实。'
                       '追问“它”结合历史定位对象，历史数字仅作线索。唤醒者用 waker_tid，不能拿帧线程或客体标记 ID 代替。'
-                      '线程不明先查 threads 或 wakes。整帧省略两端，局部窗精确传原时钟两端。仅在用户要求时离开帧窗，说明范围。'
+                      '线程不明先查 threads 或 wakes。整帧省略两端，帧内相对毫秒用 start_ms、end_ms 原值，不自行换算。绝对时间传原时钟纳秒两端。仅在用户要求时离开帧窗，说明范围。'
                       '只取所问的列和条数。调用按同名排他累计，例如 SELECT name,running_ns FROM calls ORDER BY running_ns DESC LIMIT 1。比较两种最高分别取第一。所有时长只返回纳秒原值，勿改单位或别名。'
                       '等待例如 SELECT start_ns,end_ns,end_ns-start_ns AS wait_ns,waker_tid,waker_name FROM wakes ORDER BY wait_ns DESC LIMIT 1。'
                       '唤醒只证明直接唤醒，不能证明锁的持有时间。调度状态本身不能证明根因。区分平台、侧别、覆盖缺口和实测。'

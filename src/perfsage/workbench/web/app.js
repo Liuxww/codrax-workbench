@@ -2483,7 +2483,7 @@ function appendInquiryToolCalls(answer,calls) {
   for(const call of calls) {
     const row=node('div',undefined,'chat-tool-call');
     row.append(node('span',call.kind==='mcp'?`${call.server} / ${call.tool}`:`内置 / ${call.tool}`),
-      node('small',call.status==='running'?'调用中':`${states[call.status] || '未知'} · ${Number(call.elapsed_seconds || 0).toFixed(1)} 秒`));
+      node('small',call.status==='running'?'调用中':`${states[call.status] || '未知'}${call.failure ? ' · '+call.failure : ''} · ${Number(call.elapsed_seconds || 0).toFixed(1)} 秒`));
     detail.append(row);
   }
   if(previous) previous.replaceWith(detail);else answer.append(detail);

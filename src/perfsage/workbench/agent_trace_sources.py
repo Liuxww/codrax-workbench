@@ -24,10 +24,17 @@ def trace_grants(store,authorize,dataset_ids,job_id=None,cancelled=lambda:False,
         if source_identity:
             for dataset_id in datasets:identifier(dataset_id)
             # Saved identity selects metadata before opening/hashing any file.
-            # JSON1 avoids SQLite's bind-variable limit for large saved batches.
-            row=db.execute("SELECT id,project_id FROM assets WHERE dataset_id IN (SELECT value FROM json_each(?)) "
-                "AND kind='trace' AND available=1 AND sha256=? ORDER BY id LIMIT 1",
-                (json.dumps(sorted(datasets)),source_identity['key'])).fetchone()
+            # Keep below older SQLite variable limits without requiring JSON1.
+            selected=sorted(datasets)
+            row=None
+            for start in range(0,len(selected),500):
+                batch=selected[start:start+500]
+                params=','.join('?' for _ in batch)
+                candidate=db.execute(f"SELECT id,project_id FROM assets WHERE dataset_id IN ({params}) "
+                    "AND kind='trace' AND available=1 AND sha256=? ORDER BY id LIMIT 1",
+                    (*batch,source_identity['key'])).fetchone()
+                if candidate and (not row or candidate['id']<row['id']):
+                    row=candidate
             if row:
                 authorize(row['project_id'],'raw_trace.read')
                 identities.append(row['id'])

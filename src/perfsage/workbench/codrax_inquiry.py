@@ -599,7 +599,7 @@ async def _export_replay_clips(prepared, directory, include_seed, deadline, chec
     return None
 
 
-def _frame_measurements(prepared, clip, complete, cancelled, *, views=None):
+def _frame_measurements(prepared, clip, complete, cancelled, *, views=None, source_format='text_ftrace'):
     """Project the kernel's measured coverage, independently of CLI completion."""
     from .. import native_unit
     from ..vnext.configuration import load_configuration
@@ -607,14 +607,14 @@ def _frame_measurements(prepared, clip, complete, cancelled, *, views=None):
     frame = prepared['frame']
     platform = prepared.get('frame_platform') or (frame.get('callback') or {}).get('platform')
     source = dict(source_id=frame['source_id'], side=frame['side'], platform=platform,
-                  frame_platform=platform, format='text_ftrace', path=str(clip))
+                  frame_platform=platform, format=source_format, path=str(clip))
     evidence = native_unit.execute(dict(schema='native-summary-frame-scan-request/1',
         source=source, configuration=dict(load_configuration(),frame_platform=platform),
         thread_id=frame['thread_id'], start_ns=frame['start_ns'], end_ns=frame['end_ns'],
         operation_context_only=True, operation_evidence=True, operation_wait_evidence=views is not None,
         operation_query_rows=prepared.get('query_rows',False)), cancelled=cancelled)
     if prepared.get('query_rows'):
-        views.update(evidence,complete=complete,platform=platform)
+        views.update(evidence,complete=complete,platform=platform,source_format=source_format)
         return None
     states = evidence['operation_scheduler']
     duration = frame['end_ns']-frame['start_ns']

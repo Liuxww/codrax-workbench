@@ -21,18 +21,22 @@ def test_selection_chooses_thread_and_bounds_without_changing_authorized_frame(m
         assert args[5]['frame']==frame and args[5]['report_sha256']=='sha'
         return kw['window']
     monkeypatch.setattr(ft,'query_frame',measure)
-    def query(tid=None,start=None,end=None,identity='a'):
+    def query(tid=None,start=None,end=None,identity='a',**relative):
         return asyncio.run(scope.query(None,None,None,None,dict(id='job'),Session(),'q',1,None,
-            'query_trace',[identity],'核对时间',allow_intervals=False,thread_id=tid,start_ns=start,end_ns=end,sql=''))
+            'query_trace',[identity],'核对时间',allow_intervals=False,thread_id=tid,start_ns=start,end_ns=end,sql='',**relative))
     assert query(9)==dict(thread_id=9,start_ns=100,end_ns=300,anchor='a')
     assert query(8,120,160)==dict(thread_id=8,start_ns=120,end_ns=160,anchor='a')
     assert query(None,90,104)['thread_id']==7
     assert query(identity='b')['status']=='not_admitted'
+    assert query(start_ms=0,end_ms=20)==dict(thread_id=7,start_ns=100,end_ns=20_000_100,anchor='a')
+    assert query(start_ms=.5,end_ms=2.5)['start_ns']==500_100
+    assert query(start_ms=0)['status']=='invalid_window'
+    assert query(start=100,end=200,start_ms=0,end_ms=1)['status']=='invalid_window'
     for invalid in [(8,100,None),(8,120,110),(8,-1,1),(0,None,None),(8,0,1_000_000_001)]:
         assert query(*invalid)['status']=='invalid_window'
 
 
-def test_shared_file_lookup_uses_json1_and_keeps_project_role_and_identity():
+def test_shared_file_lookup_without_sqlite_json_keeps_project_role_and_identity():
     import json
     from contextlib import closing
     from types import SimpleNamespace
@@ -49,6 +53,11 @@ def test_shared_file_lookup_uses_json1_and_keeps_project_role_and_identity():
         db.executescript('CREATE TABLE artifacts(job_id,name); CREATE TABLE datasets(id,project_id,manifest);')
         db.executemany('INSERT INTO datasets VALUES(?,?,?)',
                        [('d','p',manifest),('other','p2',manifest),('unselected','p',manifest)])
+        def no_json(op,table,column,*args):
+            if table=='json_each' or op==sqlite3.SQLITE_FUNCTION and column in ('json_extract','->>'):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        db.set_authorizer(no_json)
         cache={}
         # No report index is needed to check the catalogue step preceding the index lookup.
         assert query_published(SimpleNamespace(db=lambda:db),job,{},'query',frame_cache=cache) is None
@@ -129,3 +138,53 @@ def test_native_worker_window_rows_and_custom_measurements(tmp_path,platform,cal
     assert rows('SELECT tid FROM threads WHERE tid=200')==[(200,)]
     result=native_unit.execute(dict(request,operation_query_rows=True,thread_id=100,end_ns=1_020_000_000))
     assert rows('SELECT start_ns,end_ns,waker_tid FROM wakes')==[(1_012_000_000,1_020_000_000,200)]
+
+@pytest.mark.parametrize('binary',[True,False])
+def test_query_frame_reads_original_and_rechecks_access(tmp_path,monkeypatch,binary):
+    import time
+    from types import SimpleNamespace
+    from test_sys_native_facts import capture,sw
+    from perfsage.workbench.contracts import WorkbenchError
+
+    if binary:
+        path=capture(tmp_path/'source.sys',[
+            (1_000_000,'sched_switch',1,sw(0,1)),
+            (3_000_000,'print',1,dict(buf='B|1|work')),
+            (7_000_000,'print',1,dict(buf='E')),
+            (9_000_000,'sched_switch',1,sw(1,0,'S'))])
+    else:
+        path=tmp_path/'source.ftrace'
+        path.write_text(
+            'main-1 (1) [000] .... 1.001000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=main next_pid=1 next_prio=120\n'
+            'main-1 (1) [000] .... 1.003000: print: B|1|work\n'
+            'main-1 (1) [000] .... 1.007000: print: E\n'
+            'main-1 (1) [000] .... 1.009000: sched_switch: prev_comm=main prev_pid=1 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n')
+    source=dict(path=str(path),format='unverified_trace')
+    frame=dict(source_id='s',side='target',thread_id=1,vsync_id=42,start_ns=1_002_000_000,end_ns=1_008_000_000)
+    selection=dict(observation_id='a',report_sha256='sha',frame=frame)
+    def grant(*args):
+        return dict(source=source,frame=frame,frame_platform='harmony')
+    async def dispatch(fn,*args):
+        return fn()
+    checks=[]
+    monkeypatch.setattr(ft,'authorize_frame',grant)
+    monkeypatch.setattr(ft,'check_replay_access',lambda *a:checks.append(a[3]))
+    monkeypatch.setattr(ft,'_export_trace',lambda *a,**kw:pytest.fail('unexpected text conversion'))
+    cache={}
+    def query(sql):
+        return asyncio.run(ft.query_frame(None,None,lambda:None,SimpleNamespace(prepare=dispatch),dict(id='job'),
+            selection,'rows',cache,time.monotonic()+60,window=dict(thread_id=1,start_ns=1_004_000_000,end_ns=1_008_000_000),sql=sql))
+    assert query('SELECT unknown FROM calls')['status']=='invalid_query'
+    result=query('SELECT name,running_ns FROM calls')
+    assert 'work | 3 ms' in result['selection']
+    assert result['window']['source_format']==('openharmony_sys' if binary else 'text_ftrace')
+    assert checks==[source,source]
+    def deny(*args):
+        raise WorkbenchError('source_changed',409)
+    monkeypatch.setattr(ft,'check_replay_access',deny)
+    with pytest.raises(WorkbenchError,match='source_changed'):
+        query('')
+    def locked(*args):
+        raise sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(ft,'check_replay_access',locked)
+    assert query('')['status']=='trace_access_failed'

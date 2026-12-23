@@ -189,6 +189,24 @@ systemctl status nginx --no-pager
 相同绑定。验收探针使用同一组路径；启动日志的 `native_validation` 输出库路径、源码根、
 SHA-256 和 stream64 ABI，便于核对构建与实际加载。
 
+### 核对追问实际加载的版本
+
+如果所有帧的 `query_trace` 都在 `report_index` 报 `near ">>": syntax error`，
+失败点是选帧时的来源清单查询，尚未读取 Trace。按上文运行 `python3 update.py`，
+从工作台的 `/health` 读取 `runtime_release` 并与更新成功输出的新代次核对。
+热更新会保留调度器，执行 `git pull` 或单独重启旧 unit 都不能证明请求使用了新代码。
+在项目根目录将下方的代次替换为该响应值，检查对应文件及本次日志。
+
+```bash
+release=实际代次
+grep -nE 'json.loads\(row\[0\]\).*entries|->>' "runtime/releases/$release/src/perfsage/workbench/report_index.py"
+journalctl -u perfsage --since '10 min ago' --no-pager | grep -E 'trace_selection_failed|trace_access_failed|trace_native_failed|query_trace_failed|agent_turn_failed'
+```
+
+新代次选帧从任务清单读取 entries，使用 Python 核验来源，无需升级系统 SQLite 或重建报告。
+在同一张帧卡追问指定线程的前 20 ms 各核运行时间，确认工具返回的区间长 20,000,000 ns。
+若要回退，使用前一配套版本的源码与原生库按原更新流程重新发布。
+
 若更新后仍报“原生64位分块结果能力未编入运行库”，先核对
 `systemctl cat perfsage` 和 `journalctl -u perfsage -n 100 --no-pager` 中的上述身份。
 部署此修复后仍从项目根目录运行 `python3 update.py`，无需另行手工复制库。

@@ -542,16 +542,21 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
             datasets=set(request.get('dataset_ids') or ())
             if job.get('dataset_id'):datasets.add(job['dataset_id'])
             shared={}
-            for asset in catalog.execute("""
-                SELECT d.id, json_extract(e.value,'$.side'), json_extract(e.value,'$.sha256'),
-                       json_extract(e.value,'$.path')
-                FROM datasets d, json_each(d.manifest,'$.entries') e
-                WHERE d.project_id=? AND d.id IN (SELECT value FROM json_each(?))
-                  AND json_extract(e.value,'$.file_identity.kind')=? AND json_extract(e.value,'$.kind')='trace'
-                  AND json_extract(e.value,'$.file_identity.key')=json_extract(e.value,'$.sha256')
-                  AND json_extract(e.value,'$.file_identity.path')=json_extract(e.value,'$.path')
-            """,(job['project_id'],json.dumps(sorted(datasets)),KIND)):
-                shared[apply_role(dict(side=asset[1]),request,asset[0])['side'],asset[2],asset[3]]=KIND
+            # Frame follow-ups must also work with service SQLite builds without JSON operators.
+            # Read one selected manifest at a time, retaining only exact shared identities.
+            for dataset in datasets:
+                row=catalog.execute('SELECT manifest FROM datasets WHERE project_id=? AND id=?',
+                                    (job['project_id'],dataset)).fetchone()
+                if not row or not row[0]:
+                    continue
+                for entry in json.loads(row[0]).get('entries',()):
+                    identity=entry.get('file_identity')
+                    if entry.get('kind')!='trace' or not identity or identity.get('kind')!=KIND:
+                        continue
+                    key,path=entry.get('sha256'),entry.get('path')
+                    if key and path and identity.get('key')==key and identity.get('path')==path:
+                        side=apply_role(dict(side=entry.get('side')),request,dataset)['side']
+                        shared[side,key,path]=KIND
             frame_cache['shared_files']=shared
         if authorize and filters and ('sample_terms' in filters or 'replay_threshold_ns' in filters and 'observation_id' not in filters):
             from .dataset_roles import apply_role

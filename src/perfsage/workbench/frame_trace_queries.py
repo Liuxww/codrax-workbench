@@ -1,6 +1,7 @@
 """Authorized, turn-local queries of published frames and their original Trace windows."""
 import asyncio
 import logging
+import math
 import sqlite3
 import tempfile
 import time
@@ -9,7 +10,10 @@ from threading import Event
 
 import anyio
 
-from .codrax_inquiry import _prepare, _export_trace, _public_trace_answer, authorize_frame
+from .. import native_unit
+from ..vnext.source_preparation import native_raw_format
+
+from .codrax_inquiry import _prepare, _export_trace, _frame_measurements, _public_trace_answer, authorize_frame
 from .contracts import WorkbenchError
 from .frame_issue_replay import check_replay_access
 
@@ -118,7 +122,14 @@ class TraceScope:
             start,end=arguments['start_ns'],arguments['end_ns']
             if tid is None:
                 tid=frame['thread_id']
-            if start is None and end is None:
+            lo,hi=arguments.get('start_ms'),arguments.get('end_ms')
+            if lo is not None or hi is not None:
+                if (start is not None or end is not None or lo is None or hi is None
+                        or not math.isfinite(lo*1e6) or not math.isfinite(hi*1e6)):
+                    return dict(status='invalid_window',message='请成对提供相对帧起点的 start_ms、end_ms，不能混用原时钟纳秒。')
+                start=frame['start_ns']+round(lo*1e6)
+                end=frame['start_ns']+round(hi*1e6)
+            elif start is None and end is None:
                 start,end=frame['start_ns'],frame['end_ns']
             if not (0<tid<=2147483647 and start is not None and end is not None and
                     0<=start<end<2**63-200_000_000 and end-start<=max(1_000_000_000,frame['end_ns']-frame['start_ns'])):
@@ -296,15 +307,27 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
                 if not answer:
                     return dict(status='unavailable',reason='该帧没有可复用的已发布诊断。')
                 return dict(source='已发布单帧诊断',observation_id=identity,answer=_public_trace_answer(answer))
-            root = store.root/'tmp'
-            root.mkdir(exist_ok=True)
             prepared.update(measure_frame=True,views={})
+            source=prepared['source']
             if window:
                 cache.clear()
                 prepared.update(frame=dict(prepared['frame'],**window),query_rows=True)
-            with tempfile.TemporaryDirectory(dir=root,prefix='frame-query-') as directory:
-                await _export_trace(prepared,Path(directory)/'frame.ftrace',deadline,check_session,cancelled,
-                                    prepare=dispatch.prepare)
+            fmt=native_raw_format(source)
+            if window and not fmt:
+                from ..vnext.importer import detect
+                fmt=await _run_query(dispatch,lambda: detect(source['path']),deadline,check_session,cancelled)
+            if window and fmt in ('openharmony_sys','text_ftrace'):
+                # Keep SYS timestamps and marker payloads in the original decoder.
+                def read_rows():
+                    _frame_measurements(prepared,Path(source['path']),True,cancelled.is_set,
+                                        views=prepared['views'],source_format=fmt)
+                await _run_query(dispatch,read_rows,deadline,check_session,cancelled)
+            else:
+                root = store.root/'tmp'
+                root.mkdir(exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=root,prefix='frame-query-') as directory:
+                    await _export_trace(prepared,Path(directory)/'frame.ftrace',deadline,check_session,cancelled,
+                                        prepare=dispatch.prepare)
             cache[key] = selection['report_sha256'],prepared['source'],prepared['views']
         digest,source,views = cache[key]
         if selection['report_sha256']!=digest:
@@ -315,9 +338,10 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
         if window:
             from .trace_window_sql import project_query
             if 'query_states' not in views:
-                return dict(status='unavailable',reason='当前原生库未提供线程窗口明细，请更新原生库。')
+                return dict(status='native_unavailable',reason='当前原生库未提供线程窗口明细，请更新原生库。')
             frame=selection['frame']
-            scope=dict(window,side=frame['side'],vsync_id=frame['vsync_id'],source_id=frame['source_id'],platform=views['platform'],
+            scope=dict(window,side=frame['side'],vsync_id=frame['vsync_id'],source_id=frame['source_id'],
+                       platform=views['platform'],source_format=views['source_format'],
                        frame_start_ns=frame['start_ns'],frame_end_ns=frame['end_ns'])
             return await _run_query(dispatch,lambda: project_query(views,scope,source,sql,cancelled.is_set),
                                     deadline,check_session,cancelled)
@@ -338,7 +362,23 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
             else:
                 result['detail']=views[view]
         return result
+    except sqlite3.OperationalError as error:
+        if not window:
+            raise
+        logging.getLogger(__name__).warning('trace_access_failed job=%s sqlite=%s reason=%s',
+                                            job['id'],sqlite3.sqlite_version,error,exc_info=True)
+        return dict(status='trace_access_failed',message='工作台数据库无法核验 Trace 访问权限，未返回原始数据。')
+    except (native_unit.NativeUnitRejected,native_unit.NativeUnitUnavailable) as error:
+        if not window:
+            raise
+        logging.getLogger(__name__).exception('trace_native_failed job=%s format=%s',job['id'],fmt)
+        if isinstance(error,native_unit.NativeUnitUnavailable):
+            return dict(status='native_unavailable',message='原生库不可用，请检查工作台与原生库版本。')
+        return dict(status='native_rejected',message=f'原生解析器未能读取 {fmt} 的指定窗口，未取得量测。')
     except (asyncio.TimeoutError,WorkbenchError) as error:
         if isinstance(error,WorkbenchError) and error.code!='codrax_timeout':
+            if window and error.code in ('source_unavailable','codrax_trace_export_failed'):
+                return dict(status=error.code,message='原始 Trace 不可用。' if error.code=='source_unavailable'
+                            else 'Trace 容器解码或导出失败。')
             raise
         return dict(status='timeout',reason='本轮查询超时，仅依据已取得的证据作答。')

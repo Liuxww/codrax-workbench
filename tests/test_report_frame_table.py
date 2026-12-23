@@ -11,6 +11,58 @@ from test_inquiry_lightweight import client
 from test_codrax_inquiry import investigation
 
 
+@pytest.mark.parametrize('binary',[False,True])
+def test_report_bound_query_reads_native_rows(service,request,monkeypatch,tmp_path,binary):
+    import asyncio,time
+    from types import SimpleNamespace
+    from perfsage.workbench.frame_trace_queries import TraceScope
+    from perfsage.workbench.report_query_session import ReportQuerySession
+    from test_sys_native_facts import capture,sw
+    import test_codrax_inquiry
+
+    original=test_codrax_inquiry.admitted_trace
+    if binary:
+        payload=capture(tmp_path/'input.sys',[
+            (1_000_000,'sched_switch',123,sw(0,123)),
+            (2_000_000,'print',123,dict(buf='B|123|work')),
+            (9_000_000,'print',123,dict(buf='E')),
+            (15_000_000,'sched_switch',123,sw(123,0,'S'))],
+            names={123:'main'},processes={123:123}).read_bytes()
+    else:
+        payload=(
+            'main-123 (123) [000] .... 1.001000: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm=main next_pid=123 next_prio=120\n'
+            'main-123 (123) [000] .... 1.002000: print: B|123|work\n'
+            'main-123 (123) [000] .... 1.009000: print: E\n'
+            'main-123 (123) [000] .... 1.015000: sched_switch: prev_comm=main prev_pid=123 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n'
+        ).encode()
+    monkeypatch.setattr(test_codrax_inquiry,'admitted_trace',
+        lambda service,_:original(service,payload,name='input.sys' if binary else 'input.ftrace'))
+    case=request.getfixturevalue('investigation')
+    store=case['store']
+    with store.db() as db:
+        job=dict(db.execute('SELECT * FROM jobs WHERE id=?',(case['job'],)).fetchone())
+    if binary:
+        job['request']=json.dumps(dict(json.loads(job['request']),frame_platform='harmony'))
+    permissions=set()
+    def authorize(project,capability):
+        assert project==job['project_id']
+        permissions.add(capability)
+    async def dispatch(fn,*args):
+        return fn()
+    session=ReportQuerySession(store,authorize,case['job'],bind_trace=True)
+    try:
+        scope=TraceScope()
+        scope.admit(session.read(case['job'],'单帧',filters=dict(vsync_id=500,after=-1)))
+        result=asyncio.run(scope.query(store,authorize,lambda:None,SimpleNamespace(prepare=dispatch),job,
+            session,'单帧',1,time.monotonic()+120,'query_trace',['observation-500'],'实测调用',allow_intervals=False,
+            thread_id=123,start_ns=None,end_ns=None,start_ms=4,end_ms=10,sql='SELECT name,running_ns FROM calls'))
+        assert 'work | 5 ms' in result.get('selection',''),result
+        assert result['window']['source_format']==('openharmony_sys' if binary else 'text_ftrace')
+        assert {'report.read','raw_trace.read'}<=permissions
+    finally:
+        session.close()
+
+
 def card(number, value, *, match=True, name='布局', source='A'):
     def frame(vsync, load):
         return dict(vsync_id=vsync, platform='aosp', source_id=source,
@@ -149,6 +201,13 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         assert result.json()['tool_calls'][-1]['status']==('failed' if selection_error else 'succeeded')
         if selection_error:
             assert result.json()['reply']==answer and 'syntax error' not in result.text
+            from perfsage.workbench.agent_tool_calls import validate_tool_calls
+            from perfsage.workbench.contracts import WorkbenchError
+            call=validate_tool_calls(result.json()['tool_calls'])[-1]
+            assert call['failure']=='选帧数据库查询失败，未打开 Trace'
+            for change in (dict(failure='raw SQL'),dict(tool='read_report'),dict(status='succeeded')):
+                with pytest.raises(WorkbenchError):
+                    validate_tool_calls([dict(call,**change)])
     else:
         assert not bound[0].intersection({'trace_frame_context','query_trace','investigate_frame','inspect_frame_window'})
     assert case['record'].exists()==(action=='investigate_frame')

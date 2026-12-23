@@ -1572,16 +1572,22 @@ index 是原始 items 或 baseline_items 的零基序号。候选预览、排序
   SummarySourceInputs 和原生资源量测。函数按 1 至 8 个同步点位原名查，嵌套墙钟不可累加。
   窗口明细支持 CPU、频率与热、存储、内存、IPC 和锁，按 next_offset 续读。
 * 帧卡一次定位原帧和候选。技术追问优先使用 query_trace，自主选择同源 OS thread_id 和
-  原始时钟半开窗。缺省沿用帧线程和整帧，另选窗口每次至多一秒或原帧时长，超出原帧须符合
+  原始时钟半开窗。start_ms、end_ms 相对原帧起点，由工作台换算成纳秒，不能与绝对
+  start_ns、end_ns 混用。缺省沿用帧线程和整帧，另选窗口每次至多一秒或原帧时长，超出原帧须符合
   用户指定范围。每次校验授权、来源和已发布锚点。仅本轮保留最近一个线程窗口的量测。
 * native-summary-frame-scan-request/1 的 operation_evidence 配合 operation_query_rows
-  启用原生调度、调用、唤醒明细。仅此路径保留全部 wakeup_observations、最内层状态区间、
+  启用原生调度、调用、唤醒明细。鸿蒙 HiTrace SYS 和三平台原始 ftrace 由内核直接按窗读取，
+  不经文本裁片中转。两端各保留 200 ms 解析上下文，量测仍裁到请求窗口，容器沿用已有解码流程。
+  仅此路径保留全部 wakeup_observations、最内层状态区间、
   窗内线程目录 query_threads、调度段 query_states 和裁剪的闭合同步调用 query_slices。
   唤醒落在右端点可解释窗内等待，不能计入窗后运行时间。关闭时保持原有摘要和根因输出。
 * query_trace 可在上述量测的临时内存 SQLite 表 threads、states、calls、slices、spans、
-  wakes 上执行单条只读 SELECT。Linux Python 3.10 使用 SQLite JSON1 的 json_extract
-  核对来源，和新版共用只读授权、进度中断、SQL 长度和结果预算，最多展示 30 行。
+  wakes 上执行单条只读 SELECT。选帧时按项目和任务读取清单，在 Python 核对来源身份，
+  资产授权按批绑定数据集 ID，不依赖 SQLite JSON 运算符或 JSON1。Linux Python 3.10
+  和新版共用只读授权、进度中断、SQL 长度和结果预算，最多展示 30 行。
   选帧时数据库操作失败则返回 trace_selection_failed，未打开 Trace，不能声称完成补查。
+  失败的内置 query_trace 调用记录可含 failure，限服务端固定原因，区别未选帧、授权、
+  解析和已读 Trace 后 SQL 失败。记录不保存路径、SQL 或原始错误。
   仅线程目录跨线程。slices 含嵌套，spans 是排他区间，calls 按同名排他累计。
   区间和线程随实测占位符展示，报告编号只锚定原帧。无覆盖不能按零计算，唤醒不证明持锁。
 * trace_scheduler、trace_calls、trace_wakeup 和 trace_frame_context 共用上述本轮范围、

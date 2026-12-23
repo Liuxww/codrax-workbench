@@ -1702,6 +1702,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const bool compact=compact_flag&&*compact_flag;
     const auto* evidence_flag=std::get_if<bool>(&request.at("operation_evidence").data);
     const bool evidence=evidence_flag&&*evidence_flag;
+    const auto* rows_flag=std::get_if<bool>(&request.at("operation_query_rows").data);
+    const bool rows=evidence&&rows_flag&&*rows_flag;
     const auto application=request.at("catalogue_application").text();
     const auto overview=request.at("workbench_trace_overview").text();
     const auto& resource_windows=request.at("operation_resource_windows");
@@ -1772,8 +1774,10 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     if(!request.at("operation_issue_series").null()) {
         if(end-start>30000000000LL||application.empty()||resources||landmarks||match_tid>0||exhaustive)
             throw std::invalid_argument("operation issue series requires an independent application window");
-        // A switch out after the last callback closes its final Running slice.
-        // Read the same context as operation resources, but admit only [start,end).
+    }
+    if(rows||!request.at("operation_issue_series").null()) {
+        // Decode the authorized source in its original format. Keep context for
+        // switches crossing the edges, but admit only facts in [start,end).
         constexpr I context_ns=200000000;
         policy["_frame_fact_ranges"]=Object{{source.at("source_id").text(),
             Array{Value(Array{std::max<I>(0,start-context_ns),
@@ -2723,8 +2727,6 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         const auto* waits_flag=std::get_if<bool>(&request.at("operation_wait_evidence").data);
         const bool waits=waits_flag&&*waits_flag;
         const auto& store=*source_view.store;
-        const auto* rows_flag=std::get_if<bool>(&request.at("operation_query_rows").data);
-        const bool rows=rows_flag&&*rows_flag;
         auto details=operation_window_evidence(store,tid,start,end,aosp_scope,control,waits||rows,rows);
         if(rows) {
             // Other visible threads are directory entries, not event rows.
