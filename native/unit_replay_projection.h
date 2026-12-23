@@ -132,7 +132,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,
            std::none_of(events.begin(),events.end(),[](const auto& e){
                const auto kind=e.at("kind").text();
                return kind=="system_interaction"||kind=="animation_start"||kind=="launch_from_icon"||
-                      kind=="input_dispatch"||kind=="input_notify";
+                      kind=="input_dispatch"||kind=="input_notify"||kind=="input_focus";
            }))continue;
         I launch=0,prelude=0;
         const auto resolved=raw.at("resolved_application").text();
@@ -216,7 +216,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             }
             if(k=="render_task"&&params.at("preceding_load_ref").null())continue;
             // Collapse bursts of repeated UI work for navigation only. The frame clock stays lossless.
-            bool boundary=false;
+            bool boundary=k=="draw"&&params.at("activity_draw").integer()==1;
             if(at>=0&&((k=="input_dispatch"&&params.at("app_channel").integer()==1)||
                        (k=="input_delivery"&&event.at("scope").text()=="owner"))){
                 const auto action=params.at("action").text();

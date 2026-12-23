@@ -404,3 +404,68 @@ def test_dispatch_channel_matching_is_replay_only(tmp_path, monkeypatch, platfor
     rows = scan(tmp_path, marks, **args)['events']
     assert [e['params'].get('app_channel') for e in rows] == [1,None,None]
     assert all(e['scope']=='context' and e['layer']==layer for e in rows)
+
+
+@pytest.mark.parametrize('platform,layer', [('harmony','harmony'),('android','android'),('guest','guest')])
+def test_replay_foreground_requires_correlated_window_evidence(tmp_path, monkeypatch, platform, layer):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    focus = 'H:RSUniDirtyOcclusionUtil::IsParticipateInOcclusion:[sample0] isFocus:'
+    draw = 'H:RSSurfaceRenderNodeDrawable::OnDraw[sample0](0, 0, 20, 30)'
+    surface = draw + f', id:{(100 << 32) + 1}, alpha:[1]'
+    marks = [(1, 100, 100, 'performResume:org.sample.Home'),
+             (3, 100, 100, 'draw-VRI[PrivateWindow]'),
+             (5, 101, 100, 'draw-VRI[Home]'),
+             (7, 100, 100, 'draw-VRI[Home]'),
+             (9, 100, 100, 'draw-VRI[Home]'),
+             (11, 200, 200, focus+'[0] isParticipateInOcclusion:[1]'),
+             (13, 200, 200, surface),
+             (15, 200, 200, focus+'[1] isParticipateInOcclusion:[0]'),
+             (17, 200, 200, draw+' occlusion skip, id:5, alpha:1'),
+             (19, 200, 200, draw+', id:1, alpha:[1]'),
+             (21, 200, 200, surface.replace('alpha:[1]', 'alpha:[0]')),
+             (23, 200, 200, surface)]
+    events = scan(tmp_path, marks, platform=platform, owners={layer:100})['events']
+    assert 'PrivateWindow' not in str(events)
+    assert [e['offset_ns'] for e in events if e['params'].get('activity_draw')] == (
+        [] if platform=='harmony' else [7000])
+    assert [e['offset_ns'] for e in events if e['params'].get('scene')=='AppWindow'] == (
+        [23000] if platform=='harmony' else [])
+
+
+@pytest.mark.parametrize('platform,layer',[('aosp','android'),('guest','guest'),('harmony','harmony')])
+def test_dispatcher_focus_preserves_gain_and_loss_without_titles(tmp_path, monkeypatch, platform, layer):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    def focus(channel, state):
+        return 'publishFocusEvent(inputChannel='+channel+', hasFocus='+state+')'
+
+    marks = [(1,200,10,focus('ba12 org.demo/SecretPage (server)','true, inTouchMode=true')),
+             (3,200,10,focus('ba12 org.demo/SecretPage','false')),
+             (5,200,10,focus('ba12 org.next/.Window','true')),
+             (7,200,10,focus('gesture monitor','true')),
+             (9,200,10,focus('ba12 org.demo/SecretPage','unknown')),
+             (11,200,10,focus('ba12 org.demo/Secret Page','true')),
+             (13,200,10,'H:'+focus('ba12 org.demo/SecretPage','true'))]
+    events = scan(tmp_path,marks,platform=platform,owners={layer:100})['events']
+    found = [e for e in events if e['kind']=='input_focus']
+    assert [(e['layer'],e['params']) for e in found] == ([] if platform=='harmony' else [
+        (layer,{'package':'org.demo','state':'true'}),(layer,{'package':'org.demo','state':'false'}),
+        (layer,{'package':'org.next','state':'true'})])
+    assert 'SecretPage' not in str(events)

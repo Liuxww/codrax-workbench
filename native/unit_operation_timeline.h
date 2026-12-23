@@ -24,7 +24,7 @@ struct Point {
 
 // Only the replay projection requests these system events. A CUJ tag can
 // contain private application data, so retain only known interaction names.
-inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,bool owner) {
+inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,bool owner,I selected) {
     if(s.substr(0,2)=="H:")s.remove_prefix(2);
     s=s.substr(0,s.find('|'));
     const auto scene=[&](const char* key) {
@@ -166,6 +166,15 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,
             return scene(keyboard?"WMS_KEYBOARD_BOUNDS":"WMS_DRAG_BOUNDS");
         }
         static constexpr std::string_view consume="[SCB]consumeEvent ";
+        // Only the app's own OH surface can corroborate focus. A host node
+        // cannot identify an Android guest. Keep the numeric instance locally.
+        const auto instance=[&](std::string_view node)->std::string_view {
+            if(p.layer!="harmony"||selected<=0||app.find('.')==app.npos)return {};
+            const auto tail=app.substr(app.rfind('.')+1);
+            if(tail.empty()||node.substr(0,tail.size())!=tail)return {};
+            node.remove_prefix(tail.size());
+            return node.find_first_not_of("0123456789")==node.npos?node:std::string_view{};
+        };
         static constexpr std::string_view draw="RSSurfaceRenderNodeDrawable::OnDraw[";
         if(s.substr(0,draw.size())==draw) {
             // RS absDrawRect is left, top, width, height. Occlusion skips,
@@ -176,7 +185,8 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,
             const auto node=s.substr(0,end);
             const bool window=node.substr(0,12)=="WindowScene_";
             const bool wallpaper=node.substr(0,12)=="SCBWallpaper";
-            if(!window&&!wallpaper&&node!="ArkTSCardNode")return false;
+            const auto slot=instance(node);
+            if(!window&&!wallpaper&&node!="ArkTSCardNode"&&slot.empty())return false;
             s.remove_prefix(end+2);
             const auto parse=[&](auto& value,std::string_view next) {
                 const auto result=std::from_chars(s.data(),s.data()+s.size(),value);
@@ -197,6 +207,14 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,
             input.imbue(std::locale::classic());
             double alpha;
             if(!(input>>std::noskipws>>alpha)||!input.eof()||!(alpha>=0&&alpha<=1))return false;
+            if(!slot.empty()){
+                // ExtractPid(nodeId) is the producer. RS itself emits the trace.
+                if(I(id>>32)!=selected||alpha==0||x<=-w||y<=-h)return false;
+                p.kind="_app_draw";
+                p.params["slot"]=std::string(slot);
+                p.params["node"]=std::to_string(id);
+                return true;
+            }
             if(wallpaper&&(x||y))return false;
             auto role=window?"window":wallpaper?"display":"card";
             if(window&&p.layer=="harmony"&&!app.empty()){
@@ -216,7 +234,15 @@ inline bool replay_interaction(Point& p,std::string_view s,std::string_view app,
             // Surface focus is an observation, not proof of a swipe.
             s.remove_prefix(surface.size());
             const auto end=s.find(']');
-            if(end==s.npos||s.substr(end,13)!="] isFocus:[1]")return false;
+            if(end==s.npos)return false;
+            const auto slot=instance(s.substr(0,end));
+            const auto field=s.substr(end,13);
+            if(!slot.empty()&&(field=="] isFocus:[1]"||field=="] isFocus:[0]")){
+                p.kind=field=="] isFocus:[1]"?"_app_focus":"_app_blur";
+                p.params["slot"]=std::string(slot);
+                return true;
+            }
+            if(field!="] isFocus:[1]")return false;
             s=s.substr(0,end);
             while(!s.empty()&&s.back()>='0'&&s.back()<='9')s.remove_suffix(1);
             if(s!="SCBNegativeScreen"&&s!="SCBGlobalSearch"&&s!="SCBControlCenter"&&
@@ -598,6 +624,28 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         const auto selected=owners.at(layer).integer();
         const bool owner=selected>0&&selected==pid;
         const bool cuj=replay&&!name.compare(0,2,"J<");
+        // InputTransport publishes focus from the dispatcher, not the app.
+        // Accept only a window token plus a structural package/component.
+        // The raw channel, title and component never enter the replay.
+        constexpr std::string_view focusPrefix="publishFocusEvent(inputChannel=";
+        if(replay&&!oh&&!host&&stamp>=origin&&stamp<stop&&name.compare(0,focusPrefix.size(),focusPrefix)==0){
+            std::string_view channel(name);
+            channel.remove_prefix(focusPrefix.size());
+            const auto space=channel.find(' '),slash=channel.find('/'),field=channel.find(", hasFocus=");
+            if(!space||space==channel.npos||slash==channel.npos||field==channel.npos||space>=slash||slash>=field||
+               channel.substr(0,space).find_first_not_of("0123456789ABCDEFabcdef")!=channel.npos)return;
+            const auto package=channel.substr(space+1,slash-space-1);
+            auto component=channel.substr(slash+1,field-slash-1);
+            if(component.size()>=9&&component.substr(component.size()-9)==" (server)")component.remove_suffix(9);
+            if(!facts::process_label(package)||package.find(':')!=package.npos||component.empty()||
+               component.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$")!=component.npos)return;
+            const auto state=channel.substr(field+11);
+            if(state!="true)"&&state!="false)"&&state!="true, inTouchMode=true)"&&state!="true, inTouchMode=false)"&&
+               state!="false, inTouchMode=true)"&&state!="false, inTouchMode=false)")return;
+            points.push_back(Point{stamp,tid,pid,line,finish,layer,"input_focus",
+                {{"package",std::string(package)},{"state",state.front()=='t'?"true":"false"}}});
+            return;
+        }
         if(!cuj&&query.at("context").text()!="all"&&!owner&&!host&&!oh&&name.compare(0,12,"notifyMotion")&&name.compare(0,18,"publishMotionEvent"))return;
         Point p{stamp,tid,pid,line,finish,layer,{},{}};
         if(replay&&owner&&tid==thread&&stamp>=origin&&replay_page(p,name,inflating)){
@@ -609,12 +657,17 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
             points.push_back(std::move(p));
             return;
         }
-        if(replay&&(cuj||host||oh||owner)&&replay_interaction(p,name,app,owner)){
+        if(replay&&(cuj||host||oh||owner)&&replay_interaction(p,name,app,owner,selected)){
             points.push_back(std::move(p));
             return;
         }
         if(replay&&owner&&!oh&&tid==thread&&name=="Choreographer#doFrame")p.kind="do_frame";
         else if(!describe(p,name))return;
+        // VRI tags are title suffixes. Compare privately with the resumed
+        // Activity below, never publish an arbitrary window title as a route.
+        if(replay&&owner&&tid==thread&&(layer=="android"||layer=="guest")&&p.kind=="draw"&&
+           name.size()>10&&name.size()<=110&&name.compare(0,9,"draw-VRI[")==0&&name.back()==']')
+            p.params["_vri"]=name.substr(9,name.size()-10);
         // AOSP InputTransport publishes the same action to monitor channels.
         // Keep only the structural package until identity resolution below.
         if(replay&&(layer=="android"||layer=="guest")&&p.kind=="input_dispatch"){
@@ -701,8 +754,33 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     std::map<std::string,I> counts;
     I incomplete=0,coordinate_points=0;
     std::map<std::string,std::string> resumed;
+    std::map<std::pair<I,std::string>,I> focusedSurfaces;
+    std::optional<std::pair<I,std::string>> focusedWindow;
+    bool awaitingActivityDraw=false;
     for(auto& p:points) {
         check(control);
+        if(p.kind=="_app_focus"||p.kind=="_app_blur"||p.kind=="_app_draw"){
+            const auto key=std::make_pair(p.pid,p.params.at("slot").text());
+            if(p.kind=="_app_focus"){focusedSurfaces[key]=p.line;continue;}
+            if(p.kind=="_app_blur"){
+                focusedSurfaces.erase(key);
+                if(!focusedWindow||*focusedWindow!=key)continue;
+                focusedWindow.reset();
+                p.params=Object{{"scene","AppBlur"}};
+            }else{
+                const auto hit=focusedSurfaces.find(key);
+                if(hit==focusedSurfaces.end())continue;
+                p.params.erase("slot");
+                p.params["scene"]="AppWindow";
+                p.params["focus_line"]=hit->second;
+                focusedWindow=key;
+                focusedSurfaces.erase(hit);
+            }
+            p.kind="surface_focus";
+        }else if(p.kind=="surface_focus"){
+            focusedSurfaces.clear();
+            focusedWindow.reset();
+        }
         const auto& k=p.kind;
         const auto id=I(events.size());
         const auto* process=store.process_id(p.tid);
@@ -721,6 +799,20 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         }
         const bool inside=p.stamp>=origin&&p.stamp<stop;
         const auto phase=inside&&owner&&p.tid==thread?phase_identity(p,resumed[p.layer]):std::string();
+        if(replay&&owner&&p.tid==thread&&(p.layer=="android"||p.layer=="guest")){
+            if(k=="performResume")awaitingActivityDraw=true;
+            if(k=="draw"&&!p.params.empty()){
+                const auto tag=p.params.find("_vri");
+                if(tag!=p.params.end()){
+                    const auto& name=resumed[p.layer];
+                    if(inside&&awaitingActivityDraw&&!name.empty()&&tag->second.text()==name.substr(name.rfind('.')+1)){
+                        p.params["activity_draw"]=1;
+                        awaitingActivityDraw=false;
+                    }
+                    p.params.erase(tag);
+                }
+            }
+        }
         Value params=std::move(p.params);
         ++counts[k];
         bool contact=false;

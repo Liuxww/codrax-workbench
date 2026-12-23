@@ -1087,7 +1087,8 @@ test('Android and guest app actions drive one estimated turn without borrowing s
     const v=view([...up,...owner,[125000,'scroll',platform,{},'owner']].sort((a,b)=>a[0]-b[0]));
     assert.equal(v.motion.turns.length,1);
     assert.equal(v.contacts.length,0);
-    assert.equal(pageOffset(v,undefined,60000).clip,.5);
+    assert.equal(pageOffset(v,undefined,60000).clip,0); // first MOVE
+    assert.equal(pageOffset(v,undefined,85000).clip,.5);
     assert.equal(view(owner).motion.turns.length,1);
     assert.equal(view(sequence(['DOWN','MOVE','UP'],'input_dispatch',0)).motion.turns.length,0);
     for(const actions of [['0','1'],['0','2','3'],['DOWN','MOVE'],['0','261','2','1']])
@@ -1254,6 +1255,73 @@ function scriptTracks(app,names,patch={}){
     start_ns:i*1e9,end_ns:(i+1)*1e9,gestures:[],events:[],...patch[i]}));
   return buildCase({frame:{user_operation_replays:rows}},'脚本').runs[0].operations.map(timeline);
 }
+
+test('foreground follows navigation, not alternating decoder, control and WebView updates',()=>{
+  for(const platform of ['harmony','android','guest']){
+    const route=platform==='harmony'?'nav_destination':'performResume';
+    const events=[[0,route,platform,{component:'MainActivity'},'owner'],
+      [130000,'node_update',platform,{component:'EmbeddedWebView'},'owner'],
+      [700000,route,platform,{component:'ArticleWebPage'},'owner']];
+    const media_tracks=[['video_output',3,[[100000,1],[300000,3],[500000,5],[800000,8]]],
+      ['web_draw',6,[[200000,2],[400000,4],[600000,6]]]];
+    const [t]=scriptTracks('快手',['浏览'],{0:{platform,events,media_tracks}});
+    for(const us of [110000,210000,310000,410000,610000,810000,210000]){
+      const p=phoneStateAt(t,us).pageState;
+      assert.equal(p.kind,us<700000?'video':'web');
+      if(us===210000)assert.equal(p.embeddedWeb.line,2);
+    }
+    const [plain]=scriptTracks('example.app',['浏览'],{0:{platform,media_tracks}});
+    assert.equal(phoneStateAt(plain,410000).pageState.kind,'video');
+  }
+});
+
+test('a gap in media samples freezes the picture without claiming playback or navigating',()=>{
+  const media_tracks=[['video_render',1,[[10000,1]]],['web_draw',2,[[870000,2]]]];
+  const [t]=scriptTracks('example.app',['浏览'],{0:{media_tracks,events:[
+    [0,'nav_destination','harmony',{component:'MainPage'},'owner']]}});
+  const held=phoneStateAt(t,900000).pageState;
+  assert.equal(held.kind,'video');
+  assert.equal(held.source,undefined);
+  assert.equal(held.embeddedWeb.line,2);
+});
+
+test('use measured intervals, resolving only missing directions from a matching operation count',()=>{
+  for(const platform of ['android','guest']){
+    const events=[10000,620000].flatMap(t=>['0','2','1'].map((action,i)=>
+      [t+i*50000,'input_dispatch',platform,{action,app_channel:1},'context']));
+    const replay=name=>scriptTracks('快手',[name],{0:{platform,events}})[0].visual;
+    const v=replay('上滑1次，下滑1次');
+    assert.deepEqual(v.motion.turns.map(([,m])=>[m.a,m.b,m.step]),[[10000,110000,1],[620000,720000,-1]]);
+    assert.equal(v.scrollHint,undefined);
+    assert.equal(pageOffset(v,null,400000).clip,1);
+    assert.equal(pageOffset(v,null,900000).clip,0);
+    assert.equal(replay('下滑三次').motion.turns.some(([,m])=>m.namedDirection),false);
+  }
+});
+
+test('completed callback samples motion at frame start and never imports later input',()=>{
+  for(const platform of ['harmony','android','guest']){
+    const [t]=scriptTracks('快手',['滑动'],{0:{platform,frames:'0,130000;150000,20000;'}});
+    const at=us=>phoneStateAt(t,us).motionAt;
+    assert.deepEqual([129999,130000,169999,170000,130000].map(at),[-1,0,0,150000,0]);
+  }
+});
+
+test('a mismatched launch label or package cannot trigger a desktop tap or a phase anchor',()=>{
+  for(const platform of ['harmony','android','guest']){
+    const app='com.ss.android.ugc.aweme',layer=platform==='guest'?'host':platform;
+    const start=(name,events=[])=>scriptTracks(app,[name],{0:{platform,events}})[0];
+    for(const t of [start('启动另一应用'),start('启动直播'),start('启动抖音',[
+      [50000,'launch_from_icon',layer,{package:'another.app'},'owner']])]){
+      assert.equal(t.visual.launch,undefined);
+      assert.equal(t.visual.launchHint,undefined);
+      assert.equal(t.start,0);
+    }
+    const good=start('浏览',[[50000,'launch_from_icon',layer,{package:app},'package']]);
+    assert.equal(good.visual.launch,50000);
+    assert.equal(good.visual.icon,undefined);
+  }
+});
 
 test('playlist changes follow selected song and repeated skips, measured clicks win over script counts',()=>{
   const names=['1、首页浏览，上滑2次，下滑2次，重复2次','2、点击每日推荐查看歌单','3、点击播放第一首歌曲','4、点击下一首，重复5次','5、点击暂停播放','6、返回音乐主界面','7、滑动返回Home页'];
@@ -1456,4 +1524,174 @@ test('a paired frame uses its own source and thread even when a different applic
     assert.deepEqual(timeline(current).marks.map(x=>x.at),[250+i*220]);
     assert.equal(timeline(peer).frames[0][0],200);
   }
+});
+
+test('VRI corroborates the resumed root only on the application layer, until the matching callback finishes',()=>{
+  for(const platform of ['android','guest']){
+    const events=[[0,'performResume',platform,{component:'MusicPage'},'owner'],
+      [110000,'performResume',platform,{component:'ArticleWebPage'},'owner'],
+      [115000,'draw',platform,{},'owner'],[210000,'draw',platform,{activity_draw:1},'owner']];
+    const track=patch=>scriptTracks('example.app',['浏览'],{0:{platform,events:patch,frames:'0,10000;110000,30000;205000,30000;'}})[0];
+    const t=track(events);
+    for(const us of [140000,234999,235000,140000])
+      assert.equal(phoneStateAt(t,us).pageState.kind,us<235000?'music':'web');
+    assert.equal(phoneStateAt(track(events.slice(0,3)),140000).pageState.kind,'web');
+  }
+});
+test('app focus and draw can release desktop on Harmony, a host cannot resume its guest',()=>{
+  for(const platform of ['harmony','guest']){
+    const layer=platform==='guest'?'host':platform;
+    const events=[[0,'surface_focus',layer,{scene:'SCBDesktop'},'context'],
+      [210000,'surface_focus',layer,{scene:'AppWindow',node:'1',focus_line:4},'context']];
+    const [t]=scriptTracks('example.app',['浏览'],{0:{platform,events}});
+    assert.equal(phoneStateAt(t,205000).desktop,true);
+    assert.equal(phoneStateAt(t,220000).desktop,platform==='guest');
+  }
+});
+
+test('separated list bursts support label directions without fabricating contacts',()=>{
+  for(const platform of ['harmony','android','guest']){
+    const events=[10000,520000].map(at=>[at,'scroll',platform,{},'owner']);
+    const [t]=scriptTracks('QQ音乐',['上滑一次，下滑一次'],{0:{platform,events}});
+    const v=t.visual;
+    assert.equal(v.contacts.length,0);
+    assert.equal(v.scrollHint,undefined);
+    assert.ok(pageOffset(v,null,400000).rows>0);
+    assert.equal(pageOffset(v,null,900000).rows,0);
+  }
+});
+
+test('inflating feed children is not gallery navigation, an actual gallery route still wins',()=>{
+  for(const platform of ['harmony','android','guest']){
+    const route=platform==='harmony'?'nav_destination':'performResume';
+    const events=[[0,route,platform,{component:'HomeActivity'},'owner'],
+      [110000,'view_type',platform,{component:'PhotosGestureLayout'},'owner'],
+      [520000,route,platform,{component:'GalleryPage'},'owner']];
+    const [t]=scriptTracks('快手',['浏览'],{0:{platform,events}});
+    const skin=us=>illustratedPage(t.visual.profile,phoneStateAt(t,us).pageState).kind;
+    assert.equal(pageAt(t.visual,330000).feature,'PhotosGestureLayout');
+    assert.deepEqual([100000,330000,600000,330000].map(skin),['video','video','gallery','video']);
+  }
+});
+
+test('list illustrations follow verified input times only for a complete vertical sequence',()=>{
+  for(const platform of ['android','guest']){
+    const events=[10000,620000].flatMap(t=>['0','2','1'].map((action,i)=>
+      [t+i*50000,'input_dispatch',platform,{action,app_channel:1},'context']));
+    const replay=name=>scriptTracks('QQ音乐',[name],{0:{platform,events}})[0].visual;
+    const v=replay('上滑一次下滑一次');
+    assert.deepEqual([20000,85000,400000,640000,900000].map(t=>pageOffset(v,null,t).rows),[0,1.5,3,3,0]);
+    assert.equal(v.contacts.length,0);
+    assert.equal(replay('上滑三次').motion.turns.length,0);
+    assert.equal(replay('浏览').motion.turns.length,0);
+  }
+});
+
+test('unrelated controls and background outputs cannot displace an established route',()=>{
+  for(const platform of ['harmony','android','guest']){
+    const route=platform==='harmony'?'nav_destination':'performResume';
+    for(const [component,expected] of [['MusicPage','music'],['GalleryPage','gallery'],['ChatPage','chat'],
+      ['MapPage','map'],['ArticleWebPage','web'],['VideoPage','video']]){
+      const events=[[0,route,platform,{component},'owner']];
+      for(const first of ['web_draw','video_output','preview_output']){
+        const media_tracks=[first,...['web_draw','video_output','preview_output'].filter(x=>x!==first)]
+          .map((kind,i)=>[kind,3+i,[[100000+i*100000,i+1]]]);
+        const [t]=scriptTracks('org.example.product',['浏览'],{0:{platform,events,media_tracks}});
+        for(const us of [50000,110000,210000,310000,110000])
+          assert.equal(phoneStateAt(t,us).pageState.kind,expected,platform+' '+component+' '+first);
+      }
+    }
+    for(const component of ['GalleryPage','VideoView','AlbumSet','TrackList','MapWidget','ChatPage']){
+      const events=[[0,route,platform,{component:'MainPage'},'owner'],
+        [50000,'draw',platform,{},'owner'],[110000,'view_type',platform,{component},'owner']];
+      const [t]=scriptTracks('org.example.product',['浏览'],{0:{platform,events}});
+      assert.equal(phoneStateAt(t,210000).pageState.kind,'list');
+    }
+  }
+});
+
+test('explicit foreground evidence wins over callback volume only within one recording',()=>{
+  for(const platform of ['harmony','android','guest']){
+    const row={source_id:'s',test_scene_name:'mixed',execution_id:5,side:'target',platform,
+      gestures:[],start_ns:0,end_ns:1e9,operation_index:1,atom_scene_operation:'浏览'};
+    const background={...row,thread_id:10,app_name:'example.background',frames:'0,5000;15000,5000;30000,5000;',
+      events:[[500,'draw',platform,{},'owner']]};
+    const primary={...row,thread_id:20,app_name:'example.content',frames:'1000,10000;',
+      application_identity:{name:'example.content',basis:'observed',observed:'example.content'},
+      events:platform==='harmony'?[[4000,'surface_focus',platform,{scene:'AppWindow',node:'3',focus_line:4},'context']]:
+        [[4000,'input_focus',platform,{package:'example.content',state:'true'},'context']]};
+    const pick=rows=>buildCase({frame:{user_operation_replays:rows}},'mixed').runs[0].operations[0];
+    for(const rows of [[background,primary],[primary,background]]){
+      const op=pick(rows);
+      assert.equal(op.raw,primary);
+      assert.deepEqual(timeline(op).frames,[[1000,10000]]);
+    }
+    for(const events of [[],[[4000,'draw',platform,{activity_draw:1},'owner']],
+        [[4000,'input_focus',platform,{package:'example.other',state:'true'},'context']],
+        [[4000,'input_focus',platform,{package:'example.content',state:'false'},'context']],
+        [[4000,'draw','host',{activity_draw:1},'owner']],
+        [[4000,'draw',platform,{activity_draw:1},'context']]]){
+      assert.equal(pick([background,{...primary,events}]).raw,background);
+    }
+  }
+});
+
+test('foreground label needs explicit window focus, not an icon name, host input or an unqualified focus callback',()=>{
+  const name='org.sample.reader',identity={basis:'observed',name,observed:name};
+  for(const platform of ['android','guest']){
+    const events=[[50000,'performResume',platform,{component:'ReaderActivity'},'owner'],
+      [100000,'draw',platform,{activity_draw:1},'owner'],
+      [200000,'focus_change',platform,{state:''},'owner'],
+      [300000,'focus_change',platform,{state:'true'},'owner'],
+      [400000,'focus_change',platform,{state:'false'},'owner']];
+    const track=patch=>scriptTracks(name,['启动应用'],{0:{platform,application_identity:identity,events,...patch}})[0];
+    const t=track({});
+    assert.deepEqual([200000,300000,400000,330000].map(us=>phoneStateAt(t,us).foreground?.name),
+      [undefined,name,undefined,name]);
+    assert.equal(phoneStateAt(track({events:events.filter(e=>e[1]!=='draw')}),350000).foreground,undefined);
+    assert.equal(phoneStateAt(track({application_identity:{basis:'conflict',name:''}}),350000).foreground,undefined);
+    if(platform==='guest')assert.equal(phoneStateAt(track({events:events.map(e=>[e[0],e[1],'host',e[3],e[4]])}),350000).foreground,undefined);
+  }
+});
+test('system focus masks background controls, media and scrolling without deleting trace facts',()=>{
+  const name='org.sample.reader';
+  const focus=(t,scene)=>[t,'surface_focus','harmony',{scene,node:'1',focus_line:21},'context',22];
+  const events=[focus(50000,'SCBDesktop'),[60000,'view_type','harmony',{component:'VideoView'},'owner'],
+    [70000,'scroll','harmony',{},'owner'],focus(150000,'AppWindow'),focus(220000,'SCBControlCenter'),
+    focus(270000,'SCBDesktop')];
+  const media_tracks=[['web_draw',8,[[110000,13]]]];
+  const [t]=scriptTracks(name,['浏览'],{0:{events,media_tracks,application_identity:{name,observed:name,basis:'observed'}}});
+  assert.deepEqual([55000,180000,230000,300000,180000].map(us=>phoneStateAt(t,us).foreground?.name),
+    ['桌面',name,'控制中心','桌面',name]);
+  assert.equal(t.visual.signals.length,events.length);
+  assert.equal(t.visual.media.length,1);
+  assert.equal(t.visual.scrolls.length,0);
+  assert.equal(phoneStateAt(t,180000).pageState,undefined);
+});
+
+test('dispatcher focus is per layer and replay side, including unrelated loss and background app noise',()=>{
+  for(const platform of ['android','guest']){
+    const channel=(at,pkg,state,layer=platform)=>[at,'input_focus',layer,{state,package:pkg},'context',31];
+    const app='org.alpha.reader',other='org.beta.reader';
+    const events=[channel(5000,app,'true'),channel(10000,other,'true','host'),
+      channel(11000,other,'false'),channel(15000,other,'true'),channel(70000,other,'false')];
+    const [t]=scriptTracks(app,['浏览'],{0:{platform,events,application_identity:{name:app,basis:'observed',observed:app},
+      media_tracks:[['web_draw',3,[[25000,32]]]]}});
+    assert.deepEqual([0,5000,12000,15000,80000,5000].map(us=>phoneStateAt(t,us).foreground?.name),
+      [undefined,app,app,other,undefined,app]);
+    assert.equal(phoneStateAt(t,35000).pageState,undefined);
+  }
+});
+
+test('guest focus cannot displace an observed host desktop until a host transition',()=>{
+  const app='org.alpha.reader',platform='guest';
+  const events=[[100,'surface_focus','host',{scene:'SCBDesktop'},'context'],
+    [200,'input_focus','guest',{state:'true',package:app},'context'],
+    [300,'system_interaction','guest',{scene:'OPEN_APP'},'context'],
+    [400,'input_focus','guest',{state:'true',package:app},'context'],
+    [500,'system_interaction','host',{scene:'OPEN_APP'},'context'],
+    [600,'input_focus','guest',{state:'true',package:app},'context']];
+  const [t]=scriptTracks(app,['浏览'],{0:{platform,events}});
+  assert.deepEqual([220,420,520,620].map(us=>phoneStateAt(t,us).foreground?.name),
+    ['桌面','桌面',undefined,app]);
 });

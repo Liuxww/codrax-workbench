@@ -67,13 +67,14 @@ function audit(input){
         const ordered=[...times].sort((a,b)=>a-b);
         const snapshot=t=>{
           const s=phoneStateAt(track,t);
-          const p=pageOffset(v,s.pageState,s.content);
+          const p=pageOffset(v,s.pageState,s.motionAt);
           const kind=s.recent?'tasks':s.page?s.splash?'launch':'app':s.home?'home':'blank';
+          const skin=kind==='app'&&(s.mini?'mini':s.script?.view||illustratedPage(v.profile,s.pageState)?.kind);
           return [kind,s.pageState?.component,s.panel?.view,s.floating.map(x=>x.panel.windowKey),
-            s.primary?.rect,p.rows,p.clip,s.pageState?.modal?.line,s.pageState?.field,s.pageState?.kind];
+            s.primary?.rect,p.rows,p.clip,s.pageState?.modal?.line,s.pageState?.field,skin];
         };
         const history=[];
-        let previous,prior,changed,lastRoute,priorRoute,routeAt;
+        let previous,prior,changed,lastRoute,priorRoute,routeAt,lastSkin,priorSkin,component;
         for(const [t,page] of v.pages){
           const name=page?.component;
           if(!name){lastRoute=priorRoute=undefined;continue;}
@@ -84,6 +85,14 @@ function audit(input){
         for(const t of ordered){
           const state=snapshot(t),kind=state[0];
           samples++;
+          if(kind!=='app'||component!==state[1]){
+            lastSkin=priorSkin=undefined;
+            component=state[1];
+          }
+          if(state[9]&&state[9]!==lastSkin){
+            if(state[9]===priorSkin)flag('check_same_route_switch',t);
+            priorSkin=lastSkin;lastSkin=state[9];
+          }
           if(kind!==previous){
             if(kind==='blank')flag('empty_display',t);
             if(kind==='launch'&&previous==='app')flag('check_relaunch',t);
@@ -100,8 +109,8 @@ function audit(input){
           const [a,b]=[drag.coords[0],drag.coords.at(-1)];
           const start=phoneStateAt(track,drag.a),end=phoneStateAt(track,drag.b);
           if(!start.page||!end.page||start.pageState?.component!==end.pageState?.component||
-             start.pageState?.modal||end.pageState?.modal||end.pageState?.range||end.content<=start.content)continue;
-          const delta=pageOffset(v,end.pageState,end.content).rows-pageOffset(v,start.pageState,start.content).rows;
+             start.pageState?.modal||end.pageState?.modal||end.pageState?.range||end.motionAt<=start.motionAt)continue;
+          const delta=pageOffset(v,end.pageState,end.motionAt).rows-pageOffset(v,start.pageState,start.motionAt).rows;
           if(delta*(a[2]-b[2])<=0)flag('check_touch_direction',drag.a);
         }
       }
