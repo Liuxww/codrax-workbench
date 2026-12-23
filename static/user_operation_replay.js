@@ -314,6 +314,7 @@ globalThis.PerfSageReplay=(()=>{
     if(others.length===1&&timeline(others[0]).end)return {...others[0],stepOnly:true};
   }
   const slowEnd=m=>m.at+Math.min(180000,Math.max(m.duration||0,90000));
+  const slowRange=m=>[Math.min(m.at,m.displayFrom??m.at),Math.max(slowEnd(m),m.displayTo??m.at)];
   function timeline(op){
     if(op.timeline)return op.timeline;
     // A direct jump uses the same checkpoints as continuous playback.
@@ -437,8 +438,99 @@ globalThis.PerfSageReplay=(()=>{
       }
       if(tracks.size)op.timeline.peers=tracks;
     }
+    if(visual&&!op.sharedForeground)op.timeline.changes=applicationChanges(op,op.timeline);
     return op.timeline;
   }
+
+  // Presentation only. A change of producer never establishes focus. Across
+  // recordings reuse only the last illustration, never input or timestamps.
+  function applicationChanges(op,track){
+    const v=track.visual,changes=[];
+    const previous=op.devicePrevious||op.focusPrevious||op.referencePrevious;
+    if(!previous&&!track.peers?.size)return changes;
+    const prior=previous?.visual?.checkpoint.device.foreground;
+    const hints=operationText(op.name).match(/返回|退回|切回|切换|跳转|唤起|拉起/g)||[];
+    let from=prior?.package,priorOp=previous,loss,begin=track.start;
+    if(!from&&previous&&hints.length)from=replayPackage(previous.raw);
+    const lane=pkg=>pkg===track.package?track:track.peers?.get(pkg);
+    function add(at,to){
+      const origin=priorOp?undefined:lane(from);
+      const next=lane(to);
+      if(!from||!to||from===to||!next||(!priorOp&&!origin)||at<track.start||at>=track.end)return;
+      // Desktop launches and the recent-task deck already have their own animation.
+      if((v.launchHint||v.launch!=null)&&at<=v.opened||v.tasks.some(q=>q.begin<=at&&at<=q.end))return;
+      const old=origin?.visual;
+      const near=a=>a.at>=begin&&a.at<=at&&a.until>=at&&
+        /^(PREDICTIVE_BACK_CROSS_TASK|BACK_PANEL_ARROW|LAUNCHER_QUICK_SWITCH|LAUNCHER_APP_LAUNCH_FROM_RECENTS?)$/.test(a.scene);
+      const scene=old?.actions.findLast(near)||next.visual.actions.findLast(near);
+      const hint=hints[changes.length];
+      const width=old?.bounds?.width;
+      const drag=width&&scene?.view!=='cards'&&old.contacts.findLast(c=>{
+        if(c.scope!=='owner'||c.layer!==old.platform||c.state!=='complete'||c.coords.length<2||
+           c.a<begin||c.b>at||at-c.b>240000)return false;
+        const [,x,y]=c.coords[0],[,endX,endY]=c.coords.at(-1);
+        const dx=endX-x;
+        return Math.abs(dx)>Math.max(.12*width,1.5*Math.abs(endY-y))&&
+          (dx>0?x<.08*width:x>.92*width);
+      });
+      const kind=scene?(scene.view==='back'?'back':'switch'):
+        drag?'edge':/返回|退回/.test(hint)?'back':/切换|切回/.test(hint)?'switch':hint?'jump':'fade';
+      const direction=drag?Math.sign(drag.coords.at(-1)[1]-drag.coords[0][1]):1;
+      const start=priorOp?track.start:Math.max(begin,drag?.a??loss??at);
+      const last=changes.at(-1)?.[1];
+      if(last)last.end=Math.min(last.end,start);
+      changes.push([start,{at,from,priorOp,kind,direction,drag,width,
+        sample:(loss??at)-1,end:Math.min(track.end,at+Math.min(460000,scene?.duration||320000)),
+        label:scene?.label||({back:'返回',switch:'切换任务',edge:'侧滑切换',jump:'应用跳转',fade:'应用切换'})[kind],
+        basis:scene?'系统动效':drag?'触点':hint?'操作名':'画面'}]);
+    }
+    for(const [at,front] of v.foreground){
+      if(!front){loss??=at;continue;}
+      const pkg=front.package;
+      if(at>=track.start&&pkg&&!front.reference)add(at,pkg);
+      if(pkg!==from||at>=track.start){priorOp=undefined;begin=Math.max(track.start,at);}
+      from=pkg;loss=undefined;
+    }
+    if(previous&&!v.foreground.length){
+      // Only the artwork changed. Without a focus receipt this is a neutral
+      // page transition and must not supply input or alter the front label.
+      from=prior?.package||replayPackage(previous.raw);
+      add(0,track.package);
+    }
+    return changes;
+  }
+
+  function measuredWindow(state){
+    if(!state.primary)return false;
+    const [,x,y,w,h]=state.primary.rect;
+    const {width,height}=state.displayTrack.visual.display;
+    return x!==0||y!==0||w!==width||h!==height||state.primary.opacity!==1;
+  }
+  // Rendering and acceptance inspect the same outgoing page, including the
+  // true absence of a usable previous producer. Never promote it to focus.
+  function departure(track,c){
+    if(c.departure!==undefined)return c.departure;
+    const old=c.priorOp?timeline(c.priorOp):track;
+    const stamp=c.priorOp?old.end-1:c.sample;
+    const prev=phoneStateAt(old,stamp),shown=prev.displayTrack;
+    return c.departure=shown.package!==c.from||prev.unbound||!prev.page||prev.recent||
+      measuredWindow(prev)||prev.splash?null:{stamp,prev,shown};
+  }
+  function applicationMotion(track,t,phone){
+    const list=track.changes;
+    const c=list?.[lastAt(list,t)-1]?.[1];
+    if(!c||t>=c.end||phone&&(phone.recent||phone.desktop||measuredWindow(phone)||phone.measured))return;
+    const p=t<c.at?0:(t-c.at)/(c.end-c.at);
+    const ease=p*p*(3-2*p);
+    const {drag,width,direction}=c;
+    const pull=drag?Math.min(.45,Math.abs(fingerPosition(drag,t)[0]-drag.coords[0][1])/width):0;
+    const progress=pull+(1-pull)*ease;
+    const live=phone&&drag&&t<=c.sample&&phone.displayTrack.package===c.from;
+    const outgoing=phone&&!live?departure(track,c):undefined;
+    if(outgoing===null)return;
+    return {change:c,progress,ease,direction,live,outgoing};
+  }
+
   const pointTitles={
     router_main:'主页面',router_page:'页面路由',nav_destination:'导航目标',route_load:'请求加载',
     text_click:'文本节点点击回调',touch_listener:'控件收到触摸',
@@ -2791,8 +2883,13 @@ globalThis.PerfSageReplay=(()=>{
       }
     }
   }
+  function reviewOperation(runs,item){
+    const hits=runs.filter(r=>r.side===item.side&&r.id===item.executionId)
+      .flatMap(r=>r.operations).filter(o=>o.source===item.source&&o.ordinal===item.ordinal&&o.name===item.name);
+    return hits.length===1?hits[0]:undefined;
+  }
   function open(report,item,scope){
-    const scene=item.test_scene_name;
+    const scene=scope==='review'?item.scene:item.test_scene_name;
     if(!cache.has(report))cache.set(report,new Map());
     const cases=cache.get(report);
     if(!cases.has(scene))cases.set(scene,buildCase(report,scene));
@@ -2848,7 +2945,8 @@ globalThis.PerfSageReplay=(()=>{
       (item.operation_ordinal==null||String(x.ordinal)===String(item.operation_ordinal));
     const continuous=scope==='case',auto=$('.replay-auto');
     auto.onclick=()=>auto.setAttribute('aria-pressed',String(auto.getAttribute('aria-pressed')!=='true'));
-    const preferred=selected?.run||runs.find(r=>scope==='operation'&&r.operations.some(x=>matches(x)&&playable(x)))||
+    const review=scope==='review'?reviewOperation(runs,item):null;
+    const preferred=scope==='review'?review?.run:selected?.run||runs.find(r=>scope==='operation'&&r.operations.some(x=>matches(x)&&playable(x)))||
       runs.find(r=>scope==='operation'&&r.operations.some(matches))||
       runs.find(r=>r.operations.some(playable))||runs[0];
     const available=preferred&&(scope!=='operation'||preferred.operations.some(matches));
@@ -2957,7 +3055,10 @@ globalThis.PerfSageReplay=(()=>{
       });
       start=Math.min(...views.map(v=>v.toShared(v.track.start||0)));
       end=Math.max(...views.map(v=>v.toShared(v.track.end)));
-      marks=views.flatMap(v=>v.track.marks.map(m=>({at:v.toShared(Math.min(m.at,m.displayFrom??m.at)),until:v.toShared(Math.max(slowEnd(m),m.displayTo??m.at))}))).sort((a,b)=>a.at-b.at);
+      marks=views.flatMap(v=>v.track.marks.map(m=>{
+        const [a,b]=slowRange(m);
+        return {at:v.toShared(a),until:v.toShared(b)};
+      })).sort((a,b)=>a.at-b.at);
       for(const view of views)renderLane(view,end-start);
       const focused=views.find(v=>v.focus!=null);
       const focus=focused?.toShared(focused.focus);
@@ -3110,6 +3211,68 @@ globalThis.PerfSageReplay=(()=>{
         }
       }
     }
+    // Render the departing page once at its last observed position. The layer
+    // contains no cloned input, focus badge, frame markers or system chrome.
+    function paintChange(root,screen,track,t,phone,owner){
+      if(!track.changes?.length)return;
+      const page=screen.querySelector('.replay-page');
+      page.style.translate=page.style.scale='';
+      const motion=applicationMotion(track,t,phone);
+      const c=motion?.change;
+      if(root.departure?.change!==c){
+        root.departure?.page?.remove();
+        root.departure=undefined;
+      }
+      if(!c)return;
+      const {progress:p,ease:u,direction:d}=motion;
+      const cue=screen.querySelector('.replay-action');
+      const label=c.label+' · '+c.basis+'示意';
+      if(motion.live){
+        // Never sample the release frame while the finger is still moving.
+        if(root.departure?.page)root.departure.page.hidden=true;
+        page.style.translate=d*105*p+'% 0';
+        page.style.scale=String(1-.1*p);
+        cue.hidden=false;
+        cue.textContent=label;
+        return label;
+      }
+      if(!root.departure){
+        const {stamp,prev,shown}=motion.outgoing;
+        root.departure={change:c};
+        const copy=template.cloneNode(true);
+        renderDevice(copy,c.priorOp||owner,shown);
+        const screenCopy=copy.querySelector('.replay-screen');
+        paintPhone(screenCopy,shown,stamp,shown.events[lastAt(shown.events,stamp)-1],prev);
+        const out=screenCopy.querySelector('.replay-page');
+        out.classList.add('replay-departure');
+        out.setAttribute('aria-hidden','true');
+        out.style.cssText='position:absolute;inset:0;pointer-events:none;box-shadow:0 0 12px #0d1c3840';
+        screen.append(out);
+        root.departure.page=out;
+      }
+      const out=root.departure.page;
+      if(!out)return;
+      const back=c.kind==='back'||c.kind==='edge',switching=c.kind==='switch';
+      const x=back?d*105*p:switching?-106*u:c.kind==='jump'?-20*u:0;
+      const incoming=back?-d*16:switching?106:c.kind==='jump'?100:0;
+      const scale=switching?1-.12*Math.sin(Math.PI*u):1;
+      out.hidden=false;
+      out.style.transform='translateX('+x+'%) scale('+(back?1-.1*p:scale)+')';
+      // Keep text opaque on both sides of a push. Reveal the next
+      // page softly when no direction or task animation was recorded.
+      if(c.kind==='jump')out.style.clipPath='inset(0 '+80*u+'% 0 0)';
+      if(c.kind==='fade'){
+        const edge=120*(1-u);
+        out.style.maskImage='linear-gradient(90deg,#000 '+(edge-20)+'%,transparent '+edge+'%)';
+      }
+      page.style.translate=incoming*(1-u)+'% 0';
+      page.style.scale=String(scale);
+      if(t<c.at&&phone.displayTrack.package===c.from)page.style.opacity='0';
+      cue.hidden=false;
+      cue.textContent=label;
+      return label;
+    }
+
     function paintLane({root,op,track,ref,focus,toShared,layouts},t,span){
       const $=s=>root.querySelector(s);
       const {end,marks,events,stages,frames}=track;
@@ -3132,8 +3295,10 @@ globalThis.PerfSageReplay=(()=>{
         front.line?'Trace 行 '+front.line:''].filter(Boolean).join(' · '):'未记录可确认前台应用的焦点证据';
       const screen=$('.replay-screen');
       const activeEvent=shown===track?event:shown.events[lastAt(shown.events,t)-1];
-      const action=paintPhone(screen,shown,t,activeEvent,phone);
-      if(phone.unbound)screen.dataset.missing=front.name;
+      const gesture=paintPhone(screen,shown,t,activeEvent,phone);
+      const change=paintChange(root,screen,track,t,phone,op);
+      const action=change||gesture;
+      if(phone.unbound&&!change)screen.dataset.missing=front.name;
       else delete screen.dataset.missing;
       if(phone.unbound||shown!==track){
         const source=$('.replay-page-source');
@@ -3241,9 +3406,20 @@ globalThis.PerfSageReplay=(()=>{
         const group=runs.filter(r=>r.side===versions[version.selectedIndex]);
         changeSide(group.find(r=>r.id!=null&&r.id===run.id)||group.find(r=>r.operations.some(x=>x.name===op?.name)),op);
       };
-      changeSide(preferred,selected?.op);
+      changeSide(preferred,review||selected?.op);
+      if(review){
+        const view=views.find(v=>v.op===review);
+        seek(view.toShared(item.us));
+        $('header span').textContent=scene+' · 验收定位 '+seconds(item.us);
+      }
     }
     dialog.showModal();
   }
-  return {open,buildCase,timeline,frameOperation,counterpart,phaseGuide,convertTime,screenClock,phoneStateAt,pageOffset,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage,pairedLayouts};
+  // Export the existing event vocabulary, never accept arbitrary Trace strings
+  // as enum values when producing a de-identified regression case.
+  const knownScene=s=>interactionNames.has(s)||s==='AppWindow'||s==='AppBlur';
+  const knownSignal=k=>typeof k==='string'&&(Object.hasOwn(pointTitles,k)||pageKinds.has(k)||
+    ['scale','translate','bounds','bind','navigation'].includes(k));
+  const knownMedia=k=>typeof k==='string'&&Object.hasOwn(mediaLabels,k);
+  return {knownScene,knownSignal,knownMedia,open,reviewOperation,buildCase,timeline,frameOperation,counterpart,phaseGuide,convertTime,screenClock,phoneStateAt,applicationMotion,slowRange,pageOffset,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage,pairedLayouts};
 })();

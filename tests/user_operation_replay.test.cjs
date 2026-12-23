@@ -1915,3 +1915,67 @@ test('independent producers share only an exact replay step, in either direction
     assert.equal(counterpart(ambiguous,ambiguous[0].operations[0]),undefined);
   }
 });
+
+test('application changes keep the focus clock, direction and measured contact separate',()=>{
+  const {applicationMotion}=globalThis.PerfSageReplay;
+  for(const platform of ['harmony','android','guest']){
+    const a='org.alpha.music',b='org.beta.store';
+    const base={source_id:'one',test_scene_name:'handoff',execution_id:2,platform,side:'target',
+      start_ns:0,end_ns:1600000000,operation_index:1,atom_scene_operation:'浏览',
+      rs_surfaces:[['display',1,[[0,0,0,1000,2000,1000,1]]]],frames:'0,3000;910000,3000;'};
+    const focus=(t,pkg,gain)=>platform==='harmony'?
+      [t,'surface_focus',platform,{scene:gain?'AppWindow':'AppBlur',node:pkg===a?'1':'2',focus_line:t},'context']:
+      [t,'input_focus',platform,{package:pkg,state:String(gain)},'context'];
+    const make=(name,i)=>({...base,app_name:name,thread_id:10+i,application_identity:{name,basis:'observed'},
+      gestures:[],events:platform==='harmony'?(i?[focus(780000,b,true)]:[focus(1000,a,true),focus(770000,a,false)]):
+        [focus(1000,a,true),focus(770000,a,false),focus(780000,b,true)]});
+    const from=make(a,0),to=make(b,1);
+    const load=rows=>timeline(buildCase({frame:{user_operation_replays:rows}},'handoff').runs[0].operations[0]);
+    const gesture=(x,y,scope)=>['complete',platform,[[500000,x,600],[720000,y,600]],null,scope];
+    for(const [x,y,dir] of [[1,501,1],[999,499,-1]]){
+      const old={...from,gestures:[gesture(x,y,'owner')]};
+      const track=load([old,to]);
+      const middle=applicationMotion(track,610000);
+      assert.equal(middle.change.kind,'edge');
+      assert.equal(middle.direction,dir);
+      assert.ok(Math.abs(middle.progress-.25)<.001);
+      assert.equal(phoneStateAt(track,610000).foreground.package,a);
+      assert.equal(phoneStateAt(track,771000).foreground,undefined);
+      assert.equal(phoneStateAt(track,780000).foreground.package,b);
+      assert.ok(applicationMotion(track,940000).progress>middle.progress);
+      assert.equal(applicationMotion(track,1200000),undefined);
+      assert.deepEqual(applicationMotion(track,610000),middle);
+      assert.equal(applicationMotion(load([old]),810000),undefined);
+    }
+    const bg={...from,gestures:[gesture(1,500,'context')]};
+    assert.equal(applicationMotion(load([bg,to]),800000).change.kind,'fade');
+    const system=[720000,'system_interaction',platform==='guest'?'host':platform,
+      {scene:'LAUNCHER_QUICK_SWITCH',duration_us:280000},'context'];
+    const track=load([from,{...to,events:[...to.events,system]}]);
+    assert.equal(applicationMotion(track,810000).change.kind,'switch');
+    assert.equal(applicationMotion(track,810000).change.basis,'系统动效');
+    assert.equal(applicationMotion(track,1060000),undefined);
+  }
+});
+
+test('a separate capture can carry an illustration without carrying focus, gesture, or timing',()=>{
+  const {applicationMotion}=globalThis.PerfSageReplay;
+  const make=(name,n,command,start)=>({app_name:name,source_id:'source'+n,operation_index:n,
+    platform:'android',test_scene_name:'flow',execution_id:8,side:'target',thread_id:n,
+    application_identity:{name,basis:'observed'},atom_scene_operation:command,start_ns:start,
+    end_ns:start+1e9,frames:'0,8000;',gestures:[],events:[]});
+  for(const start of [0,1e9,3e9,1000e9]){
+    const a=make('org.example.alpha',1,'浏览',0);
+    for(const [command,kind] of [['返回上一个应用','back'],['跳转到外部应用','jump'],['切换任务','switch'],['继续浏览','fade']]){
+      const b=make('org.example.beta',2,command,start);
+      const load=(row)=>timeline(buildCase({frame:{user_operation_replays:[a,row]}},'flow').runs[0].operations.at(-1));
+      const t=load(b);
+      assert.equal(applicationMotion(t,100000).change.kind,kind);
+      assert.equal(applicationMotion(t,100000).change.drag,undefined);
+      assert.equal(phoneStateAt(t,100000).foreground,undefined);
+      assert.equal(t.end,1000000);
+      assert.equal(load({...b,operation_index:3}).changes.length,0);
+      assert.equal(load({...b,application_identity:a.application_identity}).changes.length,0);
+    }
+  }
+});

@@ -1,0 +1,160 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const audit=require('../tools/audit_user_replay.cjs');
+const {fixture,verify}=require('../tools/replay_regression.cjs');
+const QA=globalThis.PerfSageReplayQuality;
+const replay=globalThis.PerfSageReplay;
+
+function row(platform='android',patch={}){
+  return {source_id:'private-recording',side:'target',execution_id:'private-id',
+    test_scene_name:'private-case',atom_scene_operation:'private-action',operation_index:1,
+    thread_id:11321,app_name:'private.alpha',application_identity:{name:'private.alpha',basis:'observed'},
+    platform,start_ns:90000000000,end_ns:91000000000,frames:'0,5000;310000,80000,1;450000,10000;',
+    gestures:[],events:[],...patch};
+}
+function pair(platform){
+  const a='private.alpha',b='private.beta';
+  const focus=(t,name,on)=>platform==='harmony'?
+    [t,'surface_focus',platform,{scene:on?'AppWindow':'AppBlur',node:name,focus_line:761234},'context',761235]:
+    [t,'input_focus',platform,{state:String(on),package:name},'context',761236];
+  const common=[focus(0,a,true),focus(499000,a,false),focus(500000,b,true)];
+  return [a,b].map((name,i)=>row(platform,{app_name:name,thread_id:11321+i,
+    application_identity:{name,basis:'observed'},events:platform==='harmony'?(i?common.slice(2):common.slice(0,2)):common}));
+}
+for(const platform of ['harmony','android','guest']){
+  test(platform+' distinguishes a real handoff from an absent producer',()=>{
+    const rows=pair(platform);
+    for(const deep of [false,true]){
+      const r=audit(rows,{deep});
+      assert.equal(r.operations,1);
+      assert.equal(r.coverage.appSwitch,1);
+      assert.equal(r.coverage.transition,1);
+      assert.equal(r.coverage.slowMarks,1);
+      assert.deepEqual(r.reasons,{});
+      const gap=audit([rows[0]],{deep});
+      if(platform!=='harmony'){
+        assert.equal(gap.counts.gap,1);
+        assert.equal(gap.issues[0].reason,'focus_without_producer');
+        assert.equal(gap.issues[0].us,500000);
+      }
+    }
+  });
+  test(platform+' replay-only fixture has stable aliases and detects behavior drift',()=>{
+    const rows=pair(platform);
+    rows[0].events.push([510000,'performResume',platform,{component:'private-route',text:'private-text'},'owner',761238],
+      [530000,'system_interaction',platform,{scene:'private-secret'},'owner',761239]);
+    rows[0].gestures=[['complete',platform,[[10,50,110,761248],[20,70,80,761249]],'private-window','owner']];
+    const original=JSON.stringify(rows);
+    const saved=fixture(rows,audit);
+    assert.equal(JSON.stringify(rows),original);
+    assert.doesNotMatch(JSON.stringify(saved),/private|76123|76124|90000000000|11321/);
+    assert.equal(saved.expected.coverage.transition,1);
+    assert.equal(verify(JSON.parse(JSON.stringify(saved)),audit).ok,true);
+    saved.rows[0].frames='0,5000;';
+    saved.rows[1].frames='0,5000;';
+    const diff=verify(saved,audit);
+    assert.equal(diff.ok,false);
+    assert.ok(diff.changed.includes('steps'));
+  });
+}
+test('recording boundary carries a rendered illustration only, never a new focus',()=>{
+  const a=row('android',{events:[[0,'input_focus','android',{state:'true',package:'private.alpha'},'context']]});
+  for(const start of [1,2e9,9e12]){
+    const b=row('android',{source_id:'other',operation_index:2,start_ns:start,end_ns:start+1e9,
+      application_identity:{name:'private.beta',basis:'observed'},atom_scene_operation:'返回'});
+    const r=audit([a,b]);
+    assert.equal(r.coverage.handoffIllustration,1);
+    assert.equal(r.steps[1].focus,false);
+    assert.equal(r.reasons.focus_without_producer,undefined);
+  }
+});
+test('host contacts never count as guest callbacks or a guest gesture',()=>{
+  const data=row('guest',{rs_surfaces:[['display','d',[[0,0,0,800,1200,1000,1]]]],
+    gestures:[['complete','host',[[100,50,110],[200,70,80]],1,'owner']],
+    events:[[480000,'input_delivery','guest',{},'owner',166]]});
+  const r=audit([data]);
+  assert.equal(r.coverage.hostGesture,1);assert.equal(r.coverage.guestGesture,0);
+  assert.equal(r.steps[0].contacts,0);
+  assert.deepEqual(r.issues.map(x=>[x.status,x.reason,x.us,x.line]),[['gap','input_without_position',480000,166]]);
+});
+test('a full swipe without page evidence is a gap, a tap or cancelled swipe is not',()=>{
+  const r=row('harmony',{rs_surfaces:[['display','d',[[0,0,0,800,1200,1000,1]]]],
+    gestures:[['complete','harmony',[[100,50,1000],[210000,50,90]],null,'owner']]});
+  assert.equal(audit([r]).reasons.unbound_swipe,1);
+  r.gestures[0][0]='cancelled';
+  assert.equal(audit([r]).reasons.unbound_swipe,undefined);
+  r.gestures[0][0]='complete';r.gestures[0][2][1][2]=995;
+  assert.equal(audit([r]).reasons.unbound_swipe,undefined);
+});
+test('selection never falls back to a different execution, source, side or operation',()=>{
+  const a=row(),b={...a,side:'baseline',source_id:'baseline'};
+  const report={frame:{user_operation_replays:[a,b,{...a,source_id:'again',execution_id:'new'}]}};
+  const result=audit(report);
+  const {runs}=replay.buildCase(report,a.test_scene_name);
+  assert.equal(result.paired,1);assert.equal(result.coverage.stepOnly,1);
+  const item=result.steps.find(s=>s.side==='baseline');
+  assert.equal(replay.reviewOperation(runs,item).raw,b);
+  for(const field of ['source','ordinal','executionId','side','name'])
+    assert.equal(replay.reviewOperation(runs,{...item,[field]:'wrong'}),undefined);
+  assert.equal(replay.reviewOperation([...runs,...runs],item),undefined);
+});
+test('explicit coverage holes stay in the denominator and are not playable',()=>{
+  const a=row();
+  const report={frame:{user_operation_replays:[a]},overview:{operation_execution_coverage:{
+    operation_index_coverage:[{test_case_name:a.test_scene_name,test_case_execution_id:a.execution_id,
+      source_ids:[a.source_id],side:'target',operation_sequence:[[1,a.atom_scene_operation],[2,'missing']]}]}}};
+  const r=audit(report);
+  assert.equal(r.operations,2);
+  assert.equal(r.reasons.missing_replay,1);
+  assert.equal(r.steps[QA.samples(r,1)[0]].ordinal,2);
+});
+test('sampling is bounded, deterministic and gives confirmed errors priority',()=>{
+  const r=audit([row('android',{events:Array.from({length:500},(_,i)=>
+    [i*1000,'performResume','android',{component:'Page'+i},'owner'])})],{deep:false});
+  assert.equal(r.coverage.limited,1);assert.equal(r.samples,144);
+  const steps=Array.from({length:200},(_,i)=>({...r.steps[0],status:i===199?'error':'clean'}));
+  assert.equal(QA.samples({steps})[0],199);
+  assert.equal(QA.samples({steps}).length,12);
+  assert.deepEqual(QA.samples({steps}),QA.samples({steps}));
+});
+test('saved timing errors, hard cuts and seek differences fail independently',()=>{
+  // Isolate a faulty renderer so the test does not overwrite process globals.
+  const fs=require('node:fs'),vm=require('node:vm');
+  const code=fs.readFileSync(require.resolve('../static/replay_quality.js'),'utf8');
+  const run=patch=>{
+    const env={PerfSageReplay:{...replay,...patch}};
+    vm.runInNewContext(code,env);
+    return env.PerfSageReplayQuality.audit(pair('android'),{deep:true});
+  };
+  assert.equal(run({slowRange:m=>[m.at+1,m.at+2]}).reasons.invalid_slow_window,1);
+  assert.equal(run({applicationMotion:()=>undefined}).reasons.check_hard_cut,1);
+  let count=0;
+  assert.equal(run({pageOffset:(...args)=>({...replay.pageOffset(...args),rows:count++})}).reasons.seek_mismatch,1);
+});
+
+test('redaction keeps card-only jank clocks and system-only launches',()=>{
+  const a=row('harmony',{frames:'0,5000;100000,80000;450000,10000;'});
+  const b=row('harmony',{stage_basis:'system_events',operation_index:2,atom_scene_operation:'private-launch',
+    frames:'',events:[[75000,'system_interaction','harmony',{scene:'OPEN_APP'},'owner',761234]]});
+  const input={frame:{user_operation_replays:[a,b],items:[{frame_key:'private-card',operation_ordinal:1,
+    test_scene_name:a.test_scene_name,atom_scene_operation:a.atom_scene_operation,
+    target:{frame_duration_ms:80,details:'private-detail'},
+    replay_clock:{source_id:a.source_id,thread_id:a.thread_id,start_us:90000000,end_us:91000000,callback_us:90100000}}]}};
+  const original=audit(input);
+  assert.equal(original.coverage.slowMarks,1);
+  assert.equal(original.reasons.system_launch_only,1);
+  const saved=fixture(input,audit);
+  assert.doesNotMatch(JSON.stringify(saved),/private|761234|90100000|11321/);
+  assert.equal(saved.expected.coverage.slowMarks,1);
+  assert.equal(saved.expected.steps[1][5].includes('system_launch_only'),true);
+  assert.ok(verify(JSON.parse(JSON.stringify(saved)),audit).ok);
+});
+
+test('empty observed tracks count toward strict batch gaps even without a timed finding',()=>{
+  const data=[row('android',{frames:''})];
+  const r=audit(data);
+  assert.equal(r.steps[0].insufficient,true);
+  assert.equal(r.counts.gap,1);
+  assert.equal(r.passPercent,0);
+  assert.equal(r.flagged,1);
+});

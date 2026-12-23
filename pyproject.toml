@@ -47,6 +47,8 @@ static = [
   "static/resource_tables.js",
   "static/replay_artwork.js",
   "static/user_operation_replay.js",
+  "static/replay_quality.js",
+  "static/replay_review.js",
   "static/startup_navigation.js",
 ]
 "share/perfsage/native" = ["native/*.cpp", "native/*.h"]

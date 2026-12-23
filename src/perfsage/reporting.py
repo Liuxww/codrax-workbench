@@ -283,7 +283,7 @@ class ReportRenderer:
         return (self.template_dir / "report.html", self.static_dir / "report.css",
                 *(self.static_dir / name for name in
                   ("frame_trace_evidence.js", "resource_tables.js", "replay_artwork.js", "user_operation_replay.js",
-                   "report.js", "local_trace.js")))
+                   "report.js", "local_trace.js", "replay_quality.js", "replay_review.js")))
 
     def _template(self, report_data, report_title):
         try:
@@ -307,7 +307,9 @@ class ReportRenderer:
             report_title=report_title,
             report_data=report_data,
             report_css=css_path.read_text(encoding="utf-8"),
-            report_js="\n".join(p.read_text(encoding="utf-8") for p in scripts if p.exists()),
+            report_js="\n".join(p.read_text(encoding="utf-8") for p in scripts if p.exists() and
+                (p.name not in ("replay_quality.js", "replay_review.js") or
+                 (report_data.get("frame") or {}).get("user_operation_replays"))),
         )
         return environment, template, context
 
