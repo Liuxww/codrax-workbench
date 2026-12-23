@@ -608,16 +608,17 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
 
 
 def attach_single_version_statistics(context,result,check,*,operations,paths):
-    from .summary_framewise import FramewisePlan,render_operation_statistics
+    from .summary_framewise import FramewiseCatalog,FramewisePlan,render_operation_statistics
 
     overview=result['overview']
     comparison=overview['operation_comparison']
     rows=[]
+    catalog=FramewiseCatalog(context.manifest)
     for row,operation in zip(comparison['rows'],operations):
         check()
         path,_=paths[operation['operation_id']]
         directory=operation_artifact_directory(path.parent,operation,'statistics-'+operation['operation_id'])
-        plan=FramewisePlan(directory,context.manifest,operation,path,[])
+        plan=FramewisePlan(directory,context.manifest,operation,path,[],catalog)
         plan.investigation_scope='statistics_only'
         rows.append(dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True)))
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
@@ -750,14 +751,16 @@ def _measure_operation_comparison(run,plan,operation,flow,resources,review,check
 def _attach_statistics(context,result,operations,paths,check,*,investigate=False,allow_trace=True,source_inputs=None,
                        publish_first=None,behavior_only=False,behavior_operations=None,application_settings=None,
                        html_operations=None):
-    from .summary_framewise import FramewisePlan,render_operation_statistics
+    from .summary_framewise import FramewiseCatalog,FramewisePlan,render_operation_statistics
     from .operation_evidence import compare
     from . import operation_ledger
-    from .operation_execution_flow import has_reference_windows, limit_to_comparable_flow, review_execution_flow
+    from functools import cache
+    from .operation_execution_flow import ExecutionCatalog, has_reference_windows, limit_to_comparable_flow, review_execution_flow
     from .operation_radar import align_operation_events, collect_operation_captures
     from .summary_sources import SummarySourceInputs,map_summary_queries
     from .summary_statistics import SavedStatistics
     if not operations:return result
+    catalog=FramewiseCatalog(context.manifest)
     workers=min(len(operations),_statistics_workers(context))
     if investigate:
         from . import operation_resources
@@ -777,6 +780,11 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                                            for item in source['startup_bind_evidence']}
                      for source in source_summaries if source.get('startup_bind_evidence')}
     catalog_status = (context.manifest.get('local_tool_status') or {}).get('scope_catalog')
+    executions=ExecutionCatalog(catalog.sources,source_summaries,catalog_status)
+    @cache
+    def case_catalog(case):
+        return executions.bind(case,catalog.by_case.get(case,()))
+
     depth_count=depth_delta=0
     intensity=context.manifest.get('config',{}).get('analysis_intensity','medium')
     medium=investigate and intensity=='medium'
@@ -794,7 +802,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
             return None
         try:
             directory=operation_artifact_directory(path.parent,operation,'statistics-'+identity)
-            plan=FramewisePlan(directory,context.manifest,operation,path,[]);plan.investigation_scope='statistics_only'
+            plan=FramewisePlan(directory,context.manifest,operation,path,[],catalog);plan.investigation_scope='statistics_only'
             if operation.get('has_baseline',True) and not behavior_only:
                 plan.use_native_matching(persist=False)
             if reuse:
@@ -841,7 +849,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                     for sid,(start,end) in bounds.items():
                         queries[sid,start,end]=pending.get(sid)
 
-                review_execution_flow(plan,plan_capture=collect_windows,source_summaries=source_summaries,
+                review_execution_flow(plan,plan_capture=collect_windows,case_catalog=case_catalog(operation['test_scene_name']),
                     catalog_status=catalog_status,high_level_behavior=True)
                 for sid,frames in pending.items():
                     if sid not in plan.sources:
@@ -914,7 +922,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
 
             flow=(review_execution_flow(plan, align if operation_sources is not None else None,
                                         collect_captures=collect if operation_sources is not None else None,
-                                        source_summaries=source_summaries, catalog_status=catalog_status,
+                                        case_catalog=case_catalog(operation['test_scene_name']),catalog_status=catalog_status,
                                         high_level_behavior=operation_sources is not None, source_inputs=operation_sources,
                                         **({'review_applications':review_applications}
                                            if application_settings and operation_sources is not None else {}))

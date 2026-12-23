@@ -18,6 +18,9 @@ def test_full_analysis_uses_private_bytes_and_committed_results(tmp_path,monkeyp
         from test_native_text_window_facts import request
         job=request(tmp_path,True,False)
     sources=job['manifest']['sources']
+    manifest=job['manifest']
+    manifest['config'].update(source_contexts={'other':{}},prepared_local_tools={'coverage':[]})
+    manifest['local_tool_status']={'scope_catalog':{}}
     for source in sources:
         source['size_bytes']=Path(source['path']).stat().st_size
     config=dict(job['manifest']['config'],codrax={'enabled':False},
@@ -31,6 +34,10 @@ def test_full_analysis_uses_private_bytes_and_committed_results(tmp_path,monkeyp
     execute=native_unit.execute
     calls=[]
     def compute(request,**kwargs):
+        supplied=request['manifest']
+        assert 'source_contexts' not in supplied['config'] and 'prepared_local_tools' not in supplied['config']
+        assert 'local_tool_status' not in supplied and supplied['local_scopes'] is manifest['local_scopes']
+        assert manifest['config']['source_contexts']=={'other':{}} and 'local_tool_status' in manifest
         assert all('cache_directory' not in a for a in request['input_assets'])
         assert [len(b) for b in kwargs['window_inputs']]==[s['size_bytes'] for s in sources]
         raw=execute(request,**kwargs)
@@ -54,6 +61,41 @@ def test_full_analysis_uses_private_bytes_and_committed_results(tmp_path,monkeyp
         assert len(refs)==1
     assert calls==[job['unit_identity']]
     assert not list(run.rglob('*.psfacts'))
+
+
+@pytest.mark.parametrize('workers,expected',[(2,1),(1,2)])
+def test_shared_inventory_reuses_only_a_complete_admitted_wave(tmp_path,monkeypatch,workers,expected):
+    from perfsage.source_identity import immutable_identity,fingerprint
+    from perfsage.vnext import tasks
+    from perfsage.vnext.configuration import load_configuration
+    from test_native_text_window_facts import request
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'markers.sqlite'))
+    config=load_configuration()
+    config.update(frame_platform='aosp',analysis_intensity='low',report_summary_scope='version',
+                  jank_detection={'mode':'external'},workers=workers,frame_fact_window_ms=200)
+    for key in ('llm','codrax','trace_streamer','io_conversion','trace_conversion'):
+        config[key]['enabled']=False
+    contexts={};digests={};reads=[]
+    for row in request(tmp_path,True,False)['manifest']['sources']:
+        path=Path(row['path'])
+        identity=immutable_identity(path,'shared',fingerprint(path.stat()))
+        digests[str(path)]=identity['key']
+        contexts[str(path)]=dict(file_identity=identity,data_directory=str(tmp_path),
+            test_case_name='Case',test_case_execution_id='1',business_identity_required=True)
+    config['source_contexts']=contexts
+    original=case_working_set.WorkingSetPrefetch.read_buffers
+    def count(self,job,**kwargs):
+        reads.extend(source['path'] for source in job['batch']['sources'])
+        return original(self,job,**kwargs)
+    monkeypatch.setattr(case_working_set.WorkingSetPrefetch,'read_buffers',count)
+    target,baseline=contexts
+    root=tmp_path/'run'
+    submitted=tasks.submit_trace_task(root,'external',[target],baseline=[baseline],configuration=config,
+        registered_digests=digests,acquisition_metadata=dict(source_contexts=contexts,
+            prepared_local_tools=dict(source_kind='version',scopes=[],coverage=[])))
+    result=tasks.execute_task(root,submitted['run_id'],execution_workers=workers,defer_retention=True)
+    assert result['status']=='completed' and Path(result['artifacts']['report.html']).is_file()
+    assert sorted(reads)==sorted([target,baseline]*expected)
 
 
 @pytest.mark.parametrize('kind',['sys','text'])

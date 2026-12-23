@@ -124,7 +124,13 @@ class SummarySourceInputs:
         source = assets[0] if len(assets)==1 else request.get('source')
         if receipt_kind:
             receipts = self._receipts[receipt_kind]
-            token = hashlib.sha256(json.dumps(request,sort_keys=True,ensure_ascii=False,
+            # The receipt store belongs to this one frozen manifest. A caller
+            # supplying a different configuration keeps its full cache key.
+            key_request=request
+            if (request.get('schema')=='native-summary-frame-scan-request/1'
+                    and request.get('configuration') is self.configuration):
+                key_request=dict(request,configuration=native_unit.bound_source_config(self.configuration))
+            token = hashlib.sha256(json.dumps(key_request,sort_keys=True,ensure_ascii=False,
                 allow_nan=False,separators=(',',':')).encode('utf8')).digest()
             with self._receipt_lock:
                 previous = receipts.get(token)

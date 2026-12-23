@@ -651,7 +651,7 @@
     "KernelSession": {
       "kind": "cpp",
       "members": [
-        "operation_startup_states(catalogue, operations): MainThreadStartupStates; compare_operation_startup_states(saved): StartupComparison",
+        "operation_startup_states(catalogue, const OperationBindings&): MainThreadStartupStates; windowed comparisons share catalogue bindings with matching and replay; compare_operation_startup_states(saved): StartupComparison",
         "MainThreadStartupStates.state: cold | warm | prelaunch | hot | warm_or_hot | unknown; startup_evidence: activation_marker, activation_ns, spawn_ns?, attach_ns?, scene_created_ns?, background_ns?, previous_stop_ns?",
         "StartupComparison: dedupe source/side/execution/application/state keeping first; conflict_count without publication failure; per-side majority, first state wins ties",
         "query(request): FactView",
@@ -680,7 +680,7 @@
         "reduce_receipts(ordered_refs): NativeUnitOutcome [C++ reducer; acceptance pending]",
         "plan/apply_external_tools(outcome, reservations, replies): validated candidates and IO identities; primary conclusion unchanged",
         "inventory_fragment_candidates(source batch): CompactCatalogueAndReusableAssets",
-        "plan_fragment_catalogues(verified refs, global budget): BoundedDiskMADPlan",
+        "plan_fragment_catalogues(verified refs, global budget): BoundedDiskMADPlan with ordered writes grouped within the existing sort record limit",
         "project_source_summary(compact inventories): ActualCapabilitiesAndApplications; unknown counts remain unknown",
         "promote_root(authorized request, exact original scope): InPlaceDeepResultOrUnassessedAttempt",
         "merge_investigation(current, incoming, authorized requests): successful promotion replaces exact-key main/joined receipts with same parent ordinal/source/observation; failed checks stay in diagnostic attempt_receipts; unrelated conflicts rejected",
@@ -1692,6 +1692,8 @@
       "members": [
         "native-analysis-unit-request/1 [ABI 1; acceptance pending]",
         "manifest / kind / rows / input_assets: frozen input descriptors",
+        "Frame cards retain local_scopes and omit source_contexts, prepared_local_tools and local_tool_status only on native transport. Checkpoint identity uses the full request.",
+        "A single admitted wave of immutable shared inventory inputs may transfer private buffers and their input permits to the same run's window jobs.",
         "sources.acquisition_group: dataset / selection frozen by Python; native execution counting ignores per-Trace staging paths",
         "unit_identity / fingerprint / attempt / budget_receipt",
         "analysis_unit_identity: stable computation owner across continuation checkpoints",
@@ -3098,6 +3100,10 @@
     "FramewisePlan": {
       "kind": "adapter",
       "members": [
+        "FramewiseCatalog shares source, case and execution indexes within one statistics pass. Each plan reads and hashes its own facts once and retains independent frame rows.",
+        "Two-step version synthesis supplies a SHA-256 digest to execution accounting to include the raw header and all frame records in its input identity in one pass.",
+        "ExecutionCatalog binds sources and scope coverage per case within a statistics pass. Operation results and window selections stay independent.",
+        "Summary scans transport the bound source and query policy without task-wide acquisition catalogues.",
         "Prioritize native target representatives among admitted pending intervals, preserving completion receipts, investigation scope, request boundaries and report order",
         "frame_investigation.decide uses native-investigation-candidates/1 from unit_grouping, local measurements and workbench review to freeze frame-decisions/1 before dispatch under version-goal/13",
         "version-goal/14 -> frame_investigation.decide -> native-summary-frame-scan-request/1 frame_depth -> unit_frame_depth. Confirmed pairs -> native-operation-evidence-comparison-request/1 frame_depth_pairs -> frame-depth-comparisons/1. Pass the same-thread depth_anchor without extending the measurement. Project unmarked_by_anchor, call_wall_by_anchor, wait_context.wake_chain, trace_io and thread_io_caller as observations. Bind IPC within the same trace only. Review scope frame_decision. Merge independent exploration and diagnostic by selected frame or confirmed pair. Persist frame-decisions/2 and project depth_measurements for operation summaries and offline reports",

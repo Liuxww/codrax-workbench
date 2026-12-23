@@ -193,25 +193,35 @@ struct Reader {
         for(std::uint64_t i=0;i<n;++i) value|=std::uint64_t(src[i])<<(8*i);
         return value;
     }
-    void add(std::uint64_t cursor,std::uint64_t page_index) {
+    bool read_cursor(std::uint64_t cursor,std::uint64_t page_index,Cursor& result) {
         const auto& page=pages[page_index];
         const auto end=page.offset+raw_page_size;
-        if(cursor>end || end-cursor<6) return;
+        if(cursor>end || end-cursor<6) return false;
         auto delta=number(cursor,4),length=number(cursor+4,2);cursor+=6;
-        if(!length) return;
+        if(!length) return false;
         if(length>end-cursor) throw std::runtime_error("raw event exceeds page");
-        heap.emplace(checked_stamp(page.base,delta),cursor,length,page_index);
+        result={checked_stamp(page.base,delta),cursor,length,page_index};
+        return true;
     }
     template<class MorePages>
     bool next(Cursor& value,MorePages&& more_pages) {
         if(advance) {
             advance=false;
             auto [stamp,cursor,length,page_index]=prior;(void)stamp;
-            add(cursor+((length+3)&~std::uint64_t(3)),page_index);
+            if(read_cursor(cursor+((length+3)&~std::uint64_t(3)),page_index,value)) {
+                // A contiguous run from this page needs no heap round trip.
+                // Compare the complete cursor for physical ties and still
+                // admit every unopened page at the successor timestamp.
+                if(position<pages.size()&&pages[position].stamp>std::get<0>(value)&&
+                        (heap.empty()||value<heap.top())) {
+                    prior=value;advance=true;return true;
+                }
+                heap.push(value);
+            }
         }
         while(position<pages.size()||more_pages()) {
             if(!heap.empty()&&pages[position].stamp>std::get<0>(heap.top()))break;
-            add(pages[position].offset+17,position);
+            if(read_cursor(pages[position].offset+17,position,value))heap.push(value);
             ++position;
         }
         if(heap.empty()) return false;
@@ -1057,6 +1067,9 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
         // Gap rows only contribute state transitions. Their field set and
         // damage checks are deliberately narrower than detailed rows.
         std::unordered_map<std::uint32_t,SchedulerRow> scheduler_rows,transition_rows;
+        perfsage::facts::Event gap_event{};
+        perfsage::facts::SchedulerPayload gap_payload;
+        gap_event.scheduler=&gap_payload;
         SysWindowRun run;
         bool merging=false;
         try {
@@ -1128,6 +1141,28 @@ static int sys_facts_build(const unsigned char* data,std::uint64_t size,
             // Keep switch/wake transitions continuous without scheduler details.
             const bool outside=builder.selected_windows&&!builder.retains(
                 static_cast<std::int64_t>(timestamp),static_cast<std::int64_t>(timestamp)+1);
+            // The catalogue already proved the numeric field layout. On a
+            // snapshot we retain no per-event offsets, but the same gap plan
+            // used by indexed runs can hydrate just the transition columns.
+            // Short records and tight budgets keep the full error path.
+            if(outside&&indexed&&source&&source->snapshot&&format.scheduler&&
+                    decode_plan.gap_size&&length>=decode_plan.gap_size&&decode_plan.body_bound<=max_line) {
+                const auto& fields=decode_plan.gap;
+                if(event_name=="sched_switch") {
+                    gap_payload.prev=reader.signed_integer(record,length,*fields[0]);
+                    gap_payload.next=reader.signed_integer(record,length,*fields[1]);
+                    gap_payload.pstate=reader.signed_integer(record,length,*fields[2]);
+                } else {
+                    gap_payload.next=reader.signed_integer(record,length,*fields[0]);
+                }
+                gap_event.stamp=std::int64_t(timestamp);gap_event.line=std::int64_t(line);
+                gap_event.cpu=std::int64_t(cpu);gap_event.kind=event_name;
+                ++payload_attempts;
+                if(first_observed<0)first_observed=gap_event.stamp;
+                last_observed=gap_event.stamp;
+                builder.consume_decoded(gap_event,perfsage::facts::analysis_payload,false,false);
+                continue;
+            }
             if(outside&&!decode_plan.source_resource&&!format.scheduler) {
                 if(format.marker&&!reuse_locks) {
                     try {

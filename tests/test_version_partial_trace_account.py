@@ -1,8 +1,37 @@
+import hashlib
 import json
 
 import pytest
 
 from perfsage.vnext.version_comparison_scope import account
+
+
+def test_account_hashes_header_and_skipped_records_in_original_encoding(tmp_path):
+    path = tmp_path/'frames.jsonl'
+    data = '{"title":"汇总"}\r\n{"metric_kind":"other"}\r\n{}'.encode('utf8')
+    path.write_bytes(data)
+    checksum = hashlib.sha256()
+    overview = dict(target_frame_count=0, baseline_frame_count=0, frame_count_delta=0)
+    account(path, dict(sources=[]), {}, overview, lambda: None, input_digest=checksum)
+    assert checksum.hexdigest() == hashlib.sha256(data).hexdigest()
+
+
+def test_ambiguous_baseline_catalog_is_not_a_missing_execution(tmp_path):
+    path=tmp_path/'frames.jsonl'
+    frame=dict(metric_kind='jank',side='target',source_id='t',operation_id='op',start_ns=1,end_ns=2)
+    path.write_text('{}\n'+json.dumps(frame)+'\n',encoding='utf8')
+    scope=dict(test_case_name='case',test_case_execution_id='run',operation_index=1)
+    sources=[dict(scope,side='target',source_id='t')]
+    scopes=[dict(scope,side='target',operation_name='open'),
+            dict(scope,side='baseline',operation_name='open'),
+            dict(scope,side='baseline',operation_name='close')]
+    execution=dict(execution_id='run',observed_windows={'t':(0,10)},source_ids={'target':['t']})
+    flow=dict(catalog_coverage=dict(target=True,baseline=True),executions=[execution])
+    operation=dict(test_scene_name='case',atom_scene_operation='open',operation_evidence=dict(execution_flow=flow))
+    overview=dict(target_frame_count=1,baseline_frame_count=0,frame_count_delta=1)
+    for rows,missing in [(scopes,0),(scopes[:1],1)]:
+        result,_=account(path,dict(sources=sources,local_scopes=rows),{'op':operation},overview,lambda:None)
+        assert result['removed']['execution']['target']==missing
 
 
 @pytest.mark.parametrize('baseline_covered, count_available, unchecked', [

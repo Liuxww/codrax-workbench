@@ -35,24 +35,29 @@ def _missing_steps(target, baseline):
     return missing
 
 
-def account(path, manifest, operations, overview, check):
+def account(path, manifest, operations, overview, check, *, input_digest=None):
     scopes = manifest.get('local_scopes') or ()
-    sequences = defaultdict(lambda: defaultdict(dict))
+    sequences = defaultdict(list)
     for scope in scopes:
         check()
         side = scope['side']
-        sequence = sequences[scope['test_case_name'], side, scope['test_case_execution_id']]
-        sequence[scope.get('data_directory')].setdefault(scope.get('operation_index'), set()).add(scope['operation_name'])
+        sequences[scope['test_case_name'], side, scope['test_case_execution_id']].append(scope)
 
     script = {}
-    for key, directories in sequences.items():
+    for key, rows in sequences.items():
         check()
+        # Keep the per-directory ambiguity sets for one execution at a time.
+        directories = defaultdict(dict)
+        for scope in rows:
+            directories[scope.get('data_directory')].setdefault(scope.get('operation_index'), set()).add(scope['operation_name'])
+        script[key] = None  # Present but ambiguous differs from a missing execution.
         if any(index is None or len(names) != 1 for items in directories.values() for index, names in items.items()):
             continue
         variants = {tuple((int(index),next(iter(names))) for index,names in sorted(items.items(), key=lambda item:int(item[0])))
                     for items in directories.values()}
         if len(variants) == 1:
             script[key] = next(iter(variants))
+    del sequences
     step_differences = {}
 
     states = defaultdict(list)
@@ -77,7 +82,7 @@ def account(path, manifest, operations, overview, check):
             if all(catalog.get(side) for side in SIDES):
                 if not all(saved):
                     for index, side in enumerate(SIDES):
-                        if saved[index] and (case, SIDES[1-index], exec_id) not in sequences:
+                        if saved[index] and (case, SIDES[1-index], exec_id) not in script:
                             missing.add(side)
                 elif saved[0] != saved[1]:
                     if (case,exec_id) not in step_differences:
@@ -143,11 +148,15 @@ def account(path, manifest, operations, overview, check):
     comparable_operations = defaultdict(lambda: dict(target=0, baseline=0))
     platform_coverage = defaultdict(lambda: defaultdict(lambda: dict(target=0, baseline=0)))
     seen = set()
-    with path.open(encoding='utf-8') as stream:
-        next(stream, None)
+    with path.open('rb') as stream:
+        header = stream.readline()
+        if input_digest is not None:
+            input_digest.update(header)
         for line in stream:
             check()
-            frame = json.loads(line)
+            if input_digest is not None:
+                input_digest.update(line)
+            frame = json.loads(line.decode('utf-8'))
             if frame.get('metric_kind') != 'jank' or frame.get('side') not in SIDES:
                 continue
             side, source, identity = frame['side'], frame['source_id'], frame.get('operation_id')

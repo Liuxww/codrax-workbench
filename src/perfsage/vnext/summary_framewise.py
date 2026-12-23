@@ -527,6 +527,20 @@ def standard_runtime_arguments(endpoint):
     return result
 
 
+class FramewiseCatalog:
+    """Read-only indexes shared by the operation plans of one publication."""
+    def __init__(self,manifest):
+        self.sources={s['source_id']:s for s in manifest['sources']}
+        self.execution_sides={(s.get('test_case_name'),s.get('test_case_execution_id'),s.get('side')) for s in self.sources.values()}
+        self.scope_operations={}
+        self.by_case={}
+        for scope in manifest.get('local_scopes') or ():
+            case=scope.get('test_case_name')
+            self.by_case.setdefault(case,[]).append(scope)
+            if scope.get('operation_name'):
+                self.scope_operations.setdefault((case,scope.get('test_case_execution_id'),scope.get('side')),set()).add(scope['operation_name'])
+
+
 class FramewisePlan:
     cooperative=True
     framewise=True
@@ -537,20 +551,18 @@ class FramewisePlan:
     frame_decisions=None
     decide_frames=None
 
-    def __init__(self,directory,manifest,operation,facts_path,endpoints):
+    def __init__(self,directory,manifest,operation,facts_path,endpoints,catalog=None):
         self.directory=Path(directory)
         self.operation=operation
         detection = (manifest.get('config') or {}).get('jank_detection') or {}
         self.jank_frame_period_ms = detection.get('jank_frame_period_ms', DEFAULT_JANK_FRAME_PERIOD_MS)
         self.frame_detection_mode = detection.get('mode')
-        self.sources={s['source_id']:s for s in manifest['sources']}
+        if catalog is None:catalog=FramewiseCatalog(manifest)
+        self.sources=catalog.sources
         self.operation_scopes=manifest.get('local_scopes') or []
         self.case_operation_coverage=None
-        self.execution_sides={(s.get('test_case_name'),s.get('test_case_execution_id'),s.get('side')) for s in self.sources.values()}
-        self.scope_operations={}
-        for scope in self.operation_scopes:
-            if scope.get('operation_name'):
-                self.scope_operations.setdefault((scope.get('test_case_name'),scope.get('test_case_execution_id'),scope.get('side')),set()).add(scope['operation_name'])
+        self.execution_sides=catalog.execution_sides
+        self.scope_operations=catalog.scope_operations
         self.report_observer=None
         self.matching_review_enabled=True
         self.candidate_review_enabled=False
@@ -571,20 +583,24 @@ class FramewisePlan:
             mtime_ns=Path(e['path']).stat().st_mtime_ns,args=e['runtime_args']) for e in self.endpoints]
         self.rows={};self.targets=[];self.candidates={};self.reviews={};self.delivered=set()
         self.facts_path=Path(facts_path)
-        self.input_sha256=digest(facts_path)
-        for line in self.facts_path.open(encoding='utf8'):
-            row=json.loads(line)
-            if not row.get('observation_id'):continue
-            if (self.frame_detection_mode == 'frame_duration' and row.get('record_kind') == 'frame'
-                    and row.get('metric_kind') == 'jank' and row.get('scope')):
-                row['scope'].setdefault('detector', self.frame_detection_mode)
-            if row.get('operation_id') not in (None,operation['operation_id']):
-                raise ValueError('frame facts belong to another operation')
-            identity=row['observation_id']
-            if identity in self.rows and self.rows[identity]!=row:
-                raise ValueError('conflicting saved frame identity')
-            self.rows[identity]=row
-            if row.get('side')=='target' and identity not in self.targets:self.targets.append(identity)
+        checksum=sha256()
+        with self.facts_path.open('rb') as stream:
+            for line in stream:
+                checksum.update(line)
+                row=json.loads(line.decode('utf8'))
+                if not row.get('observation_id'):continue
+                if (self.frame_detection_mode == 'frame_duration' and row.get('record_kind') == 'frame'
+                        and row.get('metric_kind') == 'jank' and row.get('scope')):
+                    row['scope'].setdefault('detector', self.frame_detection_mode)
+                if row.get('operation_id') not in (None,operation['operation_id']):
+                    raise ValueError('frame facts belong to another operation')
+                identity=row['observation_id']
+                if identity in self.rows:
+                    if self.rows[identity]!=row:raise ValueError('conflicting saved frame identity')
+                    continue
+                self.rows[identity]=row
+                if row.get('side')=='target':self.targets.append(identity)
+        self.input_sha256=checksum.hexdigest()
         for identity in self.targets:
             base=self.rows[identity].get('baseline') or {}
             if operation.get('has_baseline',True) and base.get('observation_id'):

@@ -103,6 +103,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     timing=ExecutionTiming(run.name,workers,jobs=jobs,execution_pass=stage)
     shared_prefetch=None
     window_reservations={};single_source_sizes={};window_capacity=None
+    retain_inventory=False
     def discard_input(prepared):
         prepared.pop('window_inputs',None)
         lease=prepared.pop('window_lease',None)
@@ -156,7 +157,19 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if recovered and {row.get('source_id') for row in recovered}==needed and all(Path(row['path']).is_file() for row in recovered):
             assets,acquired=recovered,[]
         else:
-            if shared_prefetch is not None and id(job) in shared_prefetch.buffer_candidates:
+            if 'inventory_inputs' in job:
+                window_inputs=[]
+                buffered_sources=[dict(source) for source in request['manifest']['sources']]
+                for row,owner in zip(buffered_sources,job.pop('inventory_inputs')):
+                    check()
+                    buf,lease=owner.pop('inventory_input')
+                    input_resources.enter_context(lease)
+                    with shared_prefetch._read_slot(row):
+                        error=_source_snapshot_error(row)
+                    if error:row.update(status='failed',error=error,snapshot_validation='changed_or_missing')
+                    window_inputs.append(None if error else buf)
+                LOG.info('stage=window_input_reuse unit=%s sources=%d',request['unit_identity'],len(window_inputs))
+            elif shared_prefetch is not None and id(job) in shared_prefetch.buffer_candidates:
                 granted=reserve_input()
                 if granted:
                     with timing.phase('window_input_read',request['unit_identity'],0,len(needed)):
@@ -268,6 +281,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 and not postprocess and not deferred_io and not release_after_analysis):
             native_options['defer_card_decode']=True
         if prepared.get('window_inputs') is not None:
+            if retain_inventory and prepared['shared_buffer'] and prepared['window_inputs'][0] is not None:
+                # Only the bytes survive the call. The share's read slot was
+                # returned when the immutable input finished loading.
+                job['inventory_input']=(prepared['window_inputs'][0],prepared.pop('window_lease'))
             native_options['window_inputs']=native_unit.ConsumableInputs(prepared.pop('window_inputs'))
         try:
             with compute(slots) as active_slots, timing.phase('native_execute',request['unit_identity'],active_slots,len(request['manifest']['sources'])):
@@ -275,10 +292,20 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 LOG.warning('run_id=%s stage=%s status=running unit=%s sources=%d workers=%d',
                     request['manifest']['run_id'],stage,request['unit_identity'],len(request['manifest']['sources']),active_slots)
                 if direct:
+                    native_request=request
+                    if request.get('frame_cards_only'):
+                        # Admission bound the contexts and prepared catalogues.
+                        # Even nonmatching local_scopes affect operation binding.
+                        # Keep the full manifest for checkpoint identity and publication.
+                        manifest=request['manifest']
+                        policy=native_unit.bound_source_config(manifest['config'])
+                        native_manifest=dict(manifest,config=policy)
+                        native_manifest.pop('local_tool_status',None)
+                        native_request=dict(request,manifest=native_manifest)
                     if postprocess:
-                        deferred=dict(request,defer_frame_explanations=True)
+                        deferred=dict(native_request,defer_frame_explanations=True)
                         outcome=resources.enter_context(native_unit.execute_owned(deferred,cancelled=stopped,**native_options))
-                    else:outcome=native_unit.execute(request,cancelled=stopped,**native_options)
+                    else:outcome=native_unit.execute(native_request,cancelled=stopped,**native_options)
                 elif checkpoint_stream and not postprocess and not request.get('planning_mode'):
                     outcome=resources.enter_context(native_unit.execute_owned(request,cancelled=stopped,**native_options))
                 elif checkpoint_stream and postprocess and not request.get('planning_mode'):
@@ -337,7 +364,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             reacquire=getattr(complete_compute,'reacquire',None)
             with reacquire() if reacquire is not None else nullcontext(min(completion_workers,completion_limit)) as local_slots:
                 with compute(local_slots) as final_slots, timing.phase('finalize_frame_results',request['unit_identity'],final_slots,len(request['manifest']['sources'])):
-                    outcome=outcome.finalize_frames(request['manifest'],stopped,
+                    outcome=outcome.finalize_frames(native_request['manifest'],stopped,
                         card_projection=bool(request.get('frame_cards_only')),execution_slots=final_slots)
         if release_after_analysis and str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'):
             check()
@@ -356,7 +383,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         owned_resources=resources.pop_all()
         def persist():
             nonlocal outcome,pending_io
-            try:
+            # The writer runs on a different thread. Share its connection across
+            # cancellation checks, keeping a fresh lease SELECT for every check.
+            with owned_resources,getattr(guard,'lease_reads',nullcontext)():
                 from .io_writers import disk_writer
                 target=artifact_directory(run,'completed-frames',unit=request['unit_identity']) if direct else root
                 if direct and request.get('frame_cards_only'):
@@ -410,7 +439,6 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                                     cache_reason='computed_after_incomplete_checkpoint' if saved else 'computed_after_missing_checkpoint',
                                     elapsed_ms=round((perf_counter()-started)*1000,3)),
                                 release_safe=str(_execution_status(outcome['analysis'])).lower() in ('succeeded','completed','pass'))
-            finally:owned_resources.close()
         try:pending=writers.submit(outcome,persist,unit=request['unit_identity'])
         except BaseException:
             owned_resources.close();raise
@@ -441,7 +469,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         memory.mark('before_prepare')
         timing.start_unit(job)
         try:
-            with ExitStack() as resources:
+            with getattr(guard,'lease_reads',nullcontext)(),ExitStack() as resources:
                 result=prepare_impl(job,slots,memory,complete_compute,resources,prepared)
         except BaseException:
             timing.finish_unit(job,failed=True)
@@ -527,6 +555,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 maximum=config['budgets']['max_trace_bytes']
                 from perfsage.trace_streamer import executable
                 for job in window_jobs:
+                    if 'inventory_inputs' in job:
+                        shared_prefetch.prefer_buffer(job)
+                        continue
                     sources=job['batch']['sources']
                     sizes=[row.get('size_bytes') for row in sources]
                     weight=sum(size for size in sizes if size is not None and 0<size<=maximum)
@@ -541,6 +572,11 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     if 0<weight<=window_capacity:
                         window_reservations[id(job)]=weight
                         if buffered:shared_prefetch.prefer_buffer(job)
+                # Keep at most one already admitted wave. Large inventories
+                # must not grow a run-wide Trace cache while planning.
+                retain_inventory=(stage=='fragment_inventory' and jobs[0].get('reuse_inventory',False)
+                    and len(shared_prefetch.buffer_candidates)==len(jobs)
+                    and sum(window_reservations.values())<=window_capacity)
                 LOG.warning('stage=window_input_admission capacity_bytes=%d buffered_units=%d mapped_units=%d',
                     window_capacity,len(window_reservations),len(window_jobs)-len(window_reservations))
             stack.enter_context(shared_prefetch)
@@ -713,16 +749,19 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
     with gate.hold(timeout_seconds=0),check_compute:
         marker_history=freeze_marker_history(run)
         fragment_plan=None;planning_assets={};planning_metrics=[];stage_metrics=[]
+        inventory_jobs=[]
         try:
             check_compute()
             if unlabelled:
-                inventory_jobs=[]
+                reuse_inventory=(not resume and context.source_lifecycle is None
+                    and len(admitted)<=context.workers and context.config.get('frame_fact_window_ms') is not None
+                    and all((source.get('file_identity') or {}).get('kind')=='immutable_shared/1' for source in admitted))
                 for source in admitted:
                     part=dict(manifest,sources=[source],metrics=batch_metrics(metric_records,[source],index=metric_index))
                     identity=stable_id('fragment-inventory',[fingerprint,source['source_id']])
                     request=_request(part,identity,fingerprint,implementation,output_profile='report')
                     request['planning_mode']='fragment_inventory'
-                    inventory_jobs.append(dict(batch=dict(sources=[source]),request=request))
+                    inventory_jobs.append(dict(batch=dict(sources=[source]),request=request,reuse_inventory=reuse_inventory))
                 catalogues=_execute_jobs(run,inventory_jobs,context.config,context.workers,
                     context.publication_guard,lambda:(check_compute() or False),resume=resume,
                      lifecycle=context.source_lifecycle,can_admit=lambda:sample_memory_headroom(context.run,context.workers),stage_metrics=planning_metrics,**compute_options)
@@ -740,6 +779,7 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                 for reference in catalogues:
                     for asset in _load_outcome(reference)['continuation'].get('assets',[]):
                         planning_assets[asset['source_id']]=asset
+            retained={job['batch']['sources'][0]['source_id']:job for job in inventory_jobs if 'inventory_input' in job}
             for batch in batches:
                 unit_id=stable_id('case-batch', [fingerprint, [row['source_id'] for row in batch['sources']]])
                 part=dict(manifest, sources=batch['sources'], metrics=batch_metrics(metric_records, batch['sources'], index=metric_index),
@@ -758,7 +798,10 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                           and _supports_frame_fact_windows(request,batch['sources']))
                 if len(assets)==len(batch['sources']) and (not windowed or _supports_frame_fact_windows(request,assets)):
                     request['continuation']=dict(previous=dict(assets=assets))
-                jobs.append(dict(batch=batch,request=request))
+                job=dict(batch=batch,request=request)
+                if windowed and not assets and retained and all(source['source_id'] in retained for source in batch['sources']):
+                    job['inventory_inputs']=[retained[source['source_id']] for source in batch['sources']]
+                jobs.append(job)
 
             stage_metrics=list(planning_metrics)
             references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
@@ -775,6 +818,9 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
             LOG.warning('run_id=%s stage=delivery_cutoff completed_units=%d unprocessed_sources=%d',
                 run.name,len(references),len(delivery_excluded))
         finally:
+            for job in jobs:job.pop('inventory_inputs',None)
+            for job in inventory_jobs:
+                if 'inventory_input' in job:job.pop('inventory_input')[1].close()
             check_compute.close()
         check()
         with PhaseProgress('analysis_finalize',heartbeat_seconds=None,run_id=run.name,

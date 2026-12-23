@@ -123,6 +123,8 @@ def test_direct_page_columns_preserve_joint_cards_and_replay(tmp_path, short_wai
 
 @pytest.mark.parametrize('parallel', [False, True])
 def test_completion_writer_uses_native_batches_without_reencoding_profiles(tmp_path, monkeypatch, parallel):
+    from contextlib import contextmanager
+    from threading import local
     from perfsage.vnext import native_execution, completed_frames, io_writers
     request = case(tmp_path/'case', 'learning-writer')
     request.update(final_frame_results=True, frame_cards_only=True)
@@ -133,11 +135,23 @@ def test_completion_writer_uses_native_batches_without_reencoding_profiles(tmp_p
     handoff = []
     submit = io_writers.CompletionWriters.submit
     decode = native_unit.decode_frame_cards
+    readers = local()
+    @contextmanager
+    def lease_reads():
+        readers.active = True
+        try:
+            yield
+        finally:
+            readers.active = False
+    def guard():
+        return nullcontext()
+    guard.lease_reads = lease_reads
     def queue(self, value, action, *, unit):
         assert isinstance(value, bytes)
         handoff.append('queued')
         return submit(self, value, action, unit=unit)
     def expand(value, cancelled):
+        assert readers.active
         assert isinstance(value, str)
         handoff.append('decoded')
         return decode(value, cancelled)
@@ -150,7 +164,7 @@ def test_completion_writer_uses_native_batches_without_reencoding_profiles(tmp_p
     run = tmp_path/'run'; run.mkdir()
     references = native_execution._execute_jobs(run,
         [dict(batch=dict(sources=request['manifest']['sources']), request=deepcopy(request))],
-        request['manifest']['config'], 2, nullcontext, lambda: False,
+        request['manifest']['config'], 2, guard, lambda: False,
         resume=False, parallel=parallel, marker_profiles=collect)
     assert handoff == ['queued', 'decoded']
     assert len(references) == 1 and batches == expected

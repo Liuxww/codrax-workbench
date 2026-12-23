@@ -42,7 +42,7 @@ OperationBindings bind_jank_operations(const SourceSet&,const ScopePlan&,
 V operation_threshold_counts(const SourceSet&,const ScopePlan&,const V& input,
     const V& detection,const ControlView&,std::optional<OperationBindings>* single_version_bindings);
 V resolve_scenario_operations(const SourceSet&,V& input,const ControlView&);
-V operation_startup_states(const SourceSet&,const ScopePlan&,const V&,const ControlView&);
+V operation_startup_states(const SourceSet&,const ScopePlan&,const OperationBindings&,const ControlView&);
 V compare_operation_startup_states(const V&,const ControlView&);
 V operation_frame_profiles(const SourceSet&,const ScopePlan&,const OperationBindings&,
     const std::map<std::size_t,V>&,const ControlView&);

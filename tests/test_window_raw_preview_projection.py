@@ -8,6 +8,18 @@ from perfsage.vnext.window_report import _report_windows
 from perfsage.vnext.legacy_report_adapter import _project_frame_trace
 
 
+def test_marking_shares_read_only_events_but_isolates_annotations_and_track_names():
+    chart=preview_window(raw_context())
+    chart.update(evidence_events=[],evidence_relation_marks=[],evidence_relations=[],evidence_causes=[])
+    original=deepcopy(chart)
+    marked=mark_raw_preview(chart,dict(source_id='A',thread_id=10),{},[dict(rank=1,root_cause='wait')])
+    marked['tracks'][0]['thread_name']='renamed'
+    for key in ('evidence_events','evidence_relation_marks','evidence_relations','evidence_causes'):
+        assert marked[key] is not chart[key]
+    assert marked['tracks'][0]['events'][0] is chart['tracks'][0]['events'][0]
+    assert chart==original
+
+
 def test_saved_worker_state_reference_clips_highlight_without_matching_names():
     raw=raw_context()
     raw['tracks'].append(dict(kind='state',thread_id=20,thread_key='20',source_id='A',

@@ -1,6 +1,7 @@
 """Compose version operation results; direct LLM synthesis remains for Fence."""
 from .run_pipeline import summary_directory
 from pathlib import Path
+import hashlib
 import json
 import logging
 import os
@@ -978,7 +979,6 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
     from .summary_investigation_json import rank_investigations, refresh_investigation_html
     check_cancelled(cancelled)
     path,count=facts
-    checksum=digest(path)
     overview=result['overview']
     operation_rows=(overview.get('operation_comparison') or {}).get('rows') or []
     operations={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):row
@@ -994,10 +994,14 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
     account=None
     if two_step:
         from .version_comparison_scope import account as account_scope
+        input_digest=hashlib.sha256()
         account,_=account_scope(path,context.manifest,operations,overview.get('version_comparison') or {},
-                                              lambda:check_cancelled(cancelled))
+                                lambda:check_cancelled(cancelled),input_digest=input_digest)
+        checksum=input_digest.hexdigest()
         overview=dict(overview,version_execution_account=account)
         result=dict(result,overview=overview)
+    else:
+        checksum=digest(path)
     behavior_by_operation={}
     for observation in (account or {}).get('operation_behavior', ()):
         if observation['behavior_difference']:
@@ -1474,12 +1478,13 @@ def add_summary(context,result,*,cancelled=lambda:False):
     marker=None
     try:
         config=model_settings(context)
-        identity=stable_id('version-summary',dict(schema=SCHEMA,input_sha256=digest(evidence),
+        checksum=digest(evidence)
+        identity=stable_id('version-summary',dict(schema=SCHEMA,input_sha256=checksum,
             model=model_identity(config),policy=policy_identity()))
         directory=root/identity;directory.mkdir(parents=True,exist_ok=True)
         marker=directory/'completed.json'
         frozen=directory/'input.jsonl'
-        if frozen.exists() and digest(frozen)!=digest(evidence):raise ValueError('version summary saved input changed')
+        if frozen.exists() and digest(frozen)!=checksum:raise ValueError('version summary saved input changed')
         os.replace(str(evidence),str(frozen));evidence=frozen
         if marker.is_file():
             saved=json.loads(marker.read_text(encoding='utf-8'))
@@ -1493,7 +1498,7 @@ def add_summary(context,result,*,cancelled=lambda:False):
         else:
             from .phase_progress import PhaseProgress
             packet=dict(schema=SCHEMA,analysis_task='fence_window_summary' if fence else 'version_jank_summary',run_id=manifest['run_id'],
-                evidence_path=str(evidence),input_sha256=digest(evidence),input_coverage=coverage,
+                evidence_path=str(evidence),input_sha256=checksum,input_coverage=coverage,
                 input_delivery='inline_jsonl',
                 effective_timeout_seconds=REPORT_TIMEOUT_SECONDS,
                 input_bytes=evidence.stat().st_size,input_record_count=input_record_count,header_context=_header_context(header))

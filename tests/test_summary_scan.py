@@ -46,6 +46,14 @@ def test_native_scan_reuses_detector_and_writes_no_files(tmp_path,incomplete_tid
     assert result['selected_thread_coverage']==dict(thread_id=100,catalogue_scan_complete=True,
         incomplete_frame_markers=incomplete_tid==100)
     assert not result['truncated'] and set(tmp_path.rglob('*'))==before
+    if incomplete_tid is None:
+        registered = dict(config, source_contexts={str(path): {'test_case_name': 'case'}},
+                          prepared_local_tools={'source_kind': 'version', 'scopes': []})
+        repeated = native_unit.execute(dict(schema='native-summary-frame-scan-request/1', source=dict(source(path),
+            cache_directory=str(tmp_path/'forbidden-cache')), configuration=registered,
+            thread_id=100, start_ns=1000000000, end_ns=2000000000))
+        assert repeated == result
+        assert registered['source_contexts'] and registered['prepared_local_tools']
     assert all(a['start_ns']<b['start_ns'] for a,b in zip(result['frames'],result['frames'][1:]))
     from perfsage.vnext.summary_scan import scan_operation_clip
     compact=scan_operation_clip(dict(path=str(path),thread_id=100,start_ns=1_000_000_000,end_ns=40_000_000_000),

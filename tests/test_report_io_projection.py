@@ -16,6 +16,24 @@ def finding(path='/data/target.db'):
         result=dict(states_ns={'io':40000000},kernel_wait_context=dict(io_requests=[request])))
 
 
+def test_report_resolves_each_trace_once_per_projection(tmp_path,monkeypatch):
+    from pathlib import Path
+    from perfsage.vnext.legacy_report_adapter import _project_frames
+    path=tmp_path/'trace.ftrace'
+    rows=[dict(finding(),observation_id=str(i),evidence_refs=[str(path)]) for i in range(5)]
+    by_id={r['observation_id']:r for r in rows}
+    calls=[]
+    resolve=Path.resolve
+    def measured(self,*args,**kwargs):
+        if self==path:calls.append(self)
+        return resolve(self,*args,**kwargs)
+    monkeypatch.setattr(Path,'resolve',measured)
+    for _ in range(2):
+        frames=_project_frames(rows,by_id,set(by_id),{'has_baseline':False},{},{},{})
+        assert len(frames)==5
+    assert calls==[path,path]
+
+
 def test_report_frame_uses_saved_conversion_without_mutating_facts():
     from perfsage.vnext.legacy_report_adapter import _project_frames
     row=finding();before=deepcopy(row)

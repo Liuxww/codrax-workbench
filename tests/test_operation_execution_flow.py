@@ -50,6 +50,22 @@ def make_plan():
                            targets=target_ids, candidates=candidates, reviews={})
 
 
+def test_case_catalog_preserves_missing_sides_and_independent_operation_coverage():
+    from perfsage.vnext.operation_execution_flow import ExecutionCatalog
+    plan = make_plan()
+    status = dict(sources=[dict(side=side, data_directory=side, status='succeeded')
+                           for side in ('target', 'baseline')])
+    plan.sources['unknown'] = dict(source_id='unknown', side='baseline')
+    plan.sources['other'] = dict(source_id='other', side='target', test_case_name='other')
+    catalog = ExecutionCatalog(plan.sources, (), status).bind(plan.operation['test_scene_name'], plan.operation_scopes)
+    expected = review_execution_flow(plan, catalog_status=status)
+    assert not expected['catalog_coverage']['baseline']
+    first = review_execution_flow(plan, catalog_status=status, case_catalog=catalog)
+    assert first == expected
+    first['catalog_coverage'].clear()
+    assert review_execution_flow(plan, catalog_status=status, case_catalog=catalog) == expected
+
+
 def test_missing_adapter_reports_why_scopes_are_unavailable():
     plan=make_plan()
     plan.operation_scopes=[]

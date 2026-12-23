@@ -1,8 +1,9 @@
 """Validate operation comparison scope before any report investigation."""
 from collections import defaultdict
 from copy import copy
+from functools import cache
 
-from .local_tools import _source_matches
+from .local_tools import _directory, _source_matches
 from .summary_sources import map_summary_queries
 from .summary_trace_intervals import PADDING_NS, SCHEMA, _bounds, _operation_bounds, _source_bounds, _window
 
@@ -107,22 +108,35 @@ def apply_application_review(executions, review):
                            and region['windows'][source][0] < hi for source, (lo, hi) in windows.items())]
 
 
-def review_execution_flow(plan, align_events=None, *, source_summaries=(), catalog_status=None,
-                          high_level_behavior=False, source_inputs=None, collect_captures=None,
-                          review_applications=None, plan_capture=None):
-    operation = plan.operation
-    case = operation['test_scene_name']
-    summaries = {source['source_id']: source for source in source_summaries}
-    sources = {sid: dict(source, **summaries.get(sid, {})) for sid, source in plan.sources.items()
-               if source.get('test_case_name') in (None, case)}
+class ExecutionCatalog:
+    """Source order, aliases and directory coverage for one statistics pass."""
+    def __init__(self, sources, source_summaries, catalog_status):
+        self.sources = sources
+        self.summaries = {s['source_id']: s for s in source_summaries}
+        self.directories = {(row['side'], row['data_directory']) for row in (catalog_status or {}).get('sources', ())
+                            if row['status'] == 'succeeded'}
+        self.by_case = defaultdict(list)
+        for sid, source in sources.items():
+            self.by_case[source.get('test_case_name')].append(sid)
+
+    def bind(self, case, scopes):
+        ids = self.by_case.get(case, ())
+        if None in self.by_case:
+            # Keep unassigned sources in their original positions for coverage.
+            ids = (sid for sid, s in self.sources.items() if s.get('test_case_name') in (None, case))
+        sources = {sid: dict(self.sources[sid], **self.summaries.get(sid, {})) for sid in ids}
+        return _execution_catalog(case, sources, scopes, self.directories)
+
+
+def _execution_catalog(case, sources, case_scopes, catalog_directories):
+    """Bind frozen sources once per case, independently of operation and frame selection."""
     catalog = defaultdict(list)
-    for scope in plan.operation_scopes:
+    for scope in case_scopes:
         if scope.get('test_case_name') == case and scope.get('test_case_execution_id'):
             catalog[str(scope['test_case_execution_id']), scope['side']].append(scope)
-    runs = defaultdict(lambda: defaultdict(list))
-    catalog_directories = {(row['side'], row['data_directory']) for row in (catalog_status or {}).get('sources', ())
-                           if row['status'] == 'succeeded'}
-    marker_sources={scope['source_id'] for scope in plan.operation_scopes
+    runs = defaultdict(lambda: {side: [] for side in _SIDES})
+    resolve = cache(_directory)
+    marker_sources={scope['source_id'] for scope in case_scopes
                     if scope.get('catalog_origin')=='trace_scenarios/1' and scope.get('test_case_name')==case}
     catalog_complete = {side: ((any(row_side == side for row_side, _ in catalog_directories)
                                 or any(sid in marker_sources and s.get('side')==side for sid,s in sources.items()))
@@ -140,11 +154,22 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
         runs[execution][side].append(sid)
         identity = dict(test_case_name=case, test_case_execution_id=execution)
         scopes_by_source[sid] = [scope for scope in catalog[execution, side]
-                                 if _source_matches(scope, source, identity=identity)]
+                                 if _source_matches(scope, source, identity=identity, resolve=resolve)]
         if not scopes_by_source[sid] or (sid not in marker_sources and (side, source.get('data_directory')) not in catalog_directories):
             catalog_complete[side] = False
     for execution, _ in catalog:
         runs[execution]
+    return sources, dict(catalog), dict(runs), scopes_by_source, catalog_complete, marker_sources
+
+
+def review_execution_flow(plan, align_events=None, *, source_summaries=(), catalog_status=None, case_catalog=None,
+                          high_level_behavior=False, source_inputs=None, collect_captures=None,
+                          review_applications=None, plan_capture=None):
+    operation = plan.operation
+    case = operation['test_scene_name']
+    if case_catalog is None:
+        case_catalog = ExecutionCatalog(plan.sources, source_summaries, catalog_status).bind(case, plan.operation_scopes)
+    sources, catalog, runs, scopes_by_source, catalog_complete, marker_sources = case_catalog
 
     rows = defaultdict(list)
     for row in plan.rows.values():
@@ -181,7 +206,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
     not_reached = {side: set() for side in _SIDES}
     def operation_instances():
         for execution, sides in runs.items():
-            records = {side: [scope for scope in catalog[execution, side] if
+            records = {side: [scope for scope in catalog.get((execution, side), ()) if
                               scope['operation_name'] == name]
                        for side in _SIDES}
             target, baseline = (_ordered_operation_windows(records[side]) for side in _SIDES)
@@ -397,7 +422,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                 # This is the coverage of the current operation. Other steps in
                 # the same execution do not supply its missing operation record.
                 decision.update(missing_side=missing, status='different', reason='missing_execution')
-            elif not sides[missing] and not catalog[execution, missing]:
+            elif not sides[missing] and not catalog.get((execution, missing)):
                 decision.update(missing_side=missing, reason='execution_coverage_unverified')
             else:
                 decision.update(missing_side=missing, reason='operation_window_unavailable')
@@ -607,7 +632,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                 windows.setdefault(sid, []).append(span)
         if not (high_level_behavior or multiple):
             windows.update(item.get('windows', {}))
-    result = dict(executions=decisions, windows=windows, catalog_coverage=catalog_complete)
+    result = dict(executions=decisions, windows=windows, catalog_coverage=dict(catalog_complete))
     if not windows and catalog_status and catalog_status.get('operation_files') and not marker_sources:
         result['scope_catalog_status'] = catalog_status['status']
     if all(catalog_complete.values()):

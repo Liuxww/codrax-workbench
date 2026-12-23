@@ -248,7 +248,13 @@ def raw_preview_index(chart):
 
 
 def mark_raw_preview(chart,finding,hypothesis,causes,primary_rank=1):
-    view=deepcopy(chart)
+    # Marking appends annotations and replaces relation selections. Display
+    # naming edits track headers. The projected event facts stay read-only.
+    view=dict(chart)
+    if chart.get('tracks'):
+        view['tracks']=[dict(track) for track in chart['tracks']]
+    for field in ('evidence_events','evidence_relation_marks','evidence_relations','evidence_causes'):
+        if field in chart:view[field]=list(chart[field])
     view=_mark_raw_view(view,finding,hypothesis,causes,primary_rank)
     return enforce_preview_selection(_final_relation_selection(view,causes))
 

@@ -195,7 +195,8 @@ def test_block_catalogue_and_window_replay_match_global_page_order(tmp_path, lay
 
 
 @pytest.mark.parametrize('wake', ['sched_wakeup', 'sched_waking', 'sched_wakeup_new', 'explicit_success'])
-def test_block_window_keeps_gap_transitions_frequency_and_selected_call_lines(tmp_path, wake):
+@pytest.mark.parametrize('snapshot', [False, True], ids=['block', 'snapshot'])
+def test_block_window_keeps_gap_transitions_frequency_and_selected_call_lines(tmp_path, wake, snapshot):
     from perfsage import native_unit
     from test_native_window_facts import request
     from test_shared_working_prefetch import semantic_analysis
@@ -241,7 +242,10 @@ def test_block_window_keeps_gap_transitions_frequency_and_selected_call_lines(tm
     unit['manifest']['sources'][0]['sha256']=unit['input_assets'][0]['sha256']=digest
     expected=semantic_analysis(native_unit.execute(unit))
     with path.open('rb',buffering=0) as stream:
-        blocks=native_unit.ConsumableInputs([native_unit.BlockInput(stream,path.stat().st_size)])
+        size=path.stat().st_size
+        source=native_unit.Snapshot(stream,size,lambda: None) if snapshot else native_unit.BlockInput(stream,size)
+        blocks=native_unit.ConsumableInputs([source])
         actual=semantic_analysis(native_unit.execute(unit,window_inputs=blocks))
+        assert not blocks
     assert any(row.get('metric_kind')=='jank' for row in expected['findings'])
     assert actual==expected

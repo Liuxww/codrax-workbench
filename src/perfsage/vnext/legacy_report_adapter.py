@@ -40,13 +40,16 @@ def _number(value,default=0):
     return value if isinstance(value,(int,float)) else default
 
 
-def _trace_url(finding):
+def _trace_url(finding,trace_urls=None):
     value=(finding.get('evidence_refs') or [None])[0]
     if not isinstance(value,str) or not value:return None
     if urlsplit(value).scheme in ('http','https'):
         return value
-    try:return Path(value).resolve().as_uri()
+    if trace_urls is not None and value in trace_urls:return trace_urls[value]
+    try:uri=Path(value).resolve().as_uri()
     except (OSError,ValueError):return value
+    if trace_urls is not None:trace_urls[value]=uri
+    return uri
 
 
 def _overall(result, metric_kind=None):
@@ -901,7 +904,7 @@ def _scheduler_threads(finding):
     return projected
 
 
-def independent_frame_page(finding,profile,mechanisms,audit):
+def independent_frame_page(finding,profile,mechanisms,audit,trace_urls=None):
     """Reuse the complete frame display for one saved frame, without pairing."""
     if finding.get('frame_card') is not None:
         saved=deepcopy(finding['frame_card'])
@@ -914,7 +917,7 @@ def independent_frame_page(finding,profile,mechanisms,audit):
             [finding],eligible_ids={identity},audit_out=audit))
     view=dict(finding,side='target',metric_kind='jank',comparison={})
     pages=_project_frames([view],{identity:view},{identity},dict(profile,has_baseline=False),
-                          {},mechanisms,audit)
+                          {},mechanisms,audit,trace_urls=trace_urls)
     return pages[0] if pages else None
 
 
@@ -955,10 +958,11 @@ def _saved_frame_conclusions(finding, explanations=()):
 
 
 def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit,
-                    *, baseline_pages=None, baseline_janks=None):
+                    *, baseline_pages=None, baseline_janks=None, trace_urls=None):
     """Project eligible target frames, their comparisons and supplied explanations."""
     frames = []
     from .paired_frame_report import baseline_jank_index,saved_baseline_jank
+    if trace_urls is None:trace_urls={}
     if baseline_janks is None:
         baseline_janks=baseline_jank_index(by_id.values())
     for finding in findings:
@@ -994,7 +998,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                           for name, value in target_states.items()],
             scheduler_states=[dict(name=name, duration_ms=value/1e6)
                               for name, value in target_states.items()],
-            trace_url=_trace_url(finding),
+            trace_url=_trace_url(finding,trace_urls),
             analysis_results=[dict(root_cause=cause, root_cause_id=hypothesis.get('mechanism', 'unknown'),
                                    rank=1, evidence=cause_detail,
                                    high_load_threads=high_load_threads,
@@ -1195,12 +1199,12 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                           'jank' if _number(baseline.get('count')) > 0 else 'normal')
             if frame_status=='jank':
                 if baseline_pages is None or baseline.get('frame_card') is not None:
-                    baseline_page=independent_frame_page(baseline,profile,mechanism_results,explanation_audit)
+                    baseline_page=independent_frame_page(baseline,profile,mechanism_results,explanation_audit,trace_urls)
                 else:
                     # Pair-specific chart marks and labels must not mutate the standalone card.
                     key=baseline['observation_id']
                     if key not in baseline_pages:
-                        baseline_pages[key]=independent_frame_page(baseline,profile,mechanism_results,explanation_audit)
+                        baseline_pages[key]=independent_frame_page(baseline,profile,mechanism_results,explanation_audit,trace_urls)
                     saved=baseline_pages[key]
                     if saved:
                         # The ledger and measured events are read-only. Marks,
@@ -1230,7 +1234,7 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                                      matching_route=comparison.get('frame_matching_route'),
                                      correspondence_use=comparison.get('frame_correspondence_use'),
                                      reference_scope=comparison.get('frame_reference_scope'),
-                                     trace_url=_trace_url(baseline),
+                                     trace_url=_trace_url(baseline,trace_urls),
                                      metrics=[dict(name=name, value=value/1e6, unit=' ms')
                                               for name, value in baseline_states.items()],
                                      scheduler_states=[dict(name=name, duration_ms=value/1e6) for name, value in baseline_states.items()])

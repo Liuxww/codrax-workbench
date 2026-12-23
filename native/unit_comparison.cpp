@@ -547,7 +547,6 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     const V* context=get(comparison_input,"comparison_context");
     if(!context)if(const auto* manifest=get(comparison_input,"manifest"))context=get(*manifest,"comparison_context");
     result.contract=context&&object(context)?*context:V::object();
-    V comparison_basis=comparison_input;
     const bool baseline=std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source){
         return first_string(source.descriptor,{"side","role"})=="baseline";});
     const auto metric_contract=metric_comparison_contract(scopes.metrics,context?*context:V::object(),baseline);
@@ -563,7 +562,13 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         if(const auto* children=object(get(*current,"by_metric_kind")))
             for(const auto& child:*children)contracts.push_back(&child.second);
     }
-    comparison_basis["_native_metric_matched_pairs"]=std::move(metric_pairs);
+    // No metric pairs means the immutable input already provides the full basis.
+    V augmented;
+    if(!metric_pairs.empty()||has(comparison_input,"_native_metric_matched_pairs")) {
+        augmented=comparison_input;
+        augmented["_native_metric_matched_pairs"]=std::move(metric_pairs);
+    }
+    const auto& comparison_basis=augmented.null()?comparison_input:augmented;
     const char* step="bind_jank_operations";
     try {
     const auto local_operations=reusable_operations?OperationBindings{}:
@@ -602,7 +607,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
     std::map<FrameOperationKey,std::set<std::string>> frame_operations;
     std::map<FrameOperationKey,V> frame_alignment;
     std::map<FrameOperationKey,const V*> frame_owners;
-    std::map<std::pair<std::size_t,std::string>,V> operation_scopes;
+    std::map<std::pair<std::size_t,std::string>,const V*> operation_scopes;
     for(const auto& item:operations.frame_reasons) {
         const auto& frame=scopes.frames->rows.at(item.first);
         const auto operation=operations.operation_key(item.first);
@@ -616,7 +621,8 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         if(!operation.empty())frame_operations[key].insert(operation);
     }
     for(const auto& operation:operations.operations)
-        operation_scopes.emplace(std::make_pair(operation.source_index,operation.identity),operation.scope);
+        if(operation.source_index<sources.entries.size())
+            operation_scopes.emplace(std::make_pair(operation.source_index,operation.identity),&operation.scope);
     std::vector<std::string> scope_operations(scopes.scopes.size());
     std::vector<const OperationRecord*> radar_operations(scopes.scopes.size());
     for(std::size_t index=0;index<scopes.scopes.size();++index) {
@@ -676,7 +682,7 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         } else if(assigned_operations.size()==1) {
             const auto found=operation_scopes.find({descriptor.source_index,*assigned_operations.begin()});
             if(found!=operation_scopes.end()) {
-                binding["scope"]=found->second;binding["operation_identity"]=*assigned_operations.begin();
+                binding["scope"]=*found->second;binding["operation_identity"]=*assigned_operations.begin();
             }
         }
         const auto matched=binding.count("operation_identity")!=0;

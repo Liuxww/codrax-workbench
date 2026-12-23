@@ -668,10 +668,12 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     if(request.at("kind").text()=="trace"&&planning_mode.null())
         scenario_catalog=operation_analysis::resolve_scenario_operations(sources,range_input,control);
     const bool operation_thresholds=request.at("kind").text()=="trace"&&!range_input.at("local_scopes").items().empty();
-    const auto collect_replays=[&](const Value* matching) {
+    const auto collect_replays=[&](const Value* matching,const operation_analysis::OperationBindings* catalogue=nullptr) {
         const auto* cards=std::get_if<bool>(&request.at("frame_cards_only").data);
         if(!operation_thresholds||!cards||!*cards)return;
-        if(has_baseline||!plan.frames) {
+        if(catalogue) {
+            user_replays=user_replay::project(sources,operation_profiles,*catalogue,control,matching);
+        } else if(has_baseline||!plan.frames) {
             const auto bindings=operation_analysis::bind_jank_operations(sources,plan,range_input,control,false);
             user_replays=user_replay::project(sources,operation_profiles,bindings,control,matching);
         }
@@ -696,8 +698,11 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
             SubstageTimings subtiming(control.execution_progress,"frame_catalogue_plan");
             subtiming.next("plan_scopes");plan=plan_scopes(sources,range_input,config,control);
             subtiming.next("bind_observation_identities");bind_observation_identities(plan,sources);
-            subtiming.next("operation_startup_states");
-            startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
+            if(!has_baseline&&plan.frames) {
+                subtiming.next("operation_startup_states");
+                startup_states=operation_analysis::operation_startup_states(sources,plan,
+                    operation_analysis::bind_jank_operations(sources,plan,range_input,control,false),control);
+            }
             if(operation_thresholds) {
                 subtiming.next("operation_threshold_counts");
                 threshold_projection=operation_analysis::operation_threshold_counts(
@@ -715,11 +720,15 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         std::vector<ScopeRequest> catalogue_requests;
         if(has_baseline) {
             enter("frame_catalogue_matching");
+            // These three projections see the same complete catalogue. Threshold
+            // samples and hydrated windows keep their own frame assignments.
+            const auto bindings=operation_analysis::bind_jank_operations(sources,plan,range_input,control);
+            startup_states=operation_analysis::operation_startup_states(sources,plan,bindings,control);
             projecting("plan_comparisons");
             Value discovery_budget=budget;
             EvidenceSet discovery_evidence;discovery_evidence.scopes.resize(plan.scopes.size());
             auto discovery_comparisons=operation_analysis::plan_comparisons(sources,plan,discovery_evidence,
-                range_input,config,discovery_budget,control,&catalogue_matches,nullptr,
+                range_input,config,discovery_budget,control,&catalogue_matches,&bindings,
                 operation_thresholds?&operation_profiles:nullptr);
             catalogue_requests=std::move(discovery_comparisons.evidence_requests);
             if(threshold_mode!="external") {
@@ -727,8 +736,8 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
                 startup_binds=startup_bind_evidence(sources,plan,catalogue_requests,control);
             }
             projecting("frame_fact_ranges");
-        }
-        collect_replays(catalogue_matches?&catalogue_matches->document:nullptr);
+            collect_replays(catalogue_matches?&catalogue_matches->document:nullptr,&bindings);
+        } else collect_replays(nullptr);
         std::map<std::size_t,std::vector<std::pair<I,I>>> windows;
         const I margin=window_request.integer()*1000000;
         for(std::size_t index=0;index<plan.scopes.size();++index) {
@@ -824,7 +833,8 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     enter("plan_scopes");
     if(!windowed)plan=plan_scopes(sources,range_input,config,control);
     if(!windowed&&request.at("kind").text()=="trace") {
-        startup_states=operation_analysis::operation_startup_states(sources,plan,range_input,control);
+        if(plan.frames)startup_states=operation_analysis::operation_startup_states(sources,plan,
+            operation_analysis::bind_jank_operations(sources,plan,range_input,control,false),control);
         if(operation_thresholds) {
             threshold_projection=operation_analysis::operation_threshold_counts(
                 sources,plan,range_input,config.at("jank_detection"),control,

@@ -185,6 +185,11 @@ def decode_frame_cards(text,cancelled):
     return _restore_cards(document,cancelled)
 
 
+def bound_source_config(config):
+    """After source selection the kernel receives descriptors and explicit windows."""
+    return {k:v for k,v in config.items() if k not in ('source_contexts','prepared_local_tools')}
+
+
 def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkpoint=False, on_stream=None,
             owned=None,retained=None,summary_cache=None,window_inputs=None,defer_card_decode=False):
     request_metadata = request if isinstance(request, dict) else {}
@@ -197,6 +202,8 @@ def _invoke(request, operation, cancelled, progress=None, *, stream=None, checkp
     library = available_library()
     encode_started=perf_counter()
     transport=request
+    if request_metadata.get('schema')=='native-summary-frame-scan-request/1' and request.get('configuration'):
+        transport=dict(request,configuration=bound_source_config(request['configuration']))
     if request_metadata.get('schema')=='native-analysis-unit-request/1':
         capability=getattr(library,'perfsage_analysis_unit_transport_abi',None)
         if capability is None:

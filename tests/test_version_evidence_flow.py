@@ -26,7 +26,10 @@ def publish(tmp_path, monkeypatch, rows, *, settings=None):
     from perfsage.vnext import version_comparison_scope
     account = dict(status='verified', original=3, remaining=3, comparable=dict(target=5,baseline=5,delta=0),
                    unverified=dict(target=7,baseline=4,delta=3),operation_behavior=[])
-    monkeypatch.setattr(version_comparison_scope, 'account', lambda *args: (account, {}))
+    def saved_account(path, *args, input_digest):
+        input_digest.update(path.read_bytes())
+        return account, {}
+    monkeypatch.setattr(version_comparison_scope, 'account', saved_account)
     path=tmp_path/'version-input.jsonl'
     path.write_text('{}\n', encoding='utf8')
     context=SimpleNamespace(run=tmp_path, publication_guard=nullcontext, manifest=dict(run_id='test',

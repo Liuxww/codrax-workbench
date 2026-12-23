@@ -324,10 +324,9 @@ V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
 
 // Consume the existing full marker catalogue before window hydration releases it.
 // No parser policy, frame decisions or matching inputs are changed.
-V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const V& input,const ControlView& control) {
+V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const OperationBindings& operations,const ControlView& control) {
     A result;
     if(!plan.frames)return result;
-    const auto operations=bind_jank_operations(sources,plan,input,control,false);
     std::set<std::size_t> startup_sources;
     for(const auto& operation:operations.operations)
         if(first_string(operation.scope,{"operation_name","atom_scene_operation"}).find("启动")!=std::string::npos)

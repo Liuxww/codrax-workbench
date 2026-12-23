@@ -6,7 +6,6 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <list>
 #include <queue>
 #include <type_traits>
 
@@ -53,33 +52,6 @@ struct Work {
         if(!fs::create_directory(path))throw std::runtime_error("fragment planner work directory already exists");
     }
     ~Work() {std::error_code ignored;fs::remove_all(path,ignored);}
-};
-struct WriterPool {
-    struct Writer {
-        std::unique_ptr<std::ofstream> stream;
-        std::list<fs::path>::iterator recent;
-    };
-    std::map<fs::path,Writer> streams;
-    std::list<fs::path> recent;
-    void append(const fs::path& path,const Record& record) {
-        auto found=streams.find(path);
-        if(found==streams.end()) {
-            if(streams.size()>=kMergeFiles) {
-                // Reuse hot cohort handles within the SAME 32-file budget.
-                // Lexical eviction repeatedly closed active small-name files.
-                const auto victim=streams.find(recent.back());
-                victim->second.stream->flush();
-                if(!*victim->second.stream)throw std::runtime_error("fragment spool flush failed");
-                streams.erase(victim);recent.pop_back();
-            }
-            auto stream=std::make_unique<std::ofstream>(path,std::ios::binary|std::ios::app);
-            if(!*stream)throw std::runtime_error("cannot create fragment spool");
-            recent.push_front(path);
-            found=streams.emplace(path,Writer{std::move(stream),recent.begin()}).first;
-        } else recent.splice(recent.begin(),recent,found->second.recent);
-        write_record(*found->second.stream,record);
-    }
-    void close() {for(auto& row:streams){row.second.stream->flush();if(!*row.second.stream)throw std::runtime_error("fragment spool flush failed");}streams.clear();recent.clear();}
 };
 template<class Less>
 fs::path external_sort(const fs::path& input,const fs::path& directory,const std::string& prefix,
@@ -151,7 +123,21 @@ struct Planner {
         return identity_less(a.row,b.row);
     }
     void load(const V& request) {
-        WriterPool writers;
+        // The cohort map owns each path throughout load. Reuse the sort phase's
+        // record limit to batch interleaved writes in original per-cohort order.
+        std::map<const fs::path*,std::vector<Record>> pending;
+        std::size_t buffered=0;
+        const auto flush=[&] {
+            for(const auto& [path,records]:pending) {
+                check_cancelled(control);
+                std::ofstream stream(*path,std::ios::binary|std::ios::app);
+                if(!stream)throw std::runtime_error("cannot create fragment spool");
+                stream.write(reinterpret_cast<const char*>(records.data()),std::streamsize(records.size()*sizeof(Record)));
+                stream.close();
+                if(!stream)throw std::runtime_error("fragment spool flush failed");
+            }
+            pending.clear();buffered=0;
+        };
         const auto* refs=array(get(request,"catalog_refs"));if(!refs)throw std::invalid_argument("fragment catalog_refs must be an array");
         for(const auto& ref:*refs) {
             check_cancelled(control);
@@ -186,7 +172,8 @@ struct Planner {
                 const auto name=normalize_anomaly_name(str(row,"name"));auto& cohort=cohorts[name];
                 if(cohort.path.empty()){cohort.name=name;cohort.path=work.path/fs::u8path(stable_identity("cohort",V(name))+".rows");}
                 if(owner.side=="target")++cohort.target;else ++cohort.baseline;
-                writers.append(cohort.path,record);
+                pending[&cohort.path].push_back(record);
+                if(++buffered==kSortRecords)flush();
                 if(!owner.candidates||record.duration>owner.fallback.duration||
                     (record.duration==owner.fallback.duration&&key_compare(record,owner.fallback)>0)) {
                     owner.fallback=record;owner.fallback_cohort=name;
@@ -194,7 +181,7 @@ struct Planner {
                 owner.candidates=true;if(candidates==(std::numeric_limits<I>::max)())throw std::overflow_error("fragment population overflow");++candidates;
             }
         }
-        writers.close();
+        flush();
     }
     template<class ValueOf>
     double median(const fs::path& path,const std::string& side,I count,ValueOf value) const {

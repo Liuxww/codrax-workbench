@@ -192,9 +192,9 @@ def visible_card(page):
     return page
 
 
-def _baseline_page(row,profile,mechanisms,audit):
+def _baseline_page(row,profile,mechanisms,audit,trace_urls=None):
     from .legacy_report_adapter import independent_frame_page
-    return independent_frame_page(row,profile,mechanisms,audit)
+    return independent_frame_page(row,profile,mechanisms,audit,trace_urls)
 
 
 def _finish_names(pages,by_id,sources):
@@ -265,6 +265,7 @@ def prepare(outcome,manifest):
     from .paired_frame_report import baseline_jank_index,frame_comparison
     baseline_janks=baseline_jank_index(by_id.values())
     baseline_pages={}
+    trace_urls={}
     records=[None]*len(rows)
     # Finish each target while its full page is live. Consume standalone
     # baseline pages only after the last pair, retaining native record order.
@@ -276,7 +277,7 @@ def prepare(outcome,manifest):
         page=row.get('frame_card')
         if 'frame_card' not in row and row.get('side')=='target':
             pages=_project_frames((row,),by_id,display,profile,unmatched,mechanisms,audit,
-                                  baseline_pages=baseline_pages,baseline_janks=baseline_janks)
+                                  baseline_pages=baseline_pages,baseline_janks=baseline_janks,trace_urls=trace_urls)
             page=pages.pop() if pages else None
         if page and identity in timelines:
             page['drawing_timeline']=timelines[identity]
@@ -285,7 +286,7 @@ def prepare(outcome,manifest):
             page['preanalysis_candidates']=candidates
         if row.get('side')=='baseline' and 'frame_card' not in row:
             page=(baseline_pages.pop(identity) if identity in baseline_pages else
-                  _baseline_page(row,profile,mechanisms,audit))
+                  _baseline_page(row,profile,mechanisms,audit,trace_urls))
         if page:
             baseline_id=frame_comparison(row.get('comparison')).get('baseline_observation_id')
             cached=by_id.get(baseline_id,{})

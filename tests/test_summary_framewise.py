@@ -7,6 +7,32 @@ import pytest
 from perfsage.vnext import summary_framewise as module
 
 
+def test_operation_plans_share_catalog_and_hash_exact_facts_in_one_pass(tmp_path,monkeypatch):
+    from hashlib import sha256
+    scopes=[dict(test_case_name=case,test_case_execution_id='1',side='baseline',operation_name='scroll')
+            for case in ['a','b','a']]
+    manifest=dict(sources=[dict(source_id='t',test_case_name='a',test_case_execution_id='1',side='target')],
+                  local_scopes=scopes)
+    catalog=module.FramewiseCatalog(manifest)
+    assert catalog.by_case['a']==[scopes[0],scopes[2]]
+    path=tmp_path/'frames.jsonl'
+    row=dict(observation_id='obs',source_id='t',side='target',thread_id=1,start_ns=100,end_ns=200)
+    raw=(json.dumps(row)+'\r\n'+json.dumps(row)+'\n').encode()
+    path.write_bytes(raw)
+    opened=[]
+    original=Path.open
+    def observe(self,*args,**kwargs):
+        if self==path:opened.append(self)
+        return original(self,*args,**kwargs)
+    monkeypatch.setattr(Path,'open',observe)
+    first,second=[module.FramewisePlan(tmp_path,manifest,dict(operation_id=key,has_baseline=False),path,[],catalog)
+                  for key in ('x','y')]
+    assert len(opened)==2
+    assert first.sources is second.sources and first.scope_operations is second.scope_operations
+    assert first.input_sha256==second.input_sha256==sha256(raw).hexdigest()
+    assert first.targets==second.targets==['obs'] and first.rows is not second.rows
+
+
 def plan(tmp_path,*,baseline=False):
     from test_summary_investigation import facts
     rows,packet=facts(tmp_path)
