@@ -2178,6 +2178,14 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     const annotated=new Set();
   return eligible.slice(0,5).map(({source,parent,...row})=>{
       row.amount=duration(row.impact_us)+(row.share==null?'':' · '+(row.share/100).toFixed(2)+'%');
+      // Missing capacity prevents scaling, but does not invalidate the native
+      // frame-wide coverage observation. Keep the ledger share separate.
+      const local=frame.frame_local_observation;
+      if(!delta&&!newFrame&&row.attribution_group==='unresolved'&&row.traceBinding.part==='running_unscaled'&&
+          local?.domain==='frame_local_absolute'&&local.root_cause_id==='unknown_cpu_execution'){
+        return {...row,...local,levels:[local.root_cause],
+          evidence:local.evidence+' 本帧运行算力未知的时段占 '+row.amount+'，无法折算等效负载。'};
+      }
       row.evidence=row.details;
       if(source&&!shown.has(source)){
         shown.add(source);

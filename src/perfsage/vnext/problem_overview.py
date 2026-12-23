@@ -144,7 +144,7 @@ def _ledger_problem(head):
     if not head:
         return None
     return dict(key=cause_cluster_key(head['label']), label=head['label'],
-                mechanism=head['mechanism'], impact_ns=head['impact_us']*1000,
+                mechanism=head['mechanism'], impact_ns=None if head['impact_us'] is None else head['impact_us']*1000,
                 evidence=head['evidence'], exact_attribution=False, spans=[])
 
 

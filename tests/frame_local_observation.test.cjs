@@ -16,5 +16,21 @@ target.frame_local_observation={domain:'frame_local_absolute',root_cause:'未知
   evidence:'函数覆盖 2.50%；未解释 39.00 ms',impact_duration_ns:null,causal_claim:false};
 assert.match(context.targetFrameAnalysis(target,'目标帧根因',[]),/未知CPU执行耗时\(函数覆盖不足\)/);
 assert(!context.targetFrameAnalysis(target,'目标帧根因',[]).includes('原因待确认'));
+const ledger={duration_us:40000,totals_us:{unresolved:40000},
+  breakdown_us:{unresolved:{running_unscaled:30000,missing:10000}}};
+target.frame_local_observation.root_cause_id='unknown_cpu_execution';
+target.frame_attribution=ledger;
+const rows=context.frameAttributionRows(target);
+assert.equal(rows[0].root_cause,target.frame_local_observation.root_cause);
+assert.equal(rows[0].causal_claim,false);
+assert.equal(rows[0].impact_duration_ns,null);
+assert.match(rows[0].evidence,/函数覆盖 2.50%.*运行算力未知.*30.000 ms/);
+assert.doesNotMatch(rows[0].evidence,/影响时长/);
+assert.equal(rows[1].root_cause,'原因待确认');
+assert.equal(rows[0].share+rows[1].share,10000);
+assert.equal(context.frameAttributionRows({frame_attribution:ledger})[0].root_cause,'原因待确认');
+assert.equal(context.frameAttributionRows(target,false,false,true).length,0);
+target.frame_attribution_difference={...ledger,status:'measured',target_duration_us:40000};
+assert.equal(context.frameAttributionRows(target,true).length,0);
 assert(source.includes('analysisResultList(results,"差异分析",[],true,summary)'));
 console.log('Explicit native frame-local observation displayed separately; original roots and relative differences preserved: passed');

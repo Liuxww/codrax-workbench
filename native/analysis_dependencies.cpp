@@ -2,7 +2,7 @@
 #include "priority_semantics.h"
 #include "unit_thread_work_observation.h"
 
-#include "marker_semantics.h"
+#include "frame_execution_envelope.h"
 #include "state_queries.h"
 #include "state_source.h"
 
@@ -269,7 +269,7 @@ void register_world(const facts::Store& store,NativeWorld& world,const Dependenc
                 const auto& row=functions[i];auto inserted=names.emplace(row.name(),I(names.size()));
                 const I columns[]={row.start(),row.end(),I(i+1),row.parent<0?0:row.parent+1,I(i),
                     inserted.first->second,perfsage::non_stack_marker(row.name(),row.asynchronous)?I(0):
-                        (perfsage::binder_transport_wrapper(row.name())||perfsage::frame_envelope_wrapper(row.name()))?I(2):I(1),I(row.closed)};
+                        (perfsage::binder_transport_wrapper(row.name())||perfsage::unit::frame_execution_envelope(row.name()))?I(2):I(1),I(row.closed)};
                 calls.insert(calls.end(),std::begin(columns),std::end(columns));
             }
             auto handle=Owned(perfsage_trace_thread_free);

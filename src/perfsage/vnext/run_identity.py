@@ -12,6 +12,7 @@ from ..trace_clock import CLOCK_ALIGNMENT_VERSION
 
 def _analysis_fingerprint(manifest,backend):
     from ..evolution.runtime import analysis_identity
+    from .ledger_overview import VERSION as frame_overview_version
     evolution=analysis_identity()
     from .target_admission import VERSION as target_admission_version
     from ..analysis.public_mechanisms import baseline as public_mechanism_baseline
@@ -29,11 +30,11 @@ def _analysis_fingerprint(manifest,backend):
             root_event_marks="native-call-refs-and-saved-supply-bands/2",
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
             frame_comparison_scope='exact-operation-thread-event-routing/42-drawing-tiebreak',
-            frame_overview='card-ledger-heads/3',
+            frame_overview=frame_overview_version,
             frame_difference_admission='matched-or-new-frame/3',
             frame_delta_attribution='frame-delta-attribution/2',
             frame_supply_attribution='exclusive-supply/4',
-            frame_work_attribution='unified-specialties-and-waits/15',
+            frame_work_attribution='unified-specialties-and-waits/16',
             baseline_jank_analysis='shared-single-frame-supplements-and-card/1',
             matched_normal_analysis='shared-single-frame-supplements/1',
             function_load_grouping='ignore-numeric-values/1',

@@ -1337,6 +1337,11 @@ def _frame(row):
     for role, source, output in (('target', frame, value['frame_metrics']), ('baseline', baseline or {}, value.get('baseline', {}))):
         if role == 'target' and row.get('side') == 'target' and source.get('root_cause'):
             output['root_cause'] = source['root_cause']
+        local = source.get('frame_local_observation') or {}
+        if (role == 'target' and row.get('side') == 'target' and local.get('domain') == 'frame_local_absolute'
+                and local.get('root_cause_id') == 'unknown_cpu_execution'):
+            output['frame_local_observation'] = {key:local[key] for key in
+                ('root_cause', 'root_cause_id', 'domain', 'causal_claim', 'evidence')}
         info = source.get('frame_information') or {}
         attribution = source.get('frame_attribution') or info.get('frame_attribution') or {}
         if attribution:

@@ -146,6 +146,7 @@ def target_frame_balance(plan, flow):
             paired_jank.add(base.get('observation_id') or (base.get('source_id'), base.get('thread_id'), base.get('start_ns'), base.get('vsync_id')))
         inside = any(lo <= row['start_ns'] < row['end_ns'] <= hi for lo, hi in ranges[sid])
         primary = next(iter(row.get('conclusions') or ()), {})
+        local = metrics.get('frame_local_observation') or {}
         native = metrics.get('frame_attribution') or {}
         amounts = sorted((native.get('totals_us') or {}).items(), key=lambda item: -item[1])
         costs = '，'.join(f'{labels[key]} {us/1000:.3f} ms' for key, us in amounts if us and key in labels)
@@ -154,8 +155,8 @@ def target_frame_balance(plan, flow):
             target=metrics.get('vsync_id'), duration_ms=metrics.get('frame_duration_ms'), inside=inside,
             status=status, baseline=base.get('vsync_id') if paired else None,
             baseline_ms=base.get('frame_duration_ms') if paired else None,
-            cause=metrics.get('root_cause') or primary.get('root_cause') or '原因待确认',
-                           evidence=primary.get('evidence') or '', costs=costs,
+            cause=local.get('root_cause') or metrics.get('root_cause') or primary.get('root_cause') or '原因待确认',
+                           evidence=(local or primary).get('evidence') or '', costs=costs,
                            groups={c['root_group_ref']:c['root_cause'] for c in row.get('conclusions', ())
                                    if c.get('root_group_ref') and c.get('root_cause')},
                            **frame_ledger_evidence(row, paired)))

@@ -25,7 +25,7 @@
 #include "analysis_evidence.h"
 #include "resource_measurement_index.h"
 #include "analysis_unit_contract.h"
-#include "marker_semantics.h"
+#include "frame_execution_envelope.h"
 #include "interval_sets.h"
 #include "unit_conclusion_impact.h"
 #include "state_source.h"
@@ -526,7 +526,7 @@ struct SourceQueryGeneration {
             const I node=I(i)+1;
             const I parent=row.parent<0?0:row.parent+1;
             const I work=row.asynchronous||perfsage::non_stack_marker(row.name(),row.asynchronous)?0:
-                (perfsage::binder_transport_wrapper(row.name())||perfsage::frame_envelope_wrapper(row.name()))?2:1;
+                (perfsage::binder_transport_wrapper(row.name())||perfsage::unit::frame_execution_envelope(row.name()))?2:1;
             calls.insert(calls.end(),{row.start(),row.end(),node,parent,identity,name.first->second,work,I(row.closed)});
         }
         const auto position=state_positions.find(tid);

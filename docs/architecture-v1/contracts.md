@@ -221,6 +221,12 @@ linked_stages 保存通过身份验证的阶段和证据引用，detail.interval
 帧归因 revision 5 对应缓存身份 unified-specialties-and-waits/11。三平台共用同一份账本。Running 的等效负载归入最内层命中的专项，普通子调用只进入 exclusive_leaves_us 明细，未命中专项的时间仍按函数归集。等待型点位仅标记对应等待时间。锁、非 IO 的 D 和 Sleep 共用已准入的唤醒链和剪枝预算，锁保留对象分组。wait_rows 按等待方、阻塞线程实例和自身贡献机制拆出 Sleep 和 D 的互斥明细，wait_titles 保存等待专项名称。双帧按角色、进程、规范线程名和机制对齐，身份有歧义或调查不完整时退回双方可比的汇总层。明细、原始证据和父级合计不可重复相加。
 阻塞线程优先级反转沿用归因片段实际使用的阻塞线程优先级，按同一时段主线程的调度优先级采样和变更分段。wait_rows 的反转行、lock_groups 的最大贡献反转线程通过 priority_pairs 保存双方 TID、优先级和累计微秒，缺失值为空，0 为有效值。差异行分别保留 target_priority_pairs 与 baseline_priority_pairs。证据不改变准入、剪枝或归因判定。
 帧卡先计算完整账本占比，再过滤展示项。单帧或双帧有已归类负载时，通用的高负载·原因待确认不参与 TOP5。保留满足覆盖率条件的未知CPU执行耗时及其证据。
+
+三平台原生函数工作量查询和帧账本共用 `frame_execution_envelope`。帧入口自身的 Running 归为包装调用，子函数仍按独占 Running 计入覆盖。鸿蒙的 ReceiveVsync、UIVsyncTask 等入口以及安卓和卓易通客体的帧回调沿用各自的帧身份和线程范围。已覆盖 Running 严格少于一半才满足稀疏覆盖条件。
+
+单帧 `unresolved.running_unscaled` 入选时，若原生已发布同帧 `frame_local_absolute` 的 `unknown_cpu_execution`，帧卡与汇总共用该观测及整帧覆盖证据。算力未知的时长和占比只描述原账本项，不能推断该段的函数覆盖或收益。此项作为首项时 `ledger_heads.single.impact_us` 为空。缺少调度状态、阻塞方、未发布的观测和版本差异不使用此替换。
+
+操作明细的目标帧通过 `frame_metrics.frame_local_observation` 携带已发布的未知 CPU 执行观测名称、领域、非因果标记和证据。目标帧列表展示该观测，原始根因、分组、配对及差异账本保持独立。
 单帧分级账本的 sparse_work 按 main、render 保存 unknown_cpu_execution 的原生观测。仅对已纳入的 Running 中未分配给具体函数或专项的等效负载使用；原有函数覆盖条件为已覆盖 Running 严格小于未覆盖 Running。证据使用实测 Running、覆盖率和未解释 Running，不能将原始时长重复加到帧长。整帧观测的发布优先级、剪枝预算和双帧差异统计不变。 未承担专项的帧边界和传输包装调用以 work_wrapper 标记。仅当该角色满足原覆盖率判定时，单帧把这些包装调用的等效耗时并入 sparse_work[role].load_us；函数对比继续保留原有调用路径与数值。
 阻塞线程按自身承担的 Running 与主线程、渲染线程共用核簇归因。只查询已准入的排他片段，沿用原帧起点和迁核前 20 ms 排除规则。核簇损失互斥拆为 migration_opportunity、higher_capacity_busy、affinity_capacity、lower_capacity，最后一项表示具体原因未确认。Sleep 与 D 使用 blocker_ 前缀，锁保持按对象归集。高算力核全部被占用时，occupant_groups 按阻塞线程、候选核保留占用线程前三名和重叠时长。差异的 target_occupant_groups 和 baseline_occupant_groups 各自保留原侧身份。并行占用时长不累加到损失。
 

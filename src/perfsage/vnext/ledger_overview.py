@@ -3,7 +3,7 @@ import json
 from functools import lru_cache
 
 
-VERSION = "card-ledger-heads/3"
+VERSION = "card-ledger-heads/5"
 
 
 @lru_cache(maxsize=1)
@@ -30,6 +30,8 @@ _SELECT_HEADS = """
       const head = rows => {
         const row = rows?.[0];
         if (!row) return null;
+        if (row.domain === 'frame_local_absolute')
+          return {label:row.root_cause, impact_us:null, mechanism:row.root_cause_id, evidence:row.evidence};
         const worker = row.waitDetails?.[0];
         const evidence = worker ? [row.evidence,worker.title,worker.text].filter(Boolean).join('\\n') : row.evidence;
         return {label:row.root_cause, impact_us:row.impact_us,
@@ -65,6 +67,7 @@ def project_heads(cards):
         delta = (target.get('frame_attribution_difference') or info.get('frame_attribution_difference')
                  or (card.get('difference_investigation') or {}).get('frame_attribution_difference'))
         data = dict(target=dict(frame_attribution=ledger, frame_attribution_difference=delta,
+                                frame_local_observation=target.get('frame_local_observation'),
                                 analysis_results=target.get('analysis_results')),
                     baseline=dict(frame_attribution=baseline.get('frame_attribution') or
                                   (baseline.get('frame_information') or {}).get('frame_attribution')),

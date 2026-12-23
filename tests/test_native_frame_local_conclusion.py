@@ -74,6 +74,52 @@ def test_actual_native_scope_and_report_keep_observation_separate(tmp_path,case,
 UNKNOWN_CPU='未知CPU执行耗时(函数覆盖不足)'
 
 
+@pytest.mark.parametrize('platform', ['harmony', 'guest', 'aosp'])
+@pytest.mark.parametrize('frequency,unscaled_us', [
+    ([], 100_000), ([(1.070, 3_000_000)], 70_000), ([(.98, 3_000_000)], 0)])
+def test_frame_entry_does_not_mask_sparse_running(tmp_path, platform, frequency, unscaled_us):
+    from test_native_frame_difference import trace as frame_trace
+    from perfsage.vnext.problem_overview import single_frame_problem
+    path = tmp_path / 'entry.ftrace'
+    # A second callback scope can span almost the entire frame.
+    callback = ('H:UIVsyncTask[timestamp:1000000000]' if platform == 'harmony'
+                else 'Choreographer#doFrame - resynced to 41 in 1ms')
+    frame_trace(path, duration=.100, platform=platform, frequency=frequency,
+                work=[(1.001, 1.099, callback)])
+    analysis = execute(tmp_path, [_source('s', path, platform=platform)], platform)
+    row, = [f for f in analysis['findings'] if f.get('metric_kind') == 'jank']
+    local = row['frame_local_conclusion']
+    assert local['eligible'] and local['conclusion']['title'] == UNKNOWN_CPU
+    assert local['conclusion']['observed_work_ns'] == 100_000_000
+    assert local['conclusion']['covered_running_ns'] == 50_000  # SharedBusiness only
+    ledger = row['frame_attribution']
+    assert sum(ledger['totals_us'].values()) == 100_000
+    assert ledger['breakdown_us']['unresolved'].get('running_unscaled', 0) == unscaled_us
+    report = adapt(analysis)
+    card = next(c for c in report['frame']['items'] if c['frame_key'] == row['observation_id'])
+    problem = single_frame_problem(card)
+    assert UNKNOWN_CPU in problem['label']
+    assert '函数覆盖 0.05%' in problem['evidence']
+    if unscaled_us:
+        assert '运行算力未知' in problem['evidence']
+        assert problem['impact_ns'] is None
+        assert report['overview']['root_cause_distribution'][0]['root_cause'] == UNKNOWN_CPU
+    else:
+        assert ledger['sparse_work']['main']['load_us'] == 99_950
+
+    from types import SimpleNamespace
+    from perfsage.vnext.version_summary import _frame
+    from perfsage.vnext.operation_behavior_report import target_frame_balance
+    identity = row['observation_id']
+    summary = _frame(dict(row, frame_card=card))
+    plan = SimpleNamespace(rows={identity:summary}, targets=[identity], sources={}, operation={})
+    balance = target_frame_balance(plan, dict(executions=[]))
+    item, = balance['target_frames']
+    assert item['cause'] == UNKNOWN_CPU
+    assert '函数覆盖 0.05%' in item['evidence']
+    assert summary['frame_metrics']['root_cause'] == card['target']['root_cause']
+
+
 @pytest.mark.parametrize('work,covered',[
     ([(1_000_000,2_000_000,'businessWork')],1_000_000),
     ([(1_000_000,5_000_000,'outerWork'),(2_000_000,4_000_000,'innerWork')],4_000_000),
@@ -121,6 +167,8 @@ def test_sparse_coverage_boundary_counts_all_distinct_work(tmp_path,covered,elig
     assert local['eligible'] is eligible,local
     if eligible:assert local['conclusion']['covered_running_ns']==covered//1000*1000
     else:assert local['reason']=='function_coverage_not_sparse'
+    summary = adapt(analysis)['overview']['root_cause_distribution']
+    assert any(item['root_cause'] == UNKNOWN_CPU for item in summary) is eligible
 
 
 @pytest.mark.parametrize('case',['partial','runnable','leaf','supply'])
