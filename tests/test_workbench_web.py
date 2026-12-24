@@ -138,8 +138,8 @@ def test_javascript_parses_when_node_is_available():
     assert completed.returncode == 0, completed.stderr
 
 
-@pytest.mark.parametrize('scope',[(),('--job-search',),('--analysis-draft',),('--report-platform',),('--dataset-picker',)],
-                         ids=['all','job-search','analysis-draft','report-platform','dataset-picker'])
+@pytest.mark.parametrize('scope',[(),('--job-search',),('--analysis-draft',),('--report-platform',),('--dataset-picker',),('--dataset-manager',)],
+                         ids=['all','job-search','analysis-draft','report-platform','dataset-picker','dataset-manager'])
 def test_real_ui_handlers_poll_and_retry_without_duplicate_jobs(scope):
     node=shutil.which('node')
     if node is None:pytest.skip('Node optional UI behavior runner unavailable')

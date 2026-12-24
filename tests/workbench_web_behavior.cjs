@@ -223,6 +223,58 @@ async function main() {
   run(fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'chat-text.js'),'utf8'));
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
   await checkReportPlatform();
+  if(process.argv[3]==='--dataset-manager') {
+    run("state.user={id:'me'};state.activeTab='datasets'");
+    const start='2026-12-24T08:30',time=Date.parse(start)/1000;
+    const data=(id,offset,extra={})=>({id,created:time+offset,creator:'me',name:id,status:'ready',...extra});
+    const recent=[data('next',60),data('protected',58,{cleanup_exempt:true}),data('other',45,{creator:'someone'})];
+    const older=[data('busy',59.9,{creator_name:'甲'}),data('mine',0,{assets:[{name:'OLDER.trace'}]}),data('previous',-1)];
+    const deleted=[];
+    route=async(path,options)=>{
+      if(options.method==='DELETE') {
+        assert.equal(get('dataset-delete').disabled,true);
+        deleted.push(path);
+        if(path==='/datasets/busy') return {status:409,body:{error_code:'dataset_in_use'}};
+        return {body:{deleted:true}};
+      }
+      if(path.includes('cursor=older')) return {body:{items:older.filter(d=>!deleted.includes('/datasets/'+d.id) || d.id==='busy')}};
+      if(path.startsWith('/datasets?')) return {body:{items:recent,next_cursor:'older'}};
+      return {body:{datasets:[]}};
+    };
+    const boxes=()=>get('data-manager').querySelectorAll('input');
+    const select=input=>{input.checked=true;input.listeners.change();};
+    const filter=(id,value)=>{get(id).value=value;get(id).listeners.input();};
+    await run('loadDatasets()');
+    assert.equal(boxes().length,4);
+    filter('dataset-from',start);filter('dataset-until',start);
+    await run('state.datasetTailLoad');
+    assert.deepEqual(boxes().slice(1).map(input=>input.value),['busy','protected','other','mine']);
+    assert.equal(boxes()[2].disabled,true);assert.equal(boxes()[3].disabled,true);
+    select(boxes()[1]);assert.ok(boxes()[0].indeterminate);
+    select(boxes()[0]);assert.equal(get('dataset-selected').textContent,'已选 2 份');
+    filter('dataset-search','older.TRACE');
+    assert.equal(boxes().length,2);assert.equal(boxes()[1].value,'mine');
+    filter('dataset-search','甲');assert.equal(boxes()[1].value,'busy');
+    assert.equal(get('dataset-delete').disabled,true);
+    filter('dataset-search','');filter('dataset-until','2026-12-24T08:29');
+    assert.match(text(get('data-manager')),/结束时间不能早于/);
+    filter('dataset-until',start);select(boxes()[0]);get('dataset-clear').onclick();
+    assert.equal(get('dataset-delete').disabled,true);
+    select(boxes()[0]);await run('loadDatasets(false,state.generation,true)');
+    assert.equal(get('dataset-selected').textContent,'已选 2 份');
+    context.confirm=()=>false;await get('dataset-delete').onclick();assert.deepEqual(deleted,[]);
+    context.confirm=message=>{assert.match(message,/所选的 2 份/);return true;};
+    await get('dataset-delete').onclick();
+    assert.deepEqual(deleted,['/datasets/busy','/datasets/mine']);
+    assert.match(get('dataset-result').textContent,/已删除 1 份，失败 1 份。.*busy.*准备或分析/s);
+    assert.deepEqual(boxes().slice(1).filter(input=>input.checked).map(input=>input.value),['busy']);
+    get('dataset-reset').listeners.click();
+    assert.equal(boxes().length,6);
+    run('state.user.admin=true;renderDatasetManager()');
+    assert.ok(!boxes().find(input=>input.value==='other').disabled);
+    assert.ok(boxes().find(input=>input.value==='protected').disabled);
+    return;
+  }
   if(process.argv[3]==='--dataset-picker') {
     for(const [reason,label] of [['import_root_disabled','共享目录已停用'],['import_root_changed','共享目录已变更']]){
       assert.equal(run(`datasetCanAnalyze({status:'ready',input_availability:'${reason}'})`),false);

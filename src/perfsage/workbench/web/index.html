@@ -130,8 +130,20 @@
           </div>
           <div class="panel">
             <div class="dataset-head"><h2>管理已接入数据</h2><span id="dataset-count" role="status"></span></div>
-            <p class="dataset-note">删除保留任务记录和报告。共享目录的源文件不会删除；正在使用的数据需先停止任务。</p>
-            <div id="data-manager" aria-live="polite"></div>
+            <div class="row dataset-filters">
+              <label>搜索数据<input id="dataset-search" type="search" placeholder="名称、文件名、编号或创建人"></label>
+              <label>接入时间从<input id="dataset-from" type="datetime-local"></label>
+              <label>至（含该分钟）<input id="dataset-until" type="datetime-local"></label>
+              <button type="button" id="dataset-reset">重置筛选</button>
+            </div>
+            <div class="row dataset-tools">
+              <span id="dataset-selected" role="status"></span>
+              <button type="button" id="dataset-clear" disabled>取消选择</button>
+              <button type="button" id="dataset-delete" disabled>删除所选</button>
+              <span class="muted">批量删除跳过已豁免的数据。任务记录、报告和共享目录源文件保留。</span>
+            </div>
+            <p id="dataset-result" role="status"></p>
+            <div id="data-manager" class="table-scroll"></div>
           </div>
         </section>
         <section id="tab-analysis" class="panel form-panel" hidden><p>选择已准备的数据。提交后在历史任务中查看进度。</p><button id="import-data" type="button">上传或导入新 Trace</button><form id="analysis-form">

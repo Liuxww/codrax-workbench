@@ -109,6 +109,22 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 .task-progress progress{display:block;box-sizing:border-box;min-width:0;max-width:100%;height:6px;margin-top:4px}
 /* Progress belongs to the status cell, including long internal stage names. */
 .runs-table{min-width:960px}
+.dataset-filters{align-items:flex-end}
+.dataset-filters>label{flex:0 1 220px;min-width:min(205px,100%);margin:0}
+.dataset-filters>label:first-child{flex:1 1 240px}
+.dataset-filters button{min-height:36px}
+.dataset-tools{margin:16px 0;font-size:12px}
+.dataset-tools .muted{color:var(--muted)}
+#dataset-delete:enabled{color:#b42318;border-color:#e9b9b4}
+#dataset-delete:enabled:hover{background:#fff4f2}
+#dataset-result{white-space:pre-line;overflow-wrap:anywhere;max-height:140px;overflow:auto;color:var(--ink)}
+#dataset-result:empty{display:none}
+#data-manager th:first-child{width:52px}
+#data-manager th:nth-child(5){width:140px}
+#data-manager th:last-child{width:220px}
+#data-manager td{overflow-wrap:anywhere}
+#data-manager input{margin:0;width:16px;height:16px;vertical-align:middle;accent-color:var(--accent)}
+#data-manager tr:has(input:checked) td{background:#f2f5fa}
 .runs-table th:nth-child(1){width:180px}
 .runs-table .task-progress>span{display:block;line-height:1.5}
 /* Overall task step reads above the current stage's own count and estimate. */

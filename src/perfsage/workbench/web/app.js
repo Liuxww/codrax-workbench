@@ -502,6 +502,8 @@ async function selectProject(id) {
   state.listPages=new Map();state.datasetCursor=null;state.datasetTailLoad=null;state.jobCursor=null;
   state.datasetHead=null;state.jobHead=null;state.jobSearch=null;
   state.datasetRoles={};state.datasetPage=0;
+  for(const field of datasetFilters) field.value='';
+  state.deletingDatasets=false;$('dataset-result').textContent='';
   renderDatasets();renderJobs();$('jobs-more').hidden=true;
   state.assistantOptions={};$('assistant-task-options').hidden=true;
   closeJobDetail(); $('import-controls').hidden = !capability('analyze'); 
@@ -634,7 +636,8 @@ async function loadDatasets(more = false, generation = state.generation, poll = 
   if(!more) state.datasetHead=new Set(items.map(item=>item.id));
   if(more || !poll || !overlapsHead || !result.next_cursor) state.datasetCursor=result.next_cursor || null;
   renderDatasets();
-  if(!more && state.activeTab==='analysis' && state.datasetCursor) await completeDatasetPages();
+  if(!more && state.datasetCursor && (state.activeTab==='analysis' ||
+    (state.activeTab==='datasets' && datasetFilters.some(field=>field.value)))) await completeDatasetPages();
 }
 async function completeDatasetPages() {
   if(state.datasetTailLoad) return state.datasetTailLoad;
@@ -656,35 +659,112 @@ async function completeDatasetPages() {
 }
 Object.assign(labels,{deleting:'正在删除',deletion_failed:'删除未完成',deleted:'已删除'});
 Object.assign(errors,{dataset_in_use:'数据正在准备或分析，请先停止相关任务再删除。',dataset_deleted:'数据已删除，请重新接入后创建分析任务。',dataset_deletion_failed:'本地文件清理失败，请检查服务目录权限后重试删除。'});
-async function deleteDataset(data) {
-  const source=data.source_type==='shared' ? '共享目录源文件保持不变。' : '平台独占的本地输入文件将被清理。';
-  if(!confirm(`删除“${datasetName(data)}”？${source}任务记录和报告保留，依赖这些数据的任务将无法续跑。`)) return;
+async function removeDataset(data) {
   await request(`/datasets/${encodeURIComponent(data.id)}`,{method:'DELETE'});
   resetAssistantVersionDataset(data.id);
   state.deletedDatasetIds ||= new Set();state.deletedDatasetIds.add(data.id);
   state.datasets=state.datasets.filter(item=>item.id!==data.id);
   delete state.datasetRoles?.[data.id];state.recentDatasetIds?.delete(data.id);
+}
+async function deleteDataset(data) {
+  const source=data.source_type==='shared' ? '共享目录源文件保持不变。' : '平台独占的本地输入文件将被清理。';
+  if(!confirm(`删除“${datasetName(data)}”？${source}任务记录和报告保留，依赖这些数据的任务将无法续跑。`)) return;
+  await removeDataset(data);
+  $('dataset-result').textContent='';
   renderDatasets();notice('数据已删除，任务记录和报告保留。');
   await loadDatasets();await loadVersionDatasets();
 }
+async function deleteSelectedDatasets(items) {
+  const names=items.slice(0,5).map(data=>`• ${datasetName(data)}（${data.id.slice(-8)}）`);
+  if(items.length>names.length) names.push(`另有 ${items.length-names.length} 份`);
+  if(!confirm(`确认删除所选的 ${items.length} 份数据？\n${names.join('\n')}\n\n平台独占的本地输入文件将被清理，共享目录源文件保持不变。任务记录和报告保留，依赖这些数据的任务将无法续跑。此操作不可撤销。`)) return;
+  const generation=state.generation,result=$('dataset-result'),failures=[];
+  state.deletingDatasets=true;
+  renderDatasetManager();
+  for(const [index,data] of items.entries()) {
+    result.textContent=`正在删除 ${index+1} / ${items.length} 份…`;
+    try {await removeDataset(data);}
+    catch(error) {failures.push(`${datasetName(data)}（${data.id.slice(-8)}） · ${error.message}`);}
+    if(generation!==state.generation) return;
+  }
+  state.deletingDatasets=false;
+  renderDatasets();
+  result.textContent=[`已删除 ${items.length-failures.length} 份，失败 ${failures.length} 份。`,...failures].join('\n');
+  await readBatch([loadDatasets(),loadVersionDatasets()]);
+}
+const datasetFilters=[$('dataset-search'),$('dataset-from'),$('dataset-until')];
+for(const field of datasetFilters) field.addEventListener('input',()=>{
+  renderDatasetManager();
+  if(state.datasetCursor && field.value) guarded(completeDatasetPages);
+});
+$('dataset-reset').addEventListener('click',()=>{
+  for(const field of datasetFilters) field.value='';
+  renderDatasetManager();
+});
 function renderDatasetManager() {
-  const container=$('data-manager');container.replaceChildren();
+  const container=$('data-manager'),busy=state.deletingDatasets;
+  const selected=new Set([...container.querySelectorAll('input:checked')].map(input=>input.value));
+  container.replaceChildren();
+  const [search,start,end]=datasetFilters;
+  const query=search.value.trim().toLowerCase();
+  const from=start.value ? Date.parse(start.value)/1000 : -Infinity;
+  const until=end.value ? Date.parse(end.value)/1000+60 : Infinity;
+  const filtered=Boolean(query || start.value || end.value);
+  const invalid=from>=until;
+  for(const field of [...datasetFilters,$('dataset-reset')]) field.disabled=busy;
   const table=node('table',undefined,'runs-table');const body=node('tbody');
   const head=node('thead');const heading=node('tr');
+  const choices=[],all=node('input'),first=node('th');
+  all.type='checkbox';all.value='';
+  all.title=state.datasetCursor?'全选已加载的可删除数据':'全选筛选结果中的可删除数据';
+  all.setAttribute('aria-label',all.title);
+  first.append(all);heading.append(first);
   for(const title of ['数据','创建人','来源','状态','操作'])heading.append(node('th',title));head.append(heading);table.append(head);
-  for(const data of state.datasets.filter(item=>item.status!=='deleted')) {
+  for(const data of state.datasets) {
+    if(data.status==='deleted' || invalid || data.created<from || data.created>=until) continue;
+    if(query && ![data.id,datasetName(data),data.creator_name,...(data.assets || []).map(asset=>asset.name)]
+      .some(value=>value?.toLowerCase().includes(query))) continue;
     const row=node('tr');const name=node('td');name.append(node('strong',datasetName(data)),node('p',datasetDescription(data),'muted'));
     if(data.error_code)name.append(node('p',errors[data.error_code] || data.error_code,'muted'));
     if(data.trace_selection?.missing_names?.length){const details=node('details');details.append(node('summary',`未找到 ${data.trace_selection.missing_names.length} 个文件名（已跳过）`),node('p',data.trace_selection.missing_names.join('、')));name.append(details);}
     const actions=node('td');const remove=button(data.status==='deletion_failed'?'重试删除':data.status==='deleting'?'继续删除':'删除',()=>deleteDataset(data));
     if(data.trace_selection?.mode==='excel'){const link=node('a','下载筛选明细');link.href=API+'/datasets/'+encodeURIComponent(data.id)+'/trace-selection';link.download='trace-selection.json';actions.append(link);}
-    if(state.user && (state.user.admin || data.creator===state.user.id)) actions.append(remove);
+    const canDelete=state.user && (state.user.admin || data.creator===state.user.id);
+    const cell=node('td'),input=node('input');
+    input.type='checkbox';input.value=data.id;input.setAttribute('aria-label','选择 '+datasetName(data));
+    input.disabled=busy || !canDelete || data.cleanup_exempt;
+    if(canDelete && !data.cleanup_exempt) {
+      input.checked=selected.has(data.id);
+      input.addEventListener('change',updateSelection);
+      choices.push({input,data});
+    } else input.title=canDelete?'已豁免清理，可单条删除':'仅创建人和管理员可删除';
+    cell.append(input);row.append(cell);
+    if(canDelete) {
+      remove.disabled=busy;
+      actions.append(remove);
+    }
     row.append(name,node('td',data.creator_name || '未知'),node('td',({upload:'上传',shared:'共享目录',version:'版本获取',link:'下载链接'})[data.source_type] || '数据'),node('td',datasetStatusLabel(data)),actions);body.append(row);
   }
+  function updateSelection() {
+    const checked=choices.filter(item=>item.input.checked).map(item=>item.data);
+    all.disabled=busy || !choices.length;
+    all.checked=checked.length>0 && checked.length===choices.length;
+    all.indeterminate=checked.length>0 && !all.checked;
+    $('dataset-selected').textContent=`已选 ${checked.length} 份`;
+    $('dataset-clear').disabled=$('dataset-delete').disabled=busy || !checked.length;
+    $('dataset-delete').onclick=()=>guarded(()=>deleteSelectedDatasets(checked));
+  }
+  function selectAll(value) {
+    for(const {input} of choices) input.checked=value;
+    updateSelection();
+  }
+  all.addEventListener('change',()=>selectAll(all.checked));
+  $('dataset-clear').onclick=()=>selectAll(false);
+  updateSelection();
   table.append(body);container.append(table);
-  $('dataset-count').textContent=`已接入 ${body.children.length} 份`;
-  if(!body.children.length)container.append(node('p','尚未接入数据。'));
-  const more=button('加载更多',()=>loadDatasets(true));more.hidden=!state.datasetCursor;container.append(more);
+  $('dataset-count').textContent=`${state.datasetCursor?'已加载 · ':''}${filtered?'匹配':'已接入'} ${body.children.length} 份`;
+  if(!body.children.length)container.append(node('p',invalid?'结束时间不能早于开始时间。':state.datasetCursor?'当前已加载的数据中没有匹配项。':filtered?'没有匹配的数据。':'尚未接入数据。'));
+  const more=button('加载更多',()=>loadDatasets(true));more.hidden=!state.datasetCursor;more.disabled=busy;container.append(more);
 }
   function datasetStatusLabel(data) {
     if(errors[data.input_availability])return errors[data.input_availability];
