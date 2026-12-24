@@ -105,6 +105,63 @@ test('recording boundary carries a rendered illustration only, never a new focus
     assert.equal(r.reasons.focus_without_producer,undefined);
   }
 });
+test('Harmony icon animation and OPEN_APP share an unowned expanding system window',()=>{
+  const display=['display','screen',[[0,0,0,500,1000,1000]]];
+  const samples=[[147837,60,400,100,200,29],[207837,0,0,500,1000,1000]];
+  const window=['window','w',samples];
+  const events=[[4000,'surface_focus','harmony',{scene:'SCBDesktop'},'context'],
+    [29000,'launch_from_icon','harmony',{package:'org.example'},'context'],
+    [98502,'animation_start','harmony',{scene:'LAUNCHER_APP_LAUNCH_FROM_ICON'},'context',81],
+    [99666,'system_interaction','harmony',{scene:'OPEN_APP'},'context',82]];
+  const raw=row('harmony',{stage_basis:'system_events',frames:'',thread_id:null,app_name:'',
+    application_identity:{basis:'system_scene',name:''},events,rs_surfaces:[display,window]});
+  const build=r=>replay.timeline({run:{side:'target'},cards:[],raw:r});
+  const t=build(raw),at=us=>replay.phoneStateAt(t,us);
+  assert.deepEqual(t.visual.actions.slice(-2).map(a=>[a.at,a.line]),[[98502,81],[99666,82]]);
+  assert.equal(t.visual.launch,undefined);
+  assert.equal(t.fidelity.appResolved,false);
+  for(const us of [98501,98502,99665,99666,147836]){
+    assert.equal(at(us).panel,undefined);
+    assert.equal(at(us).home,true);
+    assert.equal(at(us).page,false);
+  }
+  assert.equal(at(147837).splash,true);
+  assert.deepEqual(at(147837).primary.rect,samples[0]);
+  assert.equal(at(177837).primary.rect[3],300);
+  assert.equal(at(207837).primary.rect[3],500);
+  assert.equal(at(98502).panel,undefined);
+  assert.equal(build({...raw,rs_surfaces:[display,window,['window','other',samples]]}).visual.systemWindow,null);
+  const unrelated={...raw,events:[...events.slice(0,-1),[99666,'system_interaction','harmony',{scene:'CLOSE_APP'},'context']]};
+  assert.equal(replay.phoneStateAt(build(unrelated),98502).panel.view,'icon');
+  for(const deep of [false,true]){
+    assert.deepEqual(audit([raw],{deep}).reasons,{system_launch_only:1});
+    assert.equal(audit([unrelated],{deep}).reasons.check_window_flash,1);
+  }
+});
+
+for(const platform of ['android','guest']){
+  test(platform+' preserves coordinate-free dispatch timing without claiming a measured gesture',()=>{
+    const send=(us,action,id=2)=>[us,'input_dispatch',platform,{action,window_key:id,app_channel:1},'context',us];
+    const focus=(us,state)=>[us,'input_focus',platform,{package:'private.alpha',state,window_key:2},'context'];
+    const down=send(1000,'0'),move=send(4000,'2'),up=send(78000,'1');
+    const build=events=>row(platform,{events:[focus(0,'true'),...events]});
+    const track=r=>replay.timeline({run:{side:'target'},cards:[],raw:r});
+    const raw=build([down,[2500,'input_delivery',platform,{},'owner',45],move,send(5000,'MOVE'),up,
+      send(320000,'DOWN'),send(397000,'UP')]);
+    const t=track(raw);
+    assert.deepEqual(t.visual.gestureHints.map(([a,h])=>[a,h.move,h.b,h.type,h.coords]),[
+      [1000,4000,78000,'input',[]],[320000,undefined,397000,'input',[]]]);
+    assert.equal(t.visual.contacts.length,0);
+    assert.equal(t.fidelity.gestureLinked,0);
+    assert.equal(t.fidelity.gestureHints,2);
+    assert.deepEqual(audit([raw]).reasons,{input_without_position:1});
+    for(const events of [[down,move,send(78000,'CANCEL')],[down,move,send(78000,'UP',3)],
+        [down,move,focus(5000,'false'),focus(6000,'true'),up],[down,move]]){
+      assert.equal(track(build(events)).visual.gestureHints.length,0);
+    }
+  });
+}
+
 test('host contacts never count as guest callbacks or a guest gesture',()=>{
   const data=row('guest',{rs_surfaces:[['display','d',[[0,0,0,800,1200,1000,1]]]],
     gestures:[['complete','host',[[100,50,110],[200,70,80]],1,'owner']],
