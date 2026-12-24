@@ -73,4 +73,57 @@ for(const rank of [1,2]){
 }
 const badges=[...overlap.matchAll(/data-frame-trace-cause-badge="\d+"[^>]*><rect x="([^"]+)"/g)];
 assert.equal(new Set(badges.map(m=>m[1])).size,badges.length);
+// Each thread keeps its original supply bar below its scheduler states.
+// Multiple causes on that thread share the bar without duplicating samples.
+const supply={duration_ms:100,source_id:'A',axis_origin_ms:40,tracks:['1','2'].map(thread_key=>({
+  kind:'state',thread_key,events:[event('run'+thread_key,'Running',0,100)]})),
+  supply_marks:{1:[
+    {rank:1,label:'高算力核被占用',ranges:[{start_ms:3,end_ms:4},{start_ms:0,end_ms:1.5},{start_ms:1,end_ms:2},{start_ms:8,end_ms:9}]},
+    {rank:2,label:'提频慢',ranges:chain}],
+    2:[{rank:1,label:'高算力核被占用',ranges:[{start_ms:2,end_ms:3}]}]}};
+const beforeSupply=JSON.stringify(supply);
+const supplyHtml=render(supply);
+assert.equal(JSON.stringify(supply),beforeSupply);
+assert.equal(count(supplyHtml,'data-frame-trace-supply-band'),2);
+assert.match(supplyHtml,/data-frame-trace-event="run1".*data-frame-trace-supply-band="1".*data-frame-trace-event="run2".*data-frame-trace-supply-band="2"/);
+assert.equal(supplyHtml.match(/data-frame-trace-supply-mark="1" data-supply-thread="1"/g).length,2);
+assert.equal(supplyHtml.match(/data-frame-trace-supply-mark="1" data-supply-thread="2"/g).length,1);
+assert(supplyHtml.includes('合并 3 处标记 · 40.00～44.00 ms；证据区间合计 3.00 ms'));
+assert.equal(count(supplyHtml,'data-frame-trace-cause-badge'),3);
+assert.equal(supplyHtml.match(/data-frame-trace-supply-mark="2"/g).length,1);
+const supplyBoxes=[...supplyHtml.matchAll(/<rect data-frame-trace-supply-mark="(\d+)"[^>]* y="([\d.]+)"[^>]* height="([\d.]+)"[^>]* fill="none" stroke="#[\da-f]+"/g)];
+assert.equal(supplyBoxes.length,4);
+assert(supplyBoxes.every(m=>Number(m[3])>2));
+assert.notEqual(supplyBoxes[0][2],supplyBoxes[2][2]); // Overlapping outlines remain distinguishable.
+assert.equal(Number(supplyBoxes[0][2])+Number(supplyBoxes[0][3])/2,
+  Number(supplyBoxes[2][2])+Number(supplyBoxes[2][3])/2); // Same bar centre.
+assert(supplyHtml.includes('合并 80 处标记 · 40.00～119.50 ms；证据区间合计 40.00 ms'));
+const sampled={...supply,supply_bands:[1,2,3].map(thread_id=>({
+  schema:'saved-supply-band/1',thread_id,source_id:'A',total_impact_ms:thread_id,
+  segments:[{cpu:thread_id,start_ms:thread_id,end_ms:thread_id+1,compute_ratio:.8}]
+}))};
+const pair=globalThis.PerfSageFrameTraceEvidence.renderEvidence({target:sampled,baseline:sampled},'target');
+assert.equal(count(pair,'data-frame-trace-supply-band'),4);
+const samples=[...pair.matchAll(/data-frame-trace-supply-segment="(\d+)"[^>]* y="(\d+)"/g)];
+assert.deepEqual(samples.map(m=>m[1]),['1','2','1','2']);
+assert.equal(new Set(samples.map(m=>m[2])).size,2);
+const heatmap=html=>html.match(/<rect data-frame-trace-supply-segment="[^"]+"[^>]+>/g);
+assert.deepEqual(heatmap(render(sampled)),heatmap(render({...sampled,supply_marks:undefined})));
+assert(heatmap(pair).every(rect=>rect.includes('height="8"')));
+assert.match(pair,/影响估算 1.00 ms.*影响估算 2.00 ms/);
+assert.doesNotMatch(pair,/影响估算 3.00 ms/);
+const stateHtml=render({...supply,evidence_events:[1,5].map(rank=>({
+  id:'run1',label:'原因'+rank,single_frame:true,rank,ranges:chain
+}))}).split('data-frame-trace-supply-band="1"')[0];
+assert.equal(count(stateHtml,'data-frame-trace-cause-badge'),2);
+assert.equal(count(stateHtml,'data-frame-trace-merged-mark'),2);
+assert.match(stateHtml,/data-frame-trace-cause-rank="5"[^>]* height="14.6"/);
+assert.equal((stateHtml.match(/<rect data-frame-trace-cause-rank="\d+"[^>]* fill="none" stroke=/g)||[]).length,2);
+const separated=render({...supply,evidence_events:[{id:'run1',label:'线程高负载',single_frame:true,rank:1,
+  ranges:[...chain,{start_ms:92,end_ms:94}]}]}).split('data-frame-trace-supply-band="1"')[0];
+assert.equal(count(separated,'data-frame-trace-cause-rank'),2);
+assert.equal(count(separated,'data-frame-trace-cause-badge'),1);
+const zoom=render({...supply,duration_ms:10,supply_marks:{1:[supply.supply_marks[1][0]]}});
+assert.equal(count(zoom,'data-frame-trace-supply-mark'),3); // Only the two overlapping intervals still share a box.
+assert(zoom.includes('合并 2 处标记 · 40.00～42.00 ms；证据区间合计 2.00 ms'));
 console.log('Dense state outlines preserve separate causes, local gaps and exact facts');

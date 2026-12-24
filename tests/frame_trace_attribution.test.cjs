@@ -24,6 +24,48 @@ assert.deepEqual(target.evidence_events.map(e=>[e.rank,e.id,e.thread_id,e.ranges
   [2,'wait',10,[{start_ms:1,end_ms:1.2},{start_ms:3.5,end_ms:4}]],
   [3,'io',10,[{start_ms:4,end_ms:5}]]]);
 assert.deepEqual(target.tracks,tracks);
+// Supply TOPs use the same lane for Running losses and Runnable delays. Other TOPs
+// can still mark the same state events without inheriting any of their numbers.
+for(const platform of ['harmony','guest','aosp']){
+  const chart={...w,source_id:platform,tracks:[{...tracks[0],events:[...tracks[0].events,
+    {id:'ready',name:'Runnable (Preempted)',start_ms:5,end_ms:6}]}],
+    supply_bands:[{schema:'saved-supply-band/1',source_id:platform,thread_id:10,rank:5,total_impact_ms:.2,
+      aggregation_ms:1,segments:[{start_ms:0,end_ms:1,cpu:0,frequency:1e6,min_frequency:1e6,max_frequency:1e6,
+        reference_frequency:2e6,compute_ratio:.5,compute_scale:1,samples:1,estimated_impact_ms:.2}]}]};
+  const ledger={source_id:platform,platform,trace_ranges_us:[
+    ['supply','higher_capacity_busy',10,900,1400],['supply','frequency_ramp',10,1200,2400],
+    ['supply','thermal_limit',10,1500,1900],['load','main',10,1000,1800]],
+    ready_ranges_us:[['supply','cpu_competition',10,6200,7600]]};
+  const tops=['higher_capacity_busy','frequency_ramp','thermal_limit','cpu_competition'].map(part=>row('supply',{part}));
+  tops.push(row('load',{role:'main'}));
+  const original=structuredClone(chart);
+  const view=api.attributionWindow(chart,{frame_attribution:ledger},tops);
+  assert.deepEqual(view.evidence_events.map(e=>[e.id,e.rank]),[['run',5]]);
+  assert.deepEqual(view.supply_marks[10].map(m=>[m.rank,m.ranges[0].start_ms,m.ranges[0].end_ms]),
+    [[1,0,.4],[2,.2,1],[3,.5,.9],[4,5.2,6]]);
+  for(const side of ['target','baseline']){
+    const svg=api.renderEvidence({[side]:view},side);
+    assert.equal(svg.split('data-frame-trace-supply-band=').length,2);
+    const [state,band]=svg.split('data-frame-trace-supply-band="10"');
+    assert.match(state,/data-frame-trace-thread="10".*data-frame-trace-event="run"/);
+    assert.doesNotMatch(state,/data-frame-trace-cause-(?:badge|rank)="[1-4]"/);
+    assert.match(state,/data-frame-trace-cause-badge="5"/);
+    assert.match(band,/算力供给.*影响估算 0.2/);
+    assert.deepEqual([...band.matchAll(/data-frame-trace-cause-badge="(\d+)"/g)].map(m=>m[1]),['1','2','3','4']);
+    assert.equal((band.match(/data-frame-trace-supply-mark="\d+" data-supply-thread="10"/g)||[]).length,4);
+  }
+  assert.deepEqual(chart,original);
+  const noSamples=api.attributionWindow({...chart,supply_bands:[]},{frame_attribution:ledger},[tops[3]]);
+  const timing=api.renderEvidence({target:noSamples},'target');
+  assert.match(timing,/算力供给.*data-frame-trace-supply-mark="1"/);
+  assert.doesNotMatch(timing,/影响估算|data-frame-trace-supply-segment=/);
+  for(const absent of [{...ledger,source_id:'other'},{...ledger,trace_ranges_us:[
+    ['supply','higher_capacity_busy',20,1100,1300],['supply','higher_capacity_busy',10,2000,2400]]}]){
+    const missing=api.attributionWindow(chart,{frame_attribution:absent},[tops[0]]);
+    assert.equal(missing.evidence_causes[0].unlocated,true);
+    assert.doesNotMatch(api.renderEvidence({target:missing},'target'),/data-frame-trace-supply-mark=/);
+  }
+}
 const cutWindow=api.attributionWindow(w,{frame_attribution:{...book,trace_ranges_us:[
   ['trace_truncated','missing',10,1000,1500],['unresolved','missing',10,3000,3500],
   ['trace_truncated','missing',10,6000,7000]]}},[row('trace_truncated',{part:'missing'})]);
@@ -96,6 +138,14 @@ const relay={...extra(20,'dependency'),events:[
   {name:'Sleep',id:'relay-wait',start_ms:1,end_ms:2},
   {name:'Running',id:'relay-run',start_ms:2,end_ms:4}]};
 const upstream={...extra(22,'dependency'),events:[{name:'Running',id:'work-run',start_ms:1,end_ms:2}]};
+const workerSupply=api.attributionWindow({...w,tracks:[...tracks,upstream]},{frame_attribution:{
+  ...book,trace_ranges_us:[['worker_supply','frequency_ramp',22,1700,2600]]}},
+  [row('sleep',{worker,part:'blocker_frequency_ramp'})]);
+assert.deepEqual(workerSupply.evidence_events,[]);
+assert.deepEqual(workerSupply.supply_marks[22][0].ranges,[{start_ms:1,end_ms:1.6}]);
+assert.match(render(workerSupply),/data-frame-trace-event="work-run".*data-frame-trace-supply-band="22".*data-frame-trace-supply-mark="1" data-supply-thread="22"/);
+assert.match(render(workerSupply),/data-frame-trace-event="wait"/);
+assert.doesNotMatch(render(workerSupply).split('<text data-frame-trace-thread=')[1],/data-frame-trace-cause-rank=/);
 const wake=(id,from,to,ms,lines)=>({id,kind:'wakeup',source_id:'guest',
   source_thread:String(from),target_thread:String(to),source_ms:ms,target_ms:ms,
   wait_start_ns:2000000,source_lines:lines});
