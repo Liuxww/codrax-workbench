@@ -20,6 +20,12 @@ def test_function_compares_against_hidden_baseline_work(tmp_path, platform, base
     card = dict(target=target, baseline=baseline, baseline_match={"matched": True})
     project_heads([card])
     assert card["ledger_heads"]["single"]["impact_us"] == 6000
+    from perfsage.vnext.version_summary import _frame
+    from perfsage.vnext.operation_summary import paired_issue_facts
+    delta=_frame(dict(side='target',frame_card=card))['frame_metrics']['frame_attribution_difference']
+    facts=list(paired_issue_facts([dict(observation_id='now',status='normal',target=1,
+                                      frame_attribution_difference=delta)]))
+    assert [f['identity'][-1] for f in facts] == ([] if expected is None else ['layout'])
     head = card["ledger_heads"]["difference"]
     if expected is None:
         assert head is None

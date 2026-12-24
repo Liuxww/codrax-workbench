@@ -20,6 +20,18 @@ def root_group_ref(cause):
     return stable_id('summary-root-group',(kind or name,subject))
 
 
+def displayed_root(cause,keys):
+    """Match only kinds with a stable identity in the card's displayed rows."""
+    kind=cause.get('root_cause_id')
+    if kind=='function_load':
+        point=cause.get('function') or cause.get('primary_function') or (cause.get('function_detail') or {}).get('name')
+        return any(key[0]=='load' and key[-1]==point for key in keys)
+    if cause.get('lock_group'):
+        return any(key[0]=='lock' and key[2:]==cause['lock_group'] for key in keys)
+    group={'cpu_supply':'supply','io_blocking':'io'}.get(kind)
+    return not group or any(key[0]==group for key in keys)
+
+
 def saved_impact_ns(cause):
     value=cause.get('impact_duration_ns')
     if value is None and type(cause.get('impact_duration_ms')) in (int,float):
@@ -291,6 +303,8 @@ class SavedStatistics:
                 impact=None
             if type(impact) is not int or impact<0 or count!=1:impact=None
             member=root['members'].setdefault(frame['index'],dict(frame,impact_ns=impact))
+            if side=='target' and 'displayed' in cause:
+                member['displayed']=cause['displayed']
             if cause.get('io_objects') and 'io_objects' not in member:
                 member['io_objects']=cause['io_objects']
             if side=='target' and (cause.get('lock_peers') or cause.get('saved_sleep_dependency')):
@@ -365,6 +379,10 @@ class SavedStatistics:
             names=list(dict.fromkeys(self.roots[ref]['name'] for ref in members))
             group_display=dict(title='；'.join(names),
                                statistics=value,root_group_ref=group,root_cause_id=kind)
+            visible={i for ref in members for i,m in self.roots[ref]['members'].items()
+                     if m['side']=='target' and m.get('displayed',True)}
+            if any(m.get('displayed') is False for ref in members for m in self.roots[ref]['members'].values()):
+                group_display['displayed_frames']=len(visible)
             if (value['baseline_comparison']['frame_delta'] or 0)>0:
                 # Local physical indices are shared by all groups of this operation.
                 # Keep signed weights, including observations representing multiple frames.

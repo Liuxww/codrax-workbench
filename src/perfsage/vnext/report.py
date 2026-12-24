@@ -1,5 +1,111 @@
 """Render vnext analysis through the shared report projection."""
 
+from .operation_count_projection import operation_key
+from .summary_statistics import displayed_root, root_group_ref, saved_impact_ns
+
+
+class OperationFrameLinks:
+    """Resolve one cited example per projected finding while streaming the visible cards."""
+    def __init__(self):
+        self.requests={}
+        self.best={}
+
+    def request(self,row,revision,balance):
+        ledger={f['observation_id']:f for f in balance.get('target_frames',())}
+        by_id,by_group,controls=self.requests.setdefault(operation_key(dict(frame_card=row)),({},{},{}))
+        bindings=revision['finding_ir'].get('bindings',{})
+        for item in revision['items']:
+            bound=[bindings[r].get('fact') or revision.get('supplemental_evidence',{}).get(r)
+                   for r in item.get('refs',()) if r in bindings]
+            if not bound or not bound[0]:
+                continue
+            primary=bound[0]
+            samples={}
+            if primary.get('scope')=='operation_pattern':
+                # Historical patterns cite a whole population. Only a unique
+                # named point in that population can identify a positive example.
+                copy=item.get('title','')+' '+item['text']
+                points=[v for v in primary.get('issues',()) if v['point'] and v['point'] in copy]
+                if len(points)==1:
+                    point=points[0]
+                    group=(primary['platform'],primary['domain'],primary['baseline_status'])
+                    identity=(point['category'],point['role'],point.get('lock_kind'),point['point'])
+                    hits=[]
+                    for key,frame in ledger.items():
+                        if (frame.get('platform'),frame.get('domain'),frame['status'])!=group:
+                            continue
+                        for category,role,*lock,name,us in frame.get('frame_attribution_difference',{}).get('issue_deltas',()):
+                            if us>0 and (category,role,lock[0] if lock else None,name)==identity:
+                                hits.append((us,key))
+                    samples=dict.fromkeys(key for _,key in sorted(hits,reverse=True))
+            if not samples:
+                for f in bound:
+                    if not f or f.get('side')=='baseline':
+                        continue
+                    if f.get('scope')=='issue_comparison':
+                        # Positive members are ordered by this issue's own increase.
+                        samples=dict.fromkeys(f.get('displayed_frames',f.get('affected',())))
+                        break
+                    for pair in (f,*f.get('pair_examples',()),f.get('pair_summary') or {}):
+                        if key:=pair.get('target_frame'):
+                            samples.setdefault(key,pair.get('baseline_vsync'))
+                    if f.get('observation_id'):
+                        samples.setdefault(f['observation_id'],None)
+                    if isinstance(f.get('frames'),dict) and len(f['frames'])==1:
+                        samples.setdefault(next(iter(f['frames'])),None)
+                    if samples:
+                        break
+                    group=f.get('root_group_ref')
+                    if f.get('source')=='supply_breakdown':
+                        group=root_group_ref(dict(root_cause_id='cpu_supply'))
+                    if group:
+                        by_group.setdefault(group,[]).append(item)
+                        break
+            if not samples and primary.get('scope')=='comparable_stage':
+                item['stage_observation']=True
+            for pos,(key,baseline) in enumerate(samples.items()):
+                frame=ledger.get(key,{})
+                if baseline is None or frame.get('baseline',baseline)==baseline:
+                    by_id.setdefault(key,[]).append((item,pos,frame.get('baseline',baseline)))
+        controls.update((key,(frame.get('excluded'),frame.get('baseline')))
+                        for key,frame in ledger.items() if by_group or key in by_id)
+
+    def observe(self,card):
+        if not self.requests:
+            return
+        request=self.requests.get(operation_key(dict(frame_card=card)))
+        if not request:
+            return
+        by_id,by_group,controls=request
+        key=card['frame_key']
+        excluded,baseline=controls.get(key,(False,None))
+        if excluded:
+            return
+        candidates=list(by_id.get(key,()))
+        target=card.get('target') or {}
+        if by_group:
+            visible=(card.get('ledger_heads') or {}).get('single_keys')
+            for cause in target.get('analysis_results') or ():
+                if visible is not None and not displayed_root(cause,visible):
+                    continue
+                for item in by_group.get(root_group_ref(cause),()):
+                    candidates.append((item,-(saved_impact_ns(cause) or 0),baseline))
+        match=card.get('baseline_match') or {}
+        base=(card.get('baseline') or {}).get('vsync_id')
+        reference=bool(match.get('reference_only') or (card.get('independent_samples')
+            and not card.get('difference_investigation') and not card.get('difference_results')
+            and not target.get('frame_attribution_difference')
+            and not (target.get('frame_information') or {}).get('frame_attribution_difference')))
+        paired=bool(match.get('matched') and not reference and base is not None)
+        for item,pos,expected in candidates:
+            if expected is not None and base!=expected:
+                continue
+            rank=(not paired,pos)
+            if id(item) not in self.best or rank<self.best[id(item)]:
+                self.best[id(item)]=rank
+                item['frame_link']=dict(observation_id=key,vsync=target.get('vsync_id'),
+                    baseline_vsync=base if paired or reference else None,reference_only=reference)
+
 
 def render_saved_chunks(path,transform=None,projection=None,*,frame_rows=None,gap_collection_status=None,
                         verified_source_sha256=None):

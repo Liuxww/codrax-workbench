@@ -81,8 +81,62 @@ def test_common_impact_order_and_baseline_badge():
     assert all('new_issue' not in fields for fields in single.values())
     pairs[0][0].update(baseline_us=0,target_us=90000)
     paired=impact_headlines(items,pairs,single=False)
-    assert list(paired)==[0,2,1] and paired[0]['new_issue']
+    assert list(paired)==[2,1,0] and paired[0]['new_issue']
     assert not impact_headlines(items,[roots,[dict(kind='representative_frame')]],single=True)
+
+
+def test_partial_impact_is_not_zero_or_a_reason_to_promote_a_minor_finding():
+    from perfsage.vnext.attribution_review import impact_headlines
+    items=[dict(priority='P1'),dict(priority='P3')]
+    small=dict(kind='preanalysis_root',target=dict(affected='4 帧',recorded_impact='0.200 ms'))
+    major=dict(kind='preanalysis_root',target=dict(affected='4 帧',recorded_impact='60 ms',partial_impact=True))
+    display=impact_headlines(items,[[small],[major]],single=True)
+    assert list(display)==[1,0] and display[1]['priority']=='P1'
+    assert '部分时长未量化' in display[1]['impact_scope']
+
+
+def test_version_priority_and_review_positions_follow_visible_impact():
+    from perfsage.vnext.attribution_review import apply_version_priorities
+    facts={'small':dict(scope='issue_comparison',positive_frames=10,displayed_count=1,delta_us=500,
+                        baseline_us=0,target_us=500),
+           'major':dict(scope='issue_comparison',positive_frames=4,delta_us=39000,
+                        baseline_us=10000,target_us=49000)}
+    audit=[dict(issue=1),dict(issue=2),dict(issue=0)]
+    summary=dict(items=[dict(priority='P1',refs=['small']),dict(priority='P3',refs=['major'])],
+                 version_agent=dict(audit=dict(dispositions=audit)))
+    apply_version_priorities(summary,facts)
+    assert [(item['refs'][0],item['priority']) for item in summary['items']]==[('major','P1'),('small','P3')]
+    assert [d['issue'] for d in audit]==[2,1,0]
+    facts['other']=dict(scope='paired_frame')
+    summary['items'].append(dict(priority='P2',refs=['other']))
+    apply_version_priorities(summary,facts)
+    assert [item['refs'][0] for item in summary['items']]==['major','other','small']
+
+
+@pytest.mark.parametrize('platform',['harmony','aosp','guest','host'])
+def test_operation_links_resolve_only_cited_visible_cards_in_scope(platform):
+    from perfsage.vnext.report import OperationFrameLinks
+    from perfsage.vnext.summary_statistics import root_group_ref
+    row=dict(app_name='app',test_scene_name='case',atom_scene_operation='slide')
+    cause=dict(root_cause_id='function_load',function='layout')
+    items=[dict(refs=[key],text=key) for key in ('pair','root','stage','missing')]
+    facts=dict(pair=dict(scope='issue_comparison',affected=['hidden','reference','wrong','good'],
+                         displayed_frames=['reference','wrong','good']),
+               root=dict(kind='preanalysis_root',root_group_ref=root_group_ref(cause)),
+               stage=dict(scope='comparable_stage'),missing=dict(target_frame='absent'))
+    links=OperationFrameLinks()
+    links.request(row,dict(items=items,finding_ir=dict(bindings={k:dict(fact=v) for k,v in facts.items()})),
+                  dict(target_frames=[dict(observation_id='wrong',baseline=999)]))
+    for key in ('hidden','reference','wrong','good','absent'):
+        card=dict(row,frame_key=key,target=dict(platform=platform,vsync_id=8,analysis_results=[cause]),
+                  baseline=dict(vsync_id=9),baseline_match=dict(matched=True,reference_only=key=='reference'),
+                  ledger_heads=dict(single_keys=[['load','main','layout']] if key=='good' else []))
+        if key=='absent':
+            card['atom_scene_operation']='other'
+        links.observe(card)
+    assert [item['frame_link']['observation_id'] for item in items[:2]]==['good','good']
+    assert items[2]['stage_observation'] and 'frame_link' not in items[2]
+    assert 'frame_link' not in items[3]
 
 
 def test_single_impact_keeps_counts_without_turning_partial_duration_into_a_mean():

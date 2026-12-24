@@ -1074,7 +1074,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         operations=summaries,overview=global_overview,has_baseline=has_baseline,
         model=model_identity(settings) if settings else None,policy=summary_agent.policy_identity(version=True),
         **(dict(saved_projection=(TWO_STEP_POLICY,summary_editor.POLICY)) if unified else {}),
-        **(dict(operation_summary_policy=operation_summary_policy,version_evidence_validation='paged-finding-review/22',
+        **(dict(operation_summary_policy=operation_summary_policy,version_evidence_validation='paged-finding-review/23',
                 operation_revisions=[stable_id('revision',revision) for revision in revisions])
            if operation_summary_policy else {}),
         **(dict(operation_story_review=1) if any(r.get('operation_story') for r in revisions) else {}),
@@ -1382,6 +1382,10 @@ def _frame(row):
             from .operation_behavior_report import issue_deltas, issue_operands
             delta['issue_deltas'] = issue_deltas(detail, new)
             delta['issue_operands'] = issue_operands(attribution, {} if new else prior, difference)
+            if 'difference_keys' in (page.get('ledger_heads') or {}):
+                visible=page['ledger_heads']['difference_keys']
+                for operand in delta['issue_operands']:
+                    operand['displayed']=operand['key'] in visible
             for key, amount, fields in (
                 ('functions' if new else 'function_changes', 'load_us' if new else 'delta_us',
                  ('name','display_title','stage','calls','target_calls','baseline_calls','count_delta_us','mean_delta_us','clipped')),
@@ -1410,6 +1414,10 @@ def _frame(row):
             output['frame_analysis'] = compact
         if presentation := source.get('presentation_validation'):
             output['presentation_validation'] = {key: presentation[key] for key in ('status', 'reason') if key in presentation}
+    if row.get('side')=='target' and 'single_keys' in (page.get('ledger_heads') or {}):
+        from .summary_statistics import displayed_root
+        for cause in value['conclusions']:
+            cause['displayed']=displayed_root(cause,page['ledger_heads']['single_keys'])
     from .report_conclusions import admitted_differences
     value['difference_results']=[{key:c[key] for key in cause_keys if key in c}
         for c in admitted_differences(page)]

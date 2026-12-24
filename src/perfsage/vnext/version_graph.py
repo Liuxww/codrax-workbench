@@ -50,7 +50,7 @@ SINGLE_PLAN = """你负责单版本性能调查。没有基线。检查全部操
 一至六组，只列索引中真实存在的 F 编号，不写报告。"""
 
 SINGLE_PRIORITY = """
-这是单版本，无版本差值。先比较已核实的帧内瓶颈和证据强度，再看同口径复现、影响范围与反例。
+这是单版本，无版本差值。比较帧内瓶颈的实际影响范围、同口径耗时、复现与反例。
 操作小结提供调查结论。版本正文、标题和限制说明中的每个数值都须能在本项 refs 对应的 facts 中逐一查到。
 同一问题涉及多个操作时，逐个核对操作和数值的归属。引用不足时只写定性结论，不从其他条目借用数字。
 代表帧写成“VSync 编号的……”或“在 VSync 编号中……”，编号后面不加“帧”。只有影响范围才写“涉及 N 帧”。
@@ -72,7 +72,7 @@ PRIORITY = """
 若主要变化已充分说明净增，重复且幅度小的变化可暂缓，仍逐条记录处置。局部补充列 P3，不在总述重复。
 独立的大幅变慢、关键反例和用户指定的问题要保留。最终由工作台按双侧物理帧去重核对覆盖，不能把统计覆盖写成因果证明。
 同口径下核验跨执行与跨用例复现，不同操作、样本量不同的累计值不要直接加总。不得用跨操作覆盖替代实际差值。
-多项竞争时，每项 reason 说明决定先后的证据差异，点明支持场景或缺口，不复述标题或笼统写证据充分。
+多项竞争时，每项 reason 说明决定先后的丢帧影响差异，点明支持场景或缺口，不复述标题或笼统写证据充分。
 总述先写首要变化。排序依据只写本项引用能支持的事实，跨场景判断要引用相应用例。"""
 
 
@@ -93,14 +93,14 @@ async def investigate(model, prompt, evidence, invoke, check):
     index=context['index']
     catalog=evidence.get('catalog',{})
     single=catalog.get('single_version',False)
-    from .attribution_review import COMPARISON_PRIORITY, EDITORIAL
-    planning=SINGLE_PLAN if single else PLAN+'\n'+COMPARISON_PRIORITY+OPERATION_PRIORITY
+    from .attribution_review import COMPARISON_PRIORITY, EDITORIAL, IMPACT_PRIORITY
+    planning=SINGLE_PLAN+IMPACT_PRIORITY if single else PLAN+'\n'+COMPARISON_PRIORITY+OPERATION_PRIORITY
     if catalog.get('coverage',{}).get('problem_directory_id'):
         planning+=' 操作的 problem_groups 是确定性分组样本。用相同 ID 寻找跨操作复现和反例，关注未归组观察。groups 只提出调查问题，不能重定成员。组可重叠，不能相加、推断共同根因或直接作版本差值。'
         if catalog.get('problem_statistics'):
             planning+=' problem_statistics 按组列报告分区内各侧的逻辑帧、来源、执行和操作数。补充组的 example_operation 是示例操作 ID。P95 仅统计有量测的帧。用覆盖范围查找代表和反例，不能据此计算发生率或配对增量。'
     page_prompt=planning+PAGE_PLAN.format(support='代表量测' if single else '直接配对、主要净增场景')
-    priority=(SINGLE_PRIORITY if single else COMPARISON_PRIORITY+OPERATION_PRIORITY+PRIORITY+'\n'+EDITORIAL)
+    priority=(SINGLE_PRIORITY+IMPACT_PRIORITY if single else COMPARISON_PRIORITY+OPERATION_PRIORITY+PRIORITY+'\n'+EDITORIAL)
     if catalog.get('supply_refs'):
         priority+=('本轮 facts 中的 supply_breakdown 必须与其他问题一起评定优先级，并在正文引用所有已读供给量测。'
                    '同应用同机制合并，保留反例。说明选核、限频来源及提频慢，分清目标侧估算与双侧差异。'
@@ -264,7 +264,7 @@ decisions 为三元组数组，每个元素依次是原 D 编号字符串、终�
         if scopes:
             background['decision_scopes']={k:v for k,v in scopes.items() if k in checklist}
         instruction=prompt+priority+("""
-本轮独立复核 draft，重新比较各瓶颈的证据强度、覆盖范围、排序和遗漏。逐项检查所有引用和量值。
+本轮独立复核 draft，重新比较各瓶颈的丢帧影响、覆盖范围、排序和遗漏。逐项检查所有引用和量值。
 只允许引用本轮 facts。删除无依据的比较、因果和外推。核对反例、代表帧和多帧累计的范围。
 如有 unavailable_refs、重要遗漏、错误或排序调整，revised 写完整修订稿，否则为 null。
 按终稿顺序给出取舍。只返回 {"revised":null,"decisions":[]}。""" if single else """

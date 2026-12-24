@@ -137,12 +137,18 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     });
   }
 
-  function focusReportFrame(key,fromOperationSummary=false,card=null,side='target'){
+  function focusReportFrame(key,fromOperationSummary=false,card=null,side='target',fromFinding=false){
     if(!key||!frs)return;
     switchFrameSide(side);
     // An evidence reference identifies one sample, independent of prior filters.
     if(frEvidence)frEvidence.checked=false;
     if(frCodrax)frCodrax.checked=false;
+    if(fromFinding){
+      // A previous preview (or a separate investigation window) is not the
+      // saved baseline used by the operation's frame ledger.
+      const options=baselineOptions(card,codraxBaseline(card,side));
+      candidateSelections.set(card,Math.max(0,options.findIndex(option=>option.original)));
+    }
     focusedReportFrame=card;
     frs.value=key;
     showPage('frame',fromOperationSummary);
@@ -887,6 +893,17 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const ordered=revision?.reading_order?.map(i=>revision.items[i])||[...(revision?.items||[])];
       if(!revision?.impact_ordered)ordered.sort((a,b)=>rank(a)-rank(b));
     const items=ordered.map(item=>{
+        if(item.stage_observation){
+          observations.push('<details data-operation-stage><summary>'+esc(item.title||'共同阶段量测')+
+            '</summary><p>'+esc(item.text)+'</p><small>按阶段统计，不能归到单帧。</small></details>');
+          return '';
+        }
+        const link=item.frame_link;
+        const control=link?.baseline_vsync!=null
+          ?(link.reference_only?' · 仅参考基线 ':' · 对照基线 ')+esc(link.baseline_vsync)
+          :hasBaseline?' · 无直接基线对照':'';
+        const frameLink=link?'<p><button type="button" class="root-frame-link" data-operation-frame-link data-codrax-side="target" data-codrax-observation="'+
+          esc(link.observation_id)+'">查看对应帧</button>　<small>VSync '+esc(link.vsync??'未记录')+control+'</small></p>':'';
         const table=item.evidence_table;
         const priority=priorities.includes(item.priority)?item.priority:'';
         const detail=!table&&item.evidence_detail?'<p>'+esc(item.evidence_detail)+'</p>':'';
@@ -976,22 +993,22 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             if(secondary.has(item)){
               otherIssues.push(shared+'<details data-operation-support><summary><span class="op-issue-type">'+badge+esc(category||'')+'</span>'+
                 '<span>'+esc(display.pair||heading)+'</span><span class="op-impact">'+esc(display.pair?'1 对帧':scope||'')+'</span></summary>'+
-                '<div class="op-reading">'+body+proof+'</div></details>');
+                '<div class="op-reading">'+body+frameLink+proof+'</div></details>');
               return '';
             }
             return '<li data-operation-priority="'+priority+'"><div class="op-core-heading"><h3>'+badge+
               '<span>'+issueHeading+'</span></h3>'+(meta?'<span>'+esc(meta)+'</span>':'')+'</div>'+
-              '<div class="op-reading">'+shared+contrast+body+'</div>'+(proof?'<details class="op-support"><summary>查看量测依据'+
+              '<div class="op-reading">'+shared+contrast+body+frameLink+'</div>'+(proof?'<details class="op-support"><summary>查看量测依据'+
                 (item.owner_domain&&item.owner_domain!=='待确认'?' · '+esc(item.owner_domain):'')+
                 '</summary><div class="op-reading">'+proof+'</div></details>':'')+'</li>';
           }
           const content=revision.operation_story?'<div class="op-reading">'+body+chart+'</div>'+domain:
             chart?'<div class="issue-evidence">'+chart+'<div>'+body+'</div></div>'+domain:domain+body;
-          return '<li'+(priority?' data-operation-priority="'+priority+'"':'')+'><h3'+(category?' class="operation-issue-title"':'')+'>'+label+'</h3>'+content+'</li>';
+          return '<li'+(priority?' data-operation-priority="'+priority+'"':'')+'><h3'+(category?' class="operation-issue-title"':'')+'>'+label+'</h3>'+content+frameLink+'</li>';
         }
         return '<li'+(priority?' data-operation-priority="'+priority+'"':'')+'><p>'+
           (priority?'<strong>'+priority+'</strong> ':'')+'<span data-operation-finding>'+
-          esc(item.text)+'</span></p>'+sample+evidenceTable+detail+'</li>';
+          esc(item.text)+'</span></p>'+sample+evidenceTable+detail+frameLink+'</li>';
       });
       const hasDetails=revision?.presentation==='evidence_details';
       for(const row of revision?.operation_story?.load_observations||[]){
@@ -1009,6 +1026,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           '。两侧独立统计，帧均差异不能说明单次调用变慢。</p>'+
           '<p>目标 '+detail(t,nt)+'。基线 '+detail(b,nb)+'。</p></div></details>');
       }
+      const measurements=observations.length?'<div class="op-secondary"><h3>补充量测</h3>'+observations.join('')+'</div>':'';
       if(core)return '<section class="op-summary op-core">'+(story?renderOperationStory(revision,null,totals):
         '<div class="op-core-heading"><h2>操作小结</h2>'+totals+'</div>')+
         (focus?'<p data-jank-review>'+esc(focus.text)+'</p>':'')+
@@ -1016,10 +1034,10 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         (items.some(Boolean)?'<ol>'+items.join('')+'</ol>':'')+
         (focus&&otherIssues.length?'<details class="op-support" data-other-findings><summary>其他发现与量测（'+otherIssues.length+'）</summary>'+otherIssues.join('')+'</details>':
          otherIssues.length?'<div class="op-secondary"><h3>'+(items.some(Boolean)?'其他问题':'问题明细')+'</h3>'+otherIssues.join('')+'</div>':'')+
-        (observations.length?'<div class="op-secondary"><h3>补充量测</h3>'+observations.join('')+'</div>':'')+
+        measurements+
         background+(revision.jank_distribution_html||'')+'</section>';
       return (revision?.operation_story?'<section class="op-summary">':'<section>')+'<h2>操作小结</h2>'+totals+(revision?.application_review_html||'')+(hasDetails&&items.length&&!revision.show_operation_overview?'':overview)+
-        renderOperationStory(revision)+(items.length?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+
+        renderOperationStory(revision)+(items.some(Boolean)?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+measurements+
         background+(revision?.items?.some(item=>item.overview_evidence)?'':revision?.jank_distribution_html||'')+thresholdNotes+'</section>';
     }
     function withOperationEvidence(html,evidence,includeSummary=true){
@@ -1120,7 +1138,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           clickedFrameLink=button;
           parent.postMessage({type:'codrax-focus-frame',comparison_id:button.dataset.codraxFrame,
             observation_id:button.dataset.codraxObservation||button.dataset.codraxInvestigationFrame,
-            side:button.dataset.codraxSide},'*');
+            side:button.dataset.codraxSide,...(button.dataset.operationFrameLink!==undefined?{fromFinding:true}:{})},'*');
         },true);window.addEventListener('message',function(event){
           if(event.source!==parent)return;
           if(event.data?.type==='codrax-operation-report-document'){
@@ -1195,7 +1213,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         if(!card)return;
         if(returnButton)operationSummaryReturn={comparisonId,observationId,side:frameSide,discard:clearAnalysis};
         dialog.close();
-        focusReportFrame(card.frame_key,Boolean(returnButton),card,frameSide);
+        focusReportFrame(card.frame_key,Boolean(returnButton),card,frameSide,event.data.fromFinding);
       });
       returnButton?.addEventListener('click',()=>{
         if(!operationSummaryReturn)return;
@@ -3738,11 +3756,14 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       groupPanel={...groupPanel,scheduler_threads:[{role:'main',available:true,thread_id:groupPanel.scheduler_range_thread_id,metrics}]};
     }
     const independent=side==='baseline'?[]:i.independent_samples||[];
+    const independentOnly=independent.length&&!framePairAttribution(i)&&!i.difference_investigation&&
+      !i.difference_results?.length;
     const priority=i.baseline_match?.baseline_priority&&baselinePriorityLabel[i.baseline_match.baseline_priority];
     const priorityBadge=priority&&!singleDataset&&!selectedBaseline&&!option?.preview
       ? '<span class="status-badge">'+priority+'</span>':'';
     const badge=singleDataset?"":
-      selectedBaseline?'<span class="status-badge status-unmatched">基线候选预览</span>':
+      selectedBaseline&&activeBaseline?'<span class="status-badge status-unmatched">基线候选预览</span>':
+      independentOnly?'<span class="status-badge">基线仅供参考</span>':
       verified?.basis==='single_control'?'<span class="status-badge">单样本对照</span>':
       verified?.basis==='comparable_group'?'<span class="status-badge">对照组 · '+candidates.length+' 帧</span>':matched
       ? `<span class="status-badge status-matched">已匹配${candidates.length>1?' · 一对多':score!=null?` · ${(Number(score)*100).toFixed(1)}%`:""}</span>`
@@ -3799,7 +3820,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               <section class="frame-analysis-column baseline-candidate-analysis" aria-label="基线帧分析">${candidateAnalysis(activeBaseline)}</section>
             </div>`
           : showPair?pairedFrameAnalysis(i):targetFrameAnalysis(i.target,singleTitle,i.key_evidence)}
-          ${showPair||newFrame?frameDifferenceAnalysis(i):''}
+          ${(showPair&&!independentOnly)||newFrame?frameDifferenceAnalysis(i):''}
           ${independent.length?analysisResultList([],independent[0].scope==='operation'?'同操作独立对照（非帧对）':'同执行锚点间独立对照（非帧对）',[],true,
             independent.map(sample=>'<div class="analysis-result-evidence" data-independent-sample>'+esc(sample.observation||'缺少唯一可核实的双侧执行范围，无法比较。')+'</div>').join('')):''}
           ${selectedBaseline&&activeBaseline&&(framePairAttribution(i)?.status==='measured'||i.difference_investigation?.attribution||i.conclusion_mode==='difference'&&i.difference_results?.length)?

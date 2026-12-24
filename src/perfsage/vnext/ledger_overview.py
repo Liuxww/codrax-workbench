@@ -3,7 +3,7 @@ import json
 from functools import lru_cache
 
 
-VERSION = "card-ledger-heads/12"
+VERSION = "card-ledger-heads/13"
 
 
 @lru_cache(maxsize=1)
@@ -39,12 +39,27 @@ _SELECT_HEADS = """
       };
       const difference = framePairAttribution(card);
       const single = frameAttributionRows(card.target);
+      const changes = ['measured','new_frame'].includes(difference?.status)
+        ? displayedFrameRows(card,false,single) : null;
+      // Keys follow operation_behavior_report.issue_operands. Use the displayed
+      // rows after thresholding, reconciliation and TOP selection.
+      const keys = rows => rows?.flatMap(row => {
+        const {fn,lock,worker,part}=row.traceBinding||{};
+        const group=row.attribution_group;
+        if(fn)return [['load',fn.role,fn.name]];
+        if(lock)return [['lock',lock.role,...lock.lock_group]];
+        if(worker)return [[group,worker.role,worker.process_name??null,worker.worker_key??worker.thread_name,worker.part]];
+        if(group==='supply'&&part)return [[group,part]];
+        if(group==='io')return [[group]];
+        return [];
+      });
       return JSON.stringify({
         single:head(single),
+        single_keys:keys(single),
+        difference_keys:keys(changes),
         baseline:card.baseline?.frame_information?.frame_attribution?.trace_truncation
           ? head(frameAttributionRows(card.baseline)) : undefined,
-        difference:['measured','new_frame'].includes(difference?.status)
-          ? head(displayedFrameRows(card,false,single)) : null
+        difference:head(changes)
       });
     })
     """

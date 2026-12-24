@@ -130,7 +130,7 @@ def _project_operation_review(evidence):
     return dict(evidence, summary_html=''.join(parts))
 
 
-def _project_codrax_reports(overview, has_baseline, pack_answer):
+def _project_codrax_reports(overview, has_baseline, pack_answer, frame_links=None):
     projected=dict(overview)
     if (summary:=overview.get('agent_version_summary')) and summary.get('html'):
         projected['agent_version_summary']=dict(summary,html=_without_codrax_appendices(summary['html']))
@@ -162,6 +162,8 @@ def _project_codrax_reports(overview, has_baseline, pack_answer):
                 wording = summary_wording if revision.get('presentation') == 'evidence_details' else operation_overview_wording
                 revision=dict(revision,overview=dict(published,text=wording(published['text'])),
                               items=[dict(item,text=summary_wording(item['text'])) for item in revision['items']])
+                if frame_links is not None and group=='operation_comparison' and revision.get('finding_ir'):
+                    frame_links.request(row,revision,evidence.get('frame_count_balance') or {})
                 evidence=dict(evidence,operation_summary=revision)
             # Project warnings and jank statistics before dropping the raw execution flow.
             if group=='operation_comparison' and evidence:
@@ -359,7 +361,9 @@ class ReportRenderer:
         # Failure diagnostics stay in the saved result, never in public HTML
         # or its embedded REPORT_DATA payload.
         has_baseline=bool((report_data.get('report_layout') or {}).get('has_baseline'))
-        overview=_project_codrax_reports(report_data['overview'],has_baseline,pack_answer)
+        from .vnext.report import OperationFrameLinks
+        frame_links=OperationFrameLinks()
+        overview=_project_codrax_reports(report_data['overview'],has_baseline,pack_answer,frame_links)
         report_data=dict(report_data,overview=overview)
         summary=overview.get('agent_version_summary')
         if isinstance(summary,dict) and summary.get('status')!='succeeded':
@@ -441,6 +445,8 @@ class ReportRenderer:
                             matched += item.get('frame_count',1)
                         elif not match.get('not_applicable'):
                             unmatched += item.get('frame_count',1)
+                    if field=='items':
+                        frame_links.observe(item)
                     item=_compact_frame_item(item)
                     evidence=shared_evidence(item.get('trace_evidence'))
                     if evidence and len(items)>=256:
@@ -460,6 +466,9 @@ class ReportRenderer:
                     report_data['frame']['reviewed_match_counts'] = dict(matched=matched,unmatched=unmatched)
             elif items:
                 if not isinstance(items,JsonRows):
+                    if field=='items' and frame_links.requests:
+                        for item in items:
+                            frame_links.observe(item)
                     report_data=dict(report_data,frame=dict(report_data['frame'],
                         **{field:[share_ledgers(_compact_frame_item(item), field, pos)
                                   for pos, item in enumerate(items)]}))

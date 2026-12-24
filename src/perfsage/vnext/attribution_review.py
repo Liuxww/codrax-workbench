@@ -6,11 +6,15 @@ INVESTIGATION = (
     '最大耗时和显著次要状态均需查因，碎片化长累计另列。Running 查排他函数、次数、采样栈和供给分项；'
     'Runnable 查允许核竞争、抢占和优先级依赖；Sleep 查锁、IPC 和对端慢因；D 查内核阻塞点；IO 查设备、inode、文件和读写。'
     '沿已证实的依赖继续追查。无法核实时说明缺少的对象、点位或对照。')
-FRAME_PRIORITY = (
+IMPACT_PRIORITY = (
+    '选题、评级和总述以帧分析页能核对的主要丢帧问题为准。比较去重影响帧数、同口径帧内耗时和跨执行复现，保留严重单帧。'
+    '证据完整度、引用数量、深查次数和是否标为新增都不提高优先级。小幅变化只作补充，不挤掉影响更大的问题。'
+    '证据限定能说到哪一步。影响大但机制未明时保留实测慢点和缺口，不臆测根因，不把调度状态当根因。')
+FRAME_PRIORITY = IMPACT_PRIORITY + (
     '操作小结优先解释新增丢帧。按 observation_id 去重，normal 为目标丢帧而基线正常，优先看这些帧的实测正贡献。'
     'unmatched 为新增，new_frame 按基线零记账，目标单帧根因全额计入，明确没有实测对照。'
     'jank 为双方都丢帧，单独解释其中加重的问题。不得用它或问题涉及帧数净差代替新增丢帧贡献。'
-    '按新增帧去重覆盖、可核实的影响增量和证据强度取舍。净差还要考虑基线独有帧，不强行分摊。'
+    '按新增帧去重覆盖和可核实的影响增量取舍。净差还要考虑基线独有帧，不强行分摊。'
     'operation_pattern 的分类均值按全组有效帧计算。issue_comparison 标题按新增丢帧中该问题劣化的帧计算平均增量。'
     '先用 operation_pattern 的 changes 按全组帧均净增量、正增长覆盖和跨执行复现规律选主要方向，再用工具核查具体原因和反例。'
     '每条标题必须写具体问题的变化、耗时增量和去重影响帧数。增加、变多、延长表示有增量，基线实测为零时才写新增。'
@@ -23,7 +27,7 @@ FRAME_PRIORITY = (
     '负值只作抵消核算，即使整帧更短也保留具体正增量。分类、子项、函数和独立量测不能相加。'
     '函数与阻塞样例只列主要正贡献，核对线程、等待对象、对端及窗口。groups 和 finding_ids 仅供定位，'
     '不表示独占贡献。excluded 不归因，缺测不补零，窗口变化和剪枝归并须保留证据边界。')
-COMPARISON_PRIORITY = (
+COMPARISON_PRIORITY = IMPACT_PRIORITY + (
     '双版本先按每个问题自己的双侧丢帧统计全局排序，再评级和写总述。净增帧数越多越靠前，'
     '净增相同先看基线涉及帧数越少越靠前，再看同口径时长增量越大越靠前。版本最后比较操作间正增量差距。'
     '有明确净增的问题排在缺失双侧统计、持平和改善之前。问题涉及的丢帧数不等于已归因的新增丢帧数。'
@@ -376,7 +380,10 @@ def is_new_issue(fact):
 
 
 def issue_impact_order(fact):
-    return not ('baseline_us' in fact and is_new_issue(fact)), -fact['positive_frames'], -fact['delta_us']
+    from .operation_conclusion_policy import worth_highlight
+    count, delta = fact.get('displayed_count',fact['positive_frames']), fact['delta_us']
+    minor = delta is not None and not worth_highlight(count, delta * 1000)
+    return minor, -count, -(delta or 0)
 
 
 def impact_headlines(items, groups, *, single):
@@ -398,6 +405,7 @@ def impact_headlines(items, groups, *, single):
                                 delta_us=sum(p['delta_us'] for p in pairs),
                                 **{k:sum(p.get('increased_only',p)[k] for p in pairs)
                                    for k in ('target_us','baseline_us')})
+                metrics[i]['displayed_count']=sum(p.get('displayed_count',p['positive_frames']) for p in pairs)
             continue
         # One aggregate per operation. A supply breakdown or representative frame
         # is not an additional occurrence of the group it explains.
@@ -416,7 +424,9 @@ def impact_headlines(items, groups, *, single):
             measured=[int(Decimal(t['recorded_impact'].split()[0])*1000) for t in totals if t.get('recorded_impact')]
             complete=len(measured)==len(totals) and not any(t.get('partial_impact') for t in totals)
             total=sum(measured) if measured else None
-            metrics[i]=dict(positive_frames=count,delta_us=total if complete else 0,
+            metrics[i]=dict(positive_frames=count,delta_us=total,
+                            displayed_count=sum(f.get('displayed_count',int(f['target']['affected'].split()[0]))
+                                                for f in members.values()),
                             target_us=total,complete=complete,category=roots[0].get('category'))
 
     order=sorted(metrics,key=lambda i:issue_impact_order(metrics[i]))
@@ -426,7 +436,7 @@ def impact_headlines(items, groups, *, single):
         fact=metrics[i]
         values=fact.get('increased_only',fact)
         count=fact['positive_frames']
-        fields=dict(priority=grade)
+        fields=dict(priority='P3' if issue_impact_order(fact)[0] else grade)
         estimated=single and fact['category']=='cpu_supply'
         if single:
             fields['title']=re.sub(r'(?:[（(][^（）()]*\d+\s*(?:帧|次丢帧|ms|毫秒)[^（）()]*[）)]|'
@@ -526,7 +536,7 @@ def apply_grades(items, order, ranks):
         items[i]['priority'] = max(grade,floor)
 
 
-def apply_version_priorities(summary,facts,*,sources=None):
+def apply_version_priorities(summary,facts,*,sources=None,single=False):
     """Rank the final populations, keeping review decisions attached to their original issue."""
     from .summary_statistics import (version_issue_counts,
                                      version_pair_totals, version_positive_contribution)
@@ -606,12 +616,31 @@ def apply_version_priorities(summary,facts,*,sources=None):
             item['priority']='P3'
     order=comparison_order(items,ranks)
     apply_grades(items,order,ranks)
+    # Bind the published order before assigning finding IDs and audit positions.
+    display=version_impact_headlines(items,facts,single=single,order=order)
+    for i,fields in display.items():
+        if fields:
+            items[i]['priority']=fields['priority']
+    order=list(display)
     if order!=list(range(len(items))):
         summary['items']=[items[i] for i in order]
         new={old+1:i+1 for i,old in enumerate(order)}
         for decision in summary.get('version_agent',{}).get('audit',{}).get('dispositions',()):
             if decision.get('issue'):
                 decision['issue']=new[decision['issue']]
+
+
+def version_impact_headlines(items,facts,*,single,order=None):
+    groups=([facts[r] for r in item['refs'] if single or facts[r].get('scope')=='issue_comparison']
+            if item.get('priority') else [] for item in items)
+    display=impact_headlines(items,groups,single=single)
+    if order is None:
+        order=range(len(items))
+    # A measured P3 must not displace a major finding with a different metric.
+    if display:
+        order=sorted([*display,*(i for i in order if i not in display)],
+                     key=lambda i:display.get(i,items[i]).get('priority') or 'P3')
+    return {i:display.get(i,{}) for i in order}
 
 
 def version_focus(ir, rows, facts):

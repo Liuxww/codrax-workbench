@@ -107,16 +107,17 @@ def test_impact_plan_uses_positive_frame_count_then_signed_time():
         data=json.loads(turns[-1].content)
         assert 'other' not in data['issues'] and 'shared_jank' not in turns[-1].content
         if 'order' in data:
-            assert data['order']==['lock','layout','draw','measure']
+            assert data['order']==['layout','draw','measure','lock']
             assert data['change']['lock']=='新增'
-            answer=dict(overview='新增锁竞争',items={name:dict(priority='P1',title='新增锁竞争' if name=='lock' else name+'负载增加',
+            answer=dict(overview='布局负载增加',items={name:dict(priority='P1',title='新增锁竞争' if name=='lock' else name+'负载增加',
                         text='存在多次调用。') for name in data['order']})
         else:
-            answer=dict(items=[dict(issue=r) for r in ('measure','draw','layout','lock')])
+            # The editor missed the leading regression when selecting evidence.
+            answer=dict(items=[dict(issue=r) for r in ('measure','draw','lock')])
         return SimpleNamespace(content=json.dumps(answer),tool_calls=[])
     result=asyncio.run(investigate(model,[SimpleNamespace(content='')],{},dict(facts=facts),
                                    invoke,lambda a:a,lambda:None))
-    assert result['impact_ordered'] and result['items'][0]['refs']==['lock']
+    assert result['impact_ordered'] and result['items'][0]['refs']==['layout']
 
 
 @pytest.mark.parametrize('bad_title', ['新增List锁竞争', 'List锁竞争增加'])

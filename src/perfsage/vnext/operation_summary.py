@@ -19,7 +19,7 @@ from .summary_llm import INPUT_BYTES, OperationInputLimit, fit_operation_input, 
 from .summary_lock_work import group_lock_work, lock_group_facts
 
 LOG = logging.getLogger(__name__)
-POLICY = 'operation-summary-revisions/89'
+POLICY = 'operation-summary-revisions/90'
 OPERATION_OUTPUT_TOKENS = 8192
 OPERATION_REPAIR_OUTPUT_TOKENS = 16384
 _QUANTITY = re.compile(r'(?<![.\d])([+-]?\d+(?:\.\d+)?)\s*(ms|毫秒|秒|帧)')
@@ -69,7 +69,7 @@ _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论�
 只在测试或采集差异影响结论时写明具体缺项。
 应用行为证据中的 jank_stage_distribution 可用于判断丢帧差异出现在哪些区间。正文已展示对应计数，
 成文时可说明证据支持的应用行为和对照范围，避免复述计数或由分布推断阶段外的应用行为或丢帧原因。
-随后正文直接讲主要慢点。数值和例帧写在对应条目，按影响和证据强度排序，
+随后正文直接讲主要慢点。数值和例帧写在对应条目，按帧分析页可核对的丢帧影响排序，
 同一发现和同一组数字只写一次。单版本或版本汇总只用一句话点出主要慢点或共同趋势。
 为每条发现补一个有区分度的证据细节，优先选变慢的阶段或函数、等待关系、线程状态或代表帧的双侧量测。
 指出发生在哪里以及具体慢了什么；影响帧数和合计时长作为佐证。有同口径阶段实测时优先使用，保留实测与估算各自的名称。
@@ -80,7 +80,7 @@ _PROMPT = """用已核实的证据写一份面向性能工程师的操作结论�
 保留有独立量测并能解释双侧差异的发现。仅有流程状态、纯背景或重复证据时无需单列。
 总述只交代需要跨正文共同理解的事实，避免列举正文会讲的所有问题。
 总述约 65–110 字，每条正文约 60–130 字。直接写清观察到的现象，用“共同阶段实测”等措辞交代口径。
-codrax agent 和 codrax 工作台提供的同类证据同等采信、同等表述。按证据范围、测量口径和核验情况排序。
+codrax agent 和 codrax 工作台提供的同类证据同等采信、同等表述。证据完整程度只约束结论措辞，不参与排序。
 量测口径、证据校验和归因规则只用于约束写法，不复述为正文的说明句或句尾提醒。
 把口径写进度量名称，如“就绪等待”“影响时长”，正文省略实现与生成状态。
 每条有可靠的 affected 统计时写明影响帧数。只有调查 coverage 或 frames 时称涉及样本，
@@ -166,7 +166,7 @@ overview 先写帧慢在哪里，再用已保存的点位前后计数定位额�
 两侧同组的已保存计数或量测不同，即有可写的差异。基线同组明确记录零帧时，写成已观测范围内的差异，
 保持目标影响时长的原口径。缺少基线记录时保持单侧口径，不计零。
 按问题净增帧数、基线帧数、同口径时长增量确定顺序后再分级。较低优先级用一句话说明具体对象、关键量测及对照边界。
-综合衡量解释范围、受影响帧数、耗时量级和证据强度。输入排列、证据编号和单项最大值都不能代替这个判断。
+综合衡量丢帧影响范围、耗时量级和跨执行复现。输入排列、证据编号和单项最大值都不能代替这个判断。
 每条先给判断，再把支撑同一问题的证据合在一起。共享一个帧或调查不表示问题相同。
 preanalysis_root 按 independent 引用，内部 pair_summary 仅支持其中标明的配对量测。操作总丢帧计数只用于核对范围，不作为独立发现或评级。先讲帧内增加的具体工作或等待。
 有 saved_frame_placement 时，优先用明确的点位前后及跨界分布定位新增帧。两侧各自点位之后不是已核实的共同阶段。
@@ -184,7 +184,7 @@ preanalysis_root 按 independent 引用，内部 pair_summary 仅支持其中标
 title 是可折叠的问题标题，text 是展开后的量测与代表帧。angle 简述归并依据，lead_ref 必须在 overview_refs 中，lead_scope 使用与 scope 相同的口径。
 scope 选 operation（操作级）、comparable_stage（共同阶段）、paired_frame（严格帧对）、independent（各侧独立观测）、single_side（单侧）或 reference（参考窗口）。
 根因组两侧各自保存的帧数和时长使用 independent。函数或阶段名称相同也不能据此标为 comparable_stage。
-priority 按该发现的实际影响、解释范围和证据强度评定。P1 是主要问题，P2 是有实质影响的其他问题，P3 是影响较小的补充发现。
+priority 按该发现的帧内实际影响和复现范围评定。P1 是主要问题，P2 是有实质影响的其他问题，P3 是影响较小的补充发现。
 同一次操作中，目标侧同口径丢帧数或问题影响帧数增加的发现，评级高于帧数相同、仅影响时长增加的发现。
 只按该发现自己的双侧计数判断，操作总丢帧增量不能归给每个问题。缺少一侧计数时沿用证据支持的判断。
 同级可以重复，也可以跳过某一级。只将有证据可评定的问题列入正文，注明证据边界。按重要性组织条目，不按条目序号分配等级。
@@ -561,6 +561,12 @@ def paired_issue_facts(frames):
                 continue
             increased = sorted(((r,f) for r,f in observations if r['target_us']>r['baseline_us']),
                                key=lambda pair:pair[0]['baseline_us']-pair[0]['target_us'])
+            visible=[f['observation_id'] for r,f in increased if r.get('displayed',True)]
+            if not visible:
+                continue
+            if len(visible)!=len(increased):
+                context['displayed_frames']=visible
+                context['displayed_count']=len(visible)
             proof = []
             leaders = []
             if key[0] in ('sleep','d'):
@@ -1859,6 +1865,10 @@ def _preanalysis_roots(row, comparisons=None):
     for group in groups:
         statistics = group['statistics']
         root = dict(kind='preanalysis_root', name=group['title'])
+        if evidence.get('schema')=='single-version-summary/1' and 'displayed_frames' in group:
+            if not group['displayed_frames']:
+                continue
+            root['displayed_count']=group['displayed_frames']
         if group.get('root_group_ref'):
             root['root_group_ref']=group['root_group_ref']
         if category := group.get('root_cause_id'):
@@ -2324,7 +2334,7 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
             payload['focus_questions'] = [dict(questions[0], resource_context=resources['text'],
                                                 resource_examples=resources['details']), *questions[1:]]
         guide+='\n围绕 focus_questions 逐项回答用户，优先核实相关阶段与反例。问题不是事实。分开说明机制、指标、关键路径和体验。独立样本不能推断帧对差异，缺证写明未知。' if has_baseline else '\n按 focus_questions 核实本版性能瓶颈、影响范围和优化优先级。没有基线，禁止版本比较。'
-    from .attribution_review import COMPARISON_PRIORITY, EDITORIAL, FRAME_PRIORITY
+    from .attribution_review import COMPARISON_PRIORITY, EDITORIAL, FRAME_PRIORITY, IMPACT_PRIORITY
     if row.get('execution_alerts'):
         guide+='''\n核对 execution_validity，只有实际测试差异影响结论时才在总述交代具体差异。
 用例名只是应用缩写、拼音或英文名。仅从操作名提取动作、前提和预期结果。不要把实际包名当成预期。
@@ -2336,7 +2346,7 @@ excluded 不做双帧归因。仅观察到应用行为不同不排除同次操�
     if row.get('operation_alignment'):
         guide+='\ndrawing_observation 是各采集段的原始绘制观测。起绘相对各自操作窗口，空白不证明阻塞。对应组仅在本条内有效，排除局部区间。只有核实采集覆盖和应用归属的公共阶段可用于双侧归因。各线程帧数不可相加，不自行推定帧对。'
     priority = FRAME_PRIORITY if frame_balance.get('regression_by_status') else COMPARISON_PRIORITY
-    guide+='\n'+(priority if has_baseline else '')+EDITORIAL
+    guide+='\n'+(priority if has_baseline else IMPACT_PRIORITY)+EDITORIAL
     prompt = ('先用以下技能核对本次已交付的证据，再选择发现。逐帧核对等待对象、对端工作和证据断点，'
               '合并前核实各帧是否支持同一结论。已有匹配沿用宿主判定。按随后给出的成文与引用格式输出。\n'
               + guide + '\n' + _PROMPT+_OPERATION_SYNTHESIS+EVIDENCE_GUIDE+_STYLE_EXAMPLES
@@ -3938,7 +3948,7 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
     from .attribution_review import preserve
     preserve(summary,facts,single=single)
     from .attribution_review import apply_version_priorities
-    apply_version_priorities(summary,facts,sources=None if single else sources)
+    apply_version_priorities(summary,facts,sources=None if single else sources,single=single)
     from .blocking_evidence import attach_wait_evidence, present_wait_evidence
     for label, source in sources.items():
         attach_wait_evidence((fact for fact in facts.values() if fact['operation'] == label),
@@ -4085,7 +4095,7 @@ def _version_operation_scope(bound, members, counts, names, operation_link, sing
 
 def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single=False):
     """Order the display without renumbering the reviewed findings."""
-    from .attribution_review import impact_headlines
+    from .attribution_review import version_impact_headlines
     from .summary_framewise import wait_threads_html
     indices = {operation_key(row):i for i,row in enumerate(rows)}
     catalog_indices = {label:indices[info['operation_id']] for label,info in ir.get('operation_context',{}).items()
@@ -4152,11 +4162,9 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
     supplementary=[]
     folded=set(ir.get('version_focus',{}).get('supplementary_ids',())) if not single else set()
     reviewed=ir['items']
-    headline_groups=([facts[r] for r in item['refs'] if single or facts[r].get('scope')=='issue_comparison']
-                     if item.get('priority') else [] for item in reviewed)
-    display=impact_headlines(reviewed,headline_groups,single=single)
-    for position in [*display,*(i for i in range(len(reviewed)) if i not in display)]:
-        item=dict(reviewed[position],**display.get(position,{}))
+    display=version_impact_headlines(reviewed,facts,single=single)
+    for position,fields in display.items():
+        item=dict(reviewed[position],**fields)
         boxed.clear()
         operations = {facts[r]['operation']:indices[ir['bindings'][r]['operation_id']] for r in item['refs']}
         linked = set()
@@ -4474,7 +4482,8 @@ preanalysis_root.target.affected 是涉及帧数，recorded_impact 是该项记�
             '若方向相反、作用对象不同或无共性，分别陈述，不强行合并。'
             '一条问题集中在一个阶段和机制，同口径的跨用例证据放在同一条并引用各自的编号。'
             '不要在回调前问题中混入布局到绘制的耗时。丢帧净增为零的用例同样要引用作对照。')
-    prompt += '\n按重要性排序，同一优先级可有多条，不设条数配额。只合并同口径的同一机制，证据不足的发现保留具体疑点和缺口。'
+    from .attribution_review import IMPACT_PRIORITY
+    prompt += '\n'+IMPACT_PRIORITY+'同一优先级可有多条，不设条数配额。只合并同口径的同一机制，证据不足的发现保留具体疑点和缺口。'
     def validate(answer):
         run = answer.get('_version_run')
         if not run:

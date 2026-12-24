@@ -492,6 +492,30 @@ nativeEvidence.open(0);
 assert(nativeEvidence.answer.srcdoc.includes('<body><section>操作劣化证据</section><p>原分析</p>'));
 const summaryList='<section><h2>操作总结</h2><ol><li>甲</li><li>乙</li><li>丙</li><li>丁</li></ol></section>';
 const displayedSummaryList=summaryList.replace('<h2>操作总结</h2>','<h2>操作小结</h2>');
+test('finding buttons follow the cited card across reading order, reference labels and return',()=>{
+ const operation_summary={presentation:'evidence_details',overview:{text:'主要变化'},finding_ir:{bindings:{}},
+  impact_ordered:true,reading_order:[1,0,2,3],jank_review:{support_indices:[0],text:'对照明细'},
+  items:[{text:'锁等待',priority:'P2',frame_link:{observation_id:'a',vsync:8,baseline_vsync:4,reference_only:true}},
+   {text:'布局变慢',priority:'P1',frame_link:{observation_id:'b',vsync:8,baseline_vsync:7}},
+   {text:'目标侧绘制',priority:'P3',frame_link:{observation_id:'c',vsync:9}},
+   {text:'阶段耗时波动',stage_observation:true}]};
+ const row={...rows[1],operation_statistics:{html:'<body>统计</body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}};
+ const cards=[{...rows[2],frame_key:'b'},...['a','b','c'].map(frame_key=>({...rows[1],frame_key}))];
+ const report=fixture([row],true,true,cards);
+ report.open(0);
+ const html=report.answer.srcdoc;
+ assert.equal(html.match(/查看对应帧/g).length,3);
+ assert.match(html,/布局变慢[^]*?data-codrax-observation="b"[^]*?对照基线 7/);
+ assert.match(html,/无直接基线对照[^]*仅参考基线 4[^]*补充量测[^]*阶段耗时波动/);
+ for(const [i,id] of ['a','b','c'].entries()){
+  const [message]=report.clickFrameLink({'codrax-side':'target','codrax-observation':id,'operation-frame-link':''});
+  assert.equal(message.fromFinding,true);
+  assert.equal(report.focusedCards.at(-1),cards[i+1]);
+  report.returnButton.click();
+  assert.equal(report.restoreMessages.at(-1).observation_id,id);
+ }
+});
 const comparisonRows=[
  {...rows[0],atom_scene_operation:'容器重启',
   operation_evidence:{summary_html:summaryList,operation_summary:{overview:{text:'容器重启结论'}}},

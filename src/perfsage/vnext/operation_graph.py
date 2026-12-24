@@ -8,7 +8,8 @@ from langgraph.graph import END, START, StateGraph
 from openai import BadRequestError, LengthFinishReasonError
 from .summary_llm import _json, fit_operation_input
 from .operation_domains import attribution, owner_evidence, source_candidates
-from .attribution_review import COMPARISON_PRIORITY, FRAME_PRIORITY, is_new_issue, issue_impact_order, load_change
+from .attribution_review import (COMPARISON_PRIORITY, FRAME_PRIORITY, IMPACT_PRIORITY,
+                                 impact_headlines, is_new_issue, issue_impact_order, load_change)
 from pydantic import ValidationError
 
 
@@ -46,7 +47,7 @@ present 表示基线也有，unknown 不能判零。对照仅限相同线程角�
 其他类需结合原始量测判断影响。同帧不同问题不得共用新增结论，只有原因不明才深入查窗口。"""
 
 QUALITY = SCAN_RULE + """
-按实际问题归并、按影响和证据强度评级，新增丢帧优先于同帧数耗时增加，不强制五类都有。以下口径在调查、遗漏检查和成文均适用。
+按实际问题归并、按帧内实际影响评级，新增丢帧优先于同帧数耗时增加，不强制五类都有。以下口径在调查、遗漏检查和成文均适用。
 负载：比较相同线程角色的函数自身负载（排他 Running），写出增量落点，有依据再讲下层哪些调用次数和负载增加，不能用墙钟代替。
 供给：用 read_saved_frame_details 核对不同丢帧的同口径估算与 paired_baseline。配对差与缺配对的单侧损失分段归为同一问题。
 区分帧内阶段和跨帧范围，比较实际选核、频点、next_info 允许核及抢占证据；区分限频、提频慢、绑核与竞争，不能凭低频推因。
@@ -70,7 +71,7 @@ series 的 load 只量函数自身 CPU 负载。等待只读 waits 的等待时�
 
 PLAN = """自主选择操作级业务行为、跨帧规律与对照，先取证，不写报告。批量核对业务动作本身（例如滚动）和具体工作；
 若有六步技能，按当前工作选用，可跳过、交叉、回看，不逐步打卡。执行核对看窗口与缺采，行为看原始里程碑与进度，
-匹配看可信度与替代样本，工作和依赖看关键路径与去重，资源看同阶段的实际记录，归纳按新增丢帧的实际影响与证据强度排序。
+匹配看可信度与替代样本，工作和依赖看关键路径与去重，资源看同阶段的实际记录，归纳按新增丢帧的实际影响排序。
 需要原文时可返回 {"read_skill":[3,4]}，可同时 read_refs。无需为阅读而单独调用分析工具。
 优先批量用 compare_frame_series 对照操作动作本身和内部工作点位。已有 patterns 时围绕其中的问题选代表帧，
 只补查能区分解释的证据，可修正原判断。不要把全量已保存帧翻页读一遍，不为每个帧寻找一个问题。
@@ -165,7 +166,7 @@ profile 对照样本规模、每次和单位时间负载、重帧反例。scale_
 帧集合相同也可保留独立机制，须说明慢在哪里、为何改变优化方向。不得把同帧负载和阻塞并成一个原因。
 3. 与最有竞争力的另一组相比，为什么值得优先处理或同列？比较正常基线对照帧上的实测差、重复性、影响范围及证据边界。
 不能把同丢帧的峰值套到正常对照帧，也不能仅凭累计量大或点位数多挤掉更有解释力的问题。
-先回答目标相对基线哪里变慢，哪组同口径证据最强，涉及哪些目标丢帧、其中哪些有正常基线对照。
+先回答目标相对基线哪里变慢，哪项同口径增量影响最大，涉及哪些目标丢帧、其中哪些有正常基线对照。
 逐项反问：删掉它会不会改变核心结论、解释的帧或下一步优化方向？不会则归入 evidence，说明原因。
 优先可信配对目标丢帧而基线正常且存在实测增量，或多帧反复出现、基线有效覆盖未见的新增工作或等待。
 只在双方同丢帧里出现的微小差异、累计量随样本数增加、孤立单侧现象、与已有问题重复的单帧例子通常只作依据。
@@ -173,7 +174,7 @@ profile 对照样本规模、每次和单位时间负载、重帧反例。scale_
 资源趋势用来检验多个慢帧是否有共同背景。缺采不判零，忙碌率共现不能单独作为根因。
 paired_normal 为涉及正常基线的可信对照数，paired_jank 为同丢，without_control 为弱匹配或未配对。
 没有整帧对照仍可用同一操作有效的独立对照。只有目标侧证据时，须能实质解释操作异常且明确归因限制才能入选。
-优先级按实际劣化和证据强度决定，允许同级，不设数量、类别和等级配额。没有可支撑的核心问题允许全部归入 evidence。
+优先级按实际丢帧影响决定，允许同级，不设数量、类别和等级配额。没有可支撑的核心问题允许全部归入 evidence。
 对每个问题判断具体应优先改变什么。仅证明某个指标增加、没有改变优先优化方向的证据、量小或只作背景的现象一律归入 evidence。
 相同一批帧上的多个差异，只有分别改变排查方向且具备实质量测时才分别入选。没有文件不等于没有 I/O 等待证据。
 按各自的 comparison_frames 判断基线是否丢帧。不得用一帧的对应关系描述另一帧。
@@ -181,7 +182,7 @@ paired_normal 为涉及正常基线的可信对照数，paired_jank 为同丢，
 support 保留有用的次要证据，包括同帧叠加的独立等待、局部峰值、估算、同一批帧上不同锁的现场。不同排查方向本身不足以进入正文。
 如果删掉后仅少了一个例子、一条线索或局部解释，用 support。没有增量、重复或不可靠的内容用 evidence，不发布。
 跨帧负载按实际执行范围、发生帧数、总次数、每次成本与丢帧交集判断，明确是覆盖面变大、帧内重复还是少数重帧集中。
-有已核实的主线程配对 I/O 增量至少作为 support 保留，缺文件只限制文件归因。次要问题也按证据评级，角色和优先级分开决定。
+有已核实的主线程配对 I/O 增量至少作为 support 保留，缺文件只限制文件归因。次要问题也按影响评级，角色和优先级分开决定。
 cross_frame_load 表示同点位有多个丢帧内的负载证据、累计负载和涉及丢帧数均增加。至少保留为 support，交代独立样本边界。
 有对端函数佐证的新增等待保留为支撑，等待点自身 CPU 负载再小也不能用来否定等待。support 须用 P1、P2 或 P3，evidence 代表完全不发布。
 仅返回 candidates 全部编号各一次的 JSON 对象，各键对应 {"decision":"P1 或 P2 或 P3 或 evidence","role":"core 或 support","reason":"取舍和相对优先级的具体依据"}。
@@ -1175,6 +1176,8 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
         re.split(r'(?m)(?=^## 第[一二三四五六]步)', skill.partition('本轮由你独立完成')[0])[1:], 1)}
 
     async def request(stage, prompt, data, runnable, *, large=False):
+        if (single or comparisons) and IMPACT_PRIORITY not in prompt:
+            prompt += '\n' + IMPACT_PRIORITY
         if catalog and stage=='调查与发现':
             from .operation_validity import EXECUTION_REVIEW
             data.setdefault('facts', catalog)
@@ -1405,7 +1408,7 @@ async def investigate(model, messages, tools, evidence, invoke, validate, check,
             context['operation_patterns'] = patterns
         if single:
             stage, prompt = '核心瓶颈筛选', SINGLE_GUIDANCE + """
-逐项权衡实际影响帧数、重复性、关键路径、耗时和证据强度。保留独立问题，不按帧数简单相加，不限制条数。
+逐项权衡实际影响帧数、重复性、关键路径和耗时。保留独立问题，不按帧数简单相加，不限制条数。
 返回以编号为键的 JSON 对象，每项填 decision、reason。decision 为 P1/P2/P3 时加 role=core 或 support。
 core 填 business、mechanism，存在其他独立候选时用 against 写另一候选编号并在 reason 中说明取舍。
 support 是独立的其他问题，不能包装成核心问题的原因。只有背景信息用 evidence。相同 load_group 且属同一问题可用 merge，into 填保留项编号。
@@ -1429,8 +1432,8 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
             scanned = {r:f for r,f in facts.items() if r.startswith('T')}
             prompt = """根据实际调查结果筛选本操作最有解释力的具体问题。用 F 编号引用 issues 中的同点位归并量测。
 仅筛选目标新增丢帧中的问题。normal 表示基线正常，unmatched 表示未匹配，mixed 合并这两种情况，未匹配的基线按零记账。
-优先选新增问题，再选已有问题加重。用 increased_only 的 baseline_us 判定，没有 increased_only 时用该条的 baseline_us，零为新增。
-同类优先选择劣化帧数多、净增量大的共性问题。不得选双方都丢帧的问题。不要累加同帧不同问题。
+新增和已有问题加重按相同影响口径比较。用 increased_only 的 baseline_us 判定，没有 increased_only 时用该条的 baseline_us，零为新增。
+优先选择劣化帧数多、净增量大的共性问题。不得选双方都丢帧的问题。不要累加同帧不同问题。
 同一原因同一组只选一次，不用内部函数名或调度状态代替具体问题。锁须有具体的关联线程及其问题。
 用 tools 中 T 编号提供相关的调查佐证，不能跨点位挪用证据。没有相关回执时用空数组。
 选取最多五项，输出 JSON {"items":[{"issue":"F1","evidence":["T2"]}]}。"""
@@ -1442,11 +1445,12 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
                 if ref not in comparisons:
                     raise ValueError('未知的双侧量测编号 '+str(ref))
                 chosen[ref] = [ref, *dict.fromkeys(r for r in item.get('evidence',()) if r in scanned)]
+            # Keep the leading measured regression even when the editor only picked
+            # smaller findings with detailed tool receipts.
+            lead = min(comparisons, key=lambda r:issue_impact_order(comparisons[r]))
             for ref,fact in comparisons.items():
-                if fact.get('lock_pattern'):
+                if fact.get('lock_pattern') or ref==lead:
                     chosen.setdefault(ref,[ref])
-            if not chosen:
-                raise ValueError('未选择双侧量测')
             ranked = sorted(chosen,key=lambda r:issue_impact_order(comparisons[r]))
             return dict(plan=[chosen[r] for r in ranked[:5]])
         plan = state['plan']
@@ -1462,6 +1466,10 @@ support 是独立的其他问题，不能包装成核心问题的原因。只有
             cited = {r:facts[r] for item in plan for r in item['refs']}
             context = dict(candidates=candidates, facts=cited, focus_questions=evidence.get('focus_questions'))
             selected = await select_core(plan,candidates,context) if plan else []
+            display=impact_headlines(selected,([facts[r] for r in item['refs']] for item in selected),single=True)
+            for i,fields in display.items():
+                selected[i]['priority']=fields['priority']
+            selected=[selected[i] for i in display]+[item for i,item in enumerate(selected) if i not in display]
             return dict(plan=selected,selection=dict(candidate_count=len(plan)))
         states={(f['observation_id'],f.get('family')):r for r,f in facts.items()
                 if f.get('durations') and f.get('observation_id') and
@@ -1672,7 +1680,7 @@ normal 只表示本组目标丢帧匹配到的基线帧正常。只描述对应�
 leader_note 记录目标侧线程及机制，不把一个代表线程解释为所有帧的持锁者。正文不重复下方的线程统计。
 其他依赖阻塞用 blocking_detail 和变化词作标题，正文只解释该机制的变化和复现范围。
 只输出面向读者的分析。保留原始点位名，可写 executions 的实际执行次数。不要引用样本耗时、帧数、帧号，避免用汉字转述时长。
-总述只概括主要变化，不自行比较各项名次。禁止引述指令、出现“原文”、添加通用免责声明或写统计规则。
+总述先概括 order 首项的实际影响，不自行比较名次。禁止引述指令、出现“原文”、添加通用免责声明或写统计规则。
 P1 是主要问题、P2 是次要问题、P3 是补充。按给出的排序从高到低评定。每项最多两句话。
 仅返回 JSON {"overview":"简短总述","items":{"F1":{"priority":"P1","title":"问题变化","text":"原因及证据边界"}}}，items 的键必须与 order 完全一致。"""
             order = [refs[0] for refs in plan]
@@ -2031,7 +2039,7 @@ P1 是主要问题、P2 是次要问题、P3 是补充。按给出的排序从�
         elif rerank:
             candidates = [_priority_evidence(item,plan[item['index']],controls) for item in items]
             ranking=await request('劣化优先级复核',
-                priority_guide+'按操作实际丢帧劣化与证据强度对全部成品问题重新评优先级，不依赖输入顺序。'
+                priority_guide+'按操作实际丢帧劣化对全部成品问题重新评优先级，不依赖输入顺序。'
                 '优先可信配对中目标丢帧、基线正常且实测机制增加的差异；同机制影响丢帧数增加且有独立负载证据的跨帧变化也应优先。'
                 'paired_normal 是涉及该问题且基线正常的可信配对数，paired_jank 为双方均丢帧。'
                 'independent_jank_delta 是同点位双侧丢帧交集数量之差，不能当作净增归因；共现不等于因果。'

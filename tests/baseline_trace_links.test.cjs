@@ -32,9 +32,9 @@ assert.ok(panel.indexOf('目标与基线帧平台不同')>panel.indexOf('<detail
 assert.equal(peers[0].source_id,'left');
 Object.assign(context, {frameDisplayName:()=>'81', frameComparisonButton:()=>'', frameMechanismBadges:()=>'',
   frameInformation:()=>'', schedulerMetrics:()=>'', kv:()=>'', frameIdentityLabel:()=>81,
-  frame:{candidate_details:{}}, pairedFrameAnalysis:()=>'', analysisResultList:()=>'', targetFrameAnalysis:()=>'', cpuStageContext:()=>''});
+  frame:{candidate_details:{}}, analysisResultList:()=>'', targetFrameAnalysis:()=>'', cpuStageContext:()=>''});
 vm.runInContext(between('const radarTypes=', '  function unmatchedPanel('), context);
-vm.runInContext(between('  function frameDifferenceAnalysis(', '  function frameCard('), context);
+vm.runInContext(between('  function pairedFrameAnalysis(', '  function frameCard('), context);
 vm.runInContext(between('  function frameCard(', '  async function renderFrameThumbnail('), context);
 vm.runInContext(between('  function executionCoverageLabel(', '  function operationCell('), context);
 const gapCard=context.frameCard({target:{},baseline:null,baseline_match:{matched:false},
@@ -96,7 +96,8 @@ checkFrame(reviewed, urls[0]);
 const clue={source_id:'b',thread_id:5,start_ns:20,end_ns:30,frame_id:82,state:0,rank:1,score:.7};
 const saved={...matched,baseline_match:{...matched.baseline_match,baseline_priority:'radar_normal'},baseline:{...matched.baseline,source_id:'b',thread_id:5,start_ns:10,end_ns:30},
   preanalysis_candidates:[clue,{...clue,source_id:'a',rank:2,state:1,score:.65,baseline_priority:'jank'}],
-  conclusion_mode:'difference',difference_results:[{root_cause:'pair only'}]};
+  target:{frame_duration_ms:80},conclusion_mode:'difference',
+  difference_results:[{root_cause:'高负载·pair only',impact_duration_ns:8000000}]};
 context.displayNumber=String;
 context.analysisResultList=()=>'<p>pair only</p>';
 context.saved=saved;
@@ -119,6 +120,12 @@ const switched=context.frameCard(saved,0,0);
 assert(switched.includes('P1 基线丢帧')&&!switched.includes('P2 有雷达'));
 assert(switched.includes('预分析排名 2')&&switched.includes('65.0%')&&!switched.includes('pair only'));
 assert.equal(JSON.stringify(saved),snapshot);
+Object.assign(context,{frs:{},frEvidence:null,frCodrax:null,switchFrameSide(){},showPage(){},
+  focusedReportFrame:null,frameComparisonIndex:new Map(),frameComparisonKey:()=>''});
+vm.runInContext(between('  function focusReportFrame(', '  // Page navigation'),context);
+context.focusReportFrame('saved',true,saved,'target',true);
+assert.equal(context.candidateIndex(saved),0);
+assert(context.frameCard(saved,0,0).includes('pair only'));
 const withTarget={...saved,target:{source_id:'b'},target_traces:[...traces,traces[1]]};
 context.withTarget=withTarget;
 for(const selection of [0,1]){
