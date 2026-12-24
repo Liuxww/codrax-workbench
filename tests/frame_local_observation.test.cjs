@@ -7,6 +7,22 @@ vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),so
 vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),source.indexOf('  function frameCard(')),context);
 const target={analysis_results:[{root_cause:'原因待确认'}]};
 assert.match(context.targetFrameAnalysis(target,'目标帧根因',[]),/原因待确认/);
+const scattered={duration_us:21000,totals_us:{load:21000},breakdown_us:{load:{main:21000}},
+  functions:Array.from({length:21},(_,i)=>({role:'main',name:'fn'+i,load_us:1000,calls:1}))};
+const unexplained={revision:5,duration_us:10000,totals_us:{supply:6000,unresolved:4000},
+  breakdown_us:{supply:{ready_unknown:6000},unresolved:{missing:4000}}};
+for(const frame_attribution of [scattered,unexplained]){
+  const frame={frame_attribution};
+  const single=context.frameAttributionRows(frame);
+  assert.deepEqual(Array.from(single,r=>r.root_cause),['原因待确认']);
+  assert.equal(single[0].impact_us,null);
+  assert.equal(single[0].causal_claim,false);
+  if(frame_attribution===scattered)assert.match(single[0].evidence,/低于.*5%.*1\.050 ms/);
+  else assert.match(single[0].evidence,/6\.000 ms.*4\.000 ms/);
+  assert.equal(context.frameAttributionRows(frame,false,true).reduce((sum,r)=>sum+r.impact_us,0),frame_attribution.duration_us);
+  const card={target:{frame_attribution,frame_attribution_difference:{status:'new_frame'}}};
+  assert.equal(context.displayedFrameRows(card,false,single).length,0);
+}
 target.frame_local_observation={domain:'frame_local_absolute',root_cause:'measure高负载',impact_duration_ns:null,causal_claim:false};
 const before=JSON.stringify(target),html=context.targetFrameAnalysis(target,'目标帧根因',[]);
 assert.match(html,/帧内执行观测（不表示版本劣化）.*measure高负载/);
@@ -31,6 +47,10 @@ assert.equal(context.frameAttributionRows(target,false,false,true).length,0);
 target.frame_attribution_difference={...ledger,status:'measured',target_duration_us:40000};
 assert.equal(context.frameAttributionRows(target,true).length,0);
 context.esc=String;
+const pendingStats=context.frameRootStatistics(['a','b'],new Map([['a',{target:{vsync_id:1,frame_attribution:scattered}}],
+  ['b',{target:{vsync_id:2,frame_attribution:unexplained}}]]),false);
+assert.match(pendingStats,/原因待确认.*2 帧.*100\.0%.*—.*—/);
+assert.doesNotMatch(pendingStats,/ ms|NaN/);
 const cut={root_cause_id:'trace_truncated',root_cause:'Trace 截断，帧证据不完整',
   evidence:'帧头缺失 10.000 ms。仅展示采集范围内的记录，无法确定整帧根因。',causal_claim:false};
 const partial={frame_information:{frame_attribution:{...ledger,trace_truncation:cut},

@@ -225,7 +225,7 @@ def aggregate(frames,by_id,target_total,*,displayed_first=False,complete_counts=
         if 'ledger_heads' in frame:
             ledger_used=True
             cause=single_frame_problem(frame)
-            single_heads.append((finding['observation_id'],cause['label'] if cause else '无符合展示条件的单帧根因',
+            single_heads.append((finding['observation_id'],cause['label'] if cause else '原因待确认',
                                  finding.get('count',1) if complete_counts else 1))
             if not cause:
                 missing_single=True
@@ -324,7 +324,7 @@ def with_baseline_counts(distribution,by_id,baseline_frames=None):
         if finding.get('side')!='baseline' or finding.get('metric_kind')!='jank':continue
         if finding.get('count',1)==0:continue
         cause=single_frame_problem(frame)
-        label=cause['label'] if cause else ('无符合展示条件的单帧根因' if 'ledger_heads' in frame else '原因待确认')
+        label=cause['label'] if cause else '原因待确认'
         entries.append((finding['observation_id'],label,finding.get('count',1)))
     counts=_root_counts(entries,labels)
     distribution.extend(dict(root_cause=label,affected_frames=0,total_frame_ratio=0,

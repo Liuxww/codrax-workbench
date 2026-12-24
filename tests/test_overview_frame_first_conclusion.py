@@ -3,6 +3,25 @@ from perfsage.vnext.problem_overview import aggregate
 from perfsage.vnext.external_report import _frame_summary
 
 
+def test_pending_frame_heads_keep_separate_evidence_and_count_without_impact():
+    from perfsage.vnext.ledger_overview import project_heads
+    scattered = dict(duration_us=21000, totals_us=dict(load=21000), breakdown_us=dict(load=dict(main=21000)),
+                     functions=[dict(name=f'fn{i}', role='main', load_us=1000, calls=1) for i in range(21)])
+    pending = dict(duration_us=10000, totals_us=dict(load=10000), breakdown_us=dict(load=dict(main=10000)))
+    frames = [dict(frame_key=key, target=dict(frame_attribution=ledger))
+              for key, ledger in [('small', scattered), ('pending', pending)]]
+    project_heads(frames)
+    first, second = [frame['ledger_heads']['single'] for frame in frames]
+    assert '低于帧长的 5%' in first['evidence'] and '1.050 ms' in first['evidence']
+    assert '高负载 10.000 ms' in second['evidence'] and '未标记执行' in second['evidence']
+    assert first['impact_us'] is second['impact_us'] is None
+    findings = {key: dict(observation_id=key, count=1) for key in ('small', 'pending')}
+    core, distribution = aggregate(frames, findings, 2, displayed_first=True, complete_counts=True)
+    for items in (core, distribution):
+        assert [(row['root_cause'], row['affected_frames']) for row in items] == [('原因待确认', 2)]
+    assert core[0]['measured_impact_ms'] is None and core[0]['unknown_impact_frames'] == 2
+
+
 def test_visible_difference_head_does_not_override_batch_or_distribution():
     frame=dict(frame_key='one',baseline_match=dict(matched=True),conclusion_mode='difference',
         difference_results=[dict(root_cause='差异原因待确认',root_cause_id='unknown')],

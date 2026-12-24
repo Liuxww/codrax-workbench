@@ -2735,7 +2735,7 @@
       "kind": "python",
       "implementation": "src/perfsage/vnext/frame_card_report.py",
       "members": [
-        "card-ledger-heads/3: ledger_overview projects the packaged report.js selection in an isolated QuickJS context per batch. One single head per side, one eligible regression head per target. Core issues, issue list and drill-down use the target single head in both modes. No native reanalysis.",
+        "card-ledger-heads/11 uses the packaged report.js in an isolated QuickJS context per batch. Each side has one single-frame head. Without a qualifying cause, one pending head carries the threshold or unresolved observations and a null impact. Truncated frames retain the incomplete evidence notice. Core issues, issue list and drill-down share the target head. Regression selection stays independent. No native reanalysis.",
         "frame_problem_index: assemble compact independent jank evidence during verified case reads, call StatisticsProjector under compute admission and persist target mechanism and call path revisions only at terminal publication",
         "Frame cards optionally expose display_gap_us for uniquely associated observed display gaps. Presentation maps shared event time to each original clock and simulates app content independently from gestures",
         "static/user_operation_replay.js shares the saved operation timelines and callback clocks between overview and both frame sides without re-reading Trace",

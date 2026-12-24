@@ -9,6 +9,7 @@ const ctx={frame:{},cpuStageContext:()=>'',workerEvidence:()=>'',esc,causeTitle:
 vm.createContext(ctx);
 vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),ctx);
 vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  const issueFramesByKey')),ctx);
+vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),source.indexOf('  function renderFrames(')),ctx);
 // Single-frame statistics follow the exact frame card threshold and combine same-frame causes.
 {
   const card=(vsync_id,loads)=>({target:{vsync_id,frame_attribution:{duration_us:10000,
@@ -19,7 +20,11 @@ vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),so
   assert.match(table,/2 帧/);
   assert.match(table,/66\.7%<\/td><td>4\.500<\/td><td><strong>2\.250/);
   assert.equal((table.match(/data-codrax-observation="a"/g)||[]).length,1);
-  assert.doesNotMatch(table,/data-codrax-observation="c"/);
+  assert.match(table,/原因待确认.*data-codrax-observation="c".*33\.3%.*—.*—/);
+  assert.doesNotMatch(table,/0\.499 ms/);
+  const mixed=ctx.targetFrameAnalysis(cards.get('c').target,'单帧根因',[]);
+  assert.equal((mixed.match(/class="analysis-result-root"/g)||[]).length,1);
+  assert.match(mixed,/原因待确认[\s\S]*9\.501 ms.*低于.*0\.499 ms/);
 }
 // A change that ranks sixth on one card counts only on the other card where it is visible.
 {
@@ -42,7 +47,6 @@ vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),so
   assert(!table.includes('合计'));
 }
 assert(!source.includes('function ohFrameDependencies('),'retired OH-only context must not return');
-vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),source.indexOf('  function renderFrames(')),ctx);
 const item={baseline_match:{matched:true},conclusion_mode:'target',difference_results:[],
   difference_investigation:{status:'not_investigated'},
   target:{analysis_results:[{root_cause:'target cause',evidence:'target evidence'}]},
@@ -160,6 +164,10 @@ assert.equal(measuredHtml.match(/PartnerBystande/g).length,2); // title attribut
 assert(!measuredHtml.includes('主要耗时'));
 assert.equal(JSON.stringify(measured),original);
 const pending={root_cause:'Sleep 耗时，原因待确认',state_supplement:true,evidence:'主线程 Sleep 558.00 ms'};
+const onlyPending=ctx.targetFrameAnalysis({analysis_results:[pending,
+  {root_cause:'Runnable 耗时，原因待确认',state_supplement:true,evidence:'主线程 Runnable 20.00 ms'}]},'单帧根因',[]);
+assert.equal(onlyPending.match(/class="analysis-result-root"/g).length,1);
+assert.match(onlyPending,/>原因待确认<\/div>[\s\S]*Sleep 558.00 ms[\s\S]*Runnable 20.00 ms/);
 const onlyLoad=ctx.targetFrameAnalysis({analysis_results:[...item.target.analysis_results,pending]},'目标帧根因',[]);
 assert.equal(onlyLoad.match(/class="analysis-result-group"/g).length,1);
 assert.equal(onlyLoad.match(/class="analysis-result-item"/g).length,1);

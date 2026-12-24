@@ -2184,11 +2184,26 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     const observed=unscaled&&local?.domain==='frame_local_absolute'&&local.root_cause_id==='unknown_cpu_execution';
     const classified=candidates.filter(row=>row===unscaled||!/(?:原因|根因)待确认$/.test(row.levels[row.levels.length-1]));
     let eligible=classified.filter(row=>row.impact_us>=minimum);
-    if(!eligible.length){
-      // Below-threshold single-frame work still explains its own category.
-      const covered=new Set(classified.map(row=>row.levels[0]));
-      eligible=candidates.filter(row=>row.impact_us>=minimum&&!covered.has(row.levels[0]));
+    if(!eligible.length&&!regression){
+      const pending=candidates.filter(row=>row.impact_us>=minimum).sort((a,b)=>b.impact_us-a.impact_us);
+      const threshold='帧长的 5%（'+measured(minimum)+'）';
+      const details=[];
+      if(pending.length){
+        const observations=pending.map(row=>{
+          const name=row.levels.slice(0,-1).join('·')||'未归因时段';
+          return name+' '+measured(row.impact_us)+(row.details?'（'+row.details+'）':'');
+        });
+        details.push('以下耗时达到'+threshold+'，但现有证据无法确定具体原因。'+observations.join('、')+'。');
+      }
+      if(classified.length||(!pending.length&&candidates.length)){
+        const small=classified.length?classified:candidates;
+        const largest=small.reduce((max,row)=>Math.max(max,row.impact_us),0);
+        details.push('候选根因的单项影响均低于'+threshold+'，最大为 '+measured(largest)+'。');
+      }
+      return [{root_cause:'原因待确认',levels:['原因待确认'],attribution_group:'unresolved',
+        impact_us:null,causal_claim:false,evidence:details.join('')||'现有证据不足，无法确定具体原因。'}];
     }
+    if(!eligible.length)eligible=candidates;
     eligible.sort((a,b)=>b.impact_us-a.impact_us);
     // Rank on the exclusive ledger only. A broader finding supplies context once.
     const shown=new Set();
@@ -2443,6 +2458,11 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         const group=groups.get(category);
         if(!group.has(name))group.set(name,{name,total:0,target:0,baseline:0,frames:new Map()});
         const issue=group.get(name);
+        if(row.impact_us==null){
+          issue.total=null;
+          issue.frames.set(id,null);
+          continue;
+        }
         issue.total+=row.impact_us;
         issue.frames.set(id,(issue.frames.get(id)||0)+row.impact_us);
         if(regression){
@@ -2465,13 +2485,15 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
           const card=cards.get(id);
           const pair=!regression?'':hasFrameMatch(card)?' → '+card.baseline.vsync_id:'（未匹配）';
           return '<div><button type="button" class="root-frame-link" data-codrax-side="target" data-codrax-observation="'+
-            esc(id)+'">'+esc(card.target.vsync_id+pair)+'</button>　'+(regression?'+':'')+ms(us)+' ms</div>';
+            esc(id)+'">'+esc(card.target.vsync_id+pair)+'</button>'+(us==null?'':'　'+(regression?'+':'')+ms(us)+' ms')+'</div>';
         }).join('');
         const count=frames.size;
         const values=regression
           ?'<td>'+ms(target/count)+'</td><td>'+ms(baseline/count)+'</td><td><strong>+'+ms(total/count)+'</strong></td><td>+'+ms(total)+'</td>'
-          :'<td>'+(100*count/(ids.length-missing-truncated)).toFixed(1)+'%</td><td>'+ms(total)+'</td><td><strong>'+ms(total/count)+'</strong></td>';
-        const line='<tr>'+heading+'<th scope="row" class="root-cause-title">'+esc(name)+'</th>'+
+          :'<td>'+(100*count/(ids.length-missing-truncated)).toFixed(1)+'%</td><td>'+ms(total)+'</td><td><strong>'+ms(total==null?null:total/count)+'</strong></td>';
+        const title=total==null?'<th scope="row" colspan="2" class="root-cause-title">'+esc(name)+'</th>':
+          heading+'<th scope="row" class="root-cause-title">'+esc(name)+'</th>';
+        const line='<tr>'+title+
           '<td><details class="root-cause-frames"><summary>'+count+' 帧</summary>'+links+'</details></td>'+values+'</tr>';
         heading='';
         return line;
@@ -3076,10 +3098,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const cut=attribution[0];
       return `<div class="analysis-result-group"><div class="analysis-result-group-title">${esc(title.replace('根因','证据'))}</div><strong>${esc(cut.root_cause)}</strong><p class="analysis-result-evidence">${esc(cut.evidence)}</p></div>`;
     }
-    if(attribution?.length===0){
-      const warning=target.trace_loss_observed?'Trace 完整性不足。':'';
-      return `<div class="analysis-result-group"><div class="analysis-result-group-title">${esc(title)}</div><p class="muted">${warning}无符合展示条件的单帧根因（单项影响至少占帧长的 5%）。</p></div>`;
-    }
     if(attribution?.length){
       if(target.trace_loss_observed&&!attribution.some(r=>[r.evidence,r.summary_evidence].some(s=>s?.includes('Trace 完整性不足')))){
         const first=attribution[0];
@@ -3091,6 +3109,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const observed=local?.domain==='frame_local_absolute';
     const saved=target?.analysis_results||[];
     const rows=observed?[local,...saved.filter(r=>r.state_supplement)]:saved;
+    if(rows.length&&rows.every(r=>/(?:原因|根因)待确认$/.test(r.root_cause))){
+      const notes=rows.flatMap(r=>[r.evidence,r.evidence_details]).filter(Boolean);
+      return analysisResultList([{root_cause:'原因待确认',causal_claim:false,
+        evidence:[...new Set(notes)].join('\n')||'现有证据不足，无法确定具体原因。'}],title,[],false);
+    }
     const pending=r=>r.state_supplement&&/(?:原因|根因)待确认$/.test(r.root_cause);
     const owner=rows.find(r=>!r.state_supplement&&r.root_cause_id!=='unknown'&&r.root_cause&&
       !/(?:原因|根因)待确认$/.test(r.root_cause)&&!['candidate','insufficient','unavailable'].includes(r.status));
@@ -4222,7 +4245,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
 
   function getFrameFirstConclusion(item){
     const single=frameAttributionRows(item.target);
-    if(single)return single[0]?.root_cause||'无符合展示条件的单帧根因';
+    if(single)return single[0].root_cause;
     const target=item.target||{};
     if(target.frame_local_observation?.domain==='frame_local_absolute'){
       return target.frame_local_observation.root_cause||'原因待确认';

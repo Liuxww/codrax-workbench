@@ -271,6 +271,8 @@ const tiny={...legacy,frame_attribution:{duration_us:21000,impact_threshold_us:1
  functions:Array.from({length:21},(_,i)=>({role:'main',name:'fn'+i,load_us:1000,calls:1}))}};
 const emptyCard=context.targetFrameAnalysis(tiny,'单帧分析',[]);
 assert(emptyCard.includes('5%')&&!emptyCard.includes('old verdict')&&!emptyCard.includes('fn0'));
+assert.equal((emptyCard.match(/class="analysis-result-root"/g)||[]).length,1);
+assert(emptyCard.includes('>原因待确认</div>')&&emptyCard.includes('1.050 ms'));
 const pairedBoundary={frame_attribution_difference:{
  ...boundary.frame_attribution,status:'measured',target_duration_us:20001,duration_us:-4000}};
 assert.equal(context.frameAttributionRows(pairedBoundary,true).map(r=>r.impact_us).join(','),'18000,1001');
@@ -385,7 +387,9 @@ assert.equal(asleep.length,1);
 assert.equal(asleep[0].root_cause,'同步等待·Render被OS_IPC阻塞，主动休眠');
 assert.equal(asleep[0].impact_us,5000);
 assert(asleep[0].evidence.includes('未观测到其他线程唤醒'));
-assert.equal(context.frameAttributionRows({frame_attribution:sleeper(4999)}).length,0);
+const below=context.frameAttributionRows({frame_attribution:sleeper(4999)});
+assert.deepEqual(Array.from(below,r=>r.root_cause),['原因待确认']);
+assert.match(below[0].evidence,/低于.*5%.*4\.999 ms/);
 const sleepBook=sleeper(5000);
 sleepBook.source_id='s';
 sleepBook.wait_rows.sleep[0].waiting_thread_id=100;
@@ -645,7 +649,9 @@ assert(sparseRows[0].evidence.includes('函数覆盖 37.50%'));
 assert.equal(sparseRows.length,2);
 assert.equal(sparseRows[0].share,5000);
 const unclassifiedLoad={duration_us:10000,totals_us:{load:10000},breakdown_us:{load:{main:10000}}};
-assert.equal(context.frameAttributionRows({frame_attribution:unclassifiedLoad})[0].root_cause,'高负载·原因待确认');
+const unclassified=context.frameAttributionRows({frame_attribution:unclassifiedLoad});
+assert.deepEqual(Array.from(unclassified,r=>r.root_cause),['原因待确认']);
+assert.match(unclassified[0].evidence,/高负载 10\.000 ms/);
 const filled=context.frameAttributionRows({frame_attribution:{...unclassifiedLoad,
  functions:[1400,1300,1200,1100,1000].map((load_us,i)=>({role:'main',raw_name:'work'+i,load_us,calls:1}))}});
 assert.equal(filled.map(r=>r.impact_us).join(','),'1400,1300,1200,1100,1000');
