@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -9,6 +10,17 @@ from test_workbench_app import service
 from test_agent_chat import fake_model
 from test_inquiry_lightweight import client
 from test_codrax_inquiry import investigation
+
+
+def test_startup_endpoint_deltas_cannot_join_adjacent_excerpts():
+    from perfsage.workbench.report_references import startup_endpoint_differences
+    def block(n,x,y):
+        return dict(reference=n,text=f'| 启动过程 | resume → QueuedBuffer | 10～{x} ms | 阶段\n'
+            f'| 启动过程 | 启动区间整体取证（未按阶段分摊） | 0～{y} ms | 备注')
+    a,b=block(2,'522.33','523.1'),block(4,'674.24','675.14')
+    result=startup_endpoint_differences([a,b,b])
+    assert '[4] 减 [2]' in result and '入队差 151.91 ms' in result and '尾段差 0.13 ms' in result
+    assert not startup_endpoint_differences([a,*[dict(reference=i,text=t) for i,t in enumerate(b['text'].splitlines())]])
 
 
 @pytest.mark.parametrize('binary',[False,True])
@@ -58,6 +70,11 @@ def test_report_bound_query_reads_native_rows(service,request,monkeypatch,tmp_pa
             thread_id=123,start_ns=None,end_ns=None,start_ms=4,end_ms=10,sql='SELECT name,running_ns FROM calls'))
         assert 'work | 5 ms' in result.get('selection',''),result
         assert result['window']['source_format']==('openharmony_sys' if binary else 'text_ftrace')
+        system=asyncio.run(scope.query(store,authorize,lambda:None,SimpleNamespace(prepare=dispatch),job,
+            session,'单帧',1,time.monotonic()+120,'query_trace',['observation-500'],'核对同核运行',allow_intervals=False,
+            thread_id=123,start_ns=None,end_ns=None,start_ms=4,end_ms=10,
+            sql='SELECT tid,cpu,sum(end_ns-start_ns) AS duration_ns FROM cpu_runs WHERE tid=123 GROUP BY tid,cpu'))
+        assert '123 | 0 | 6 ms' in system.get('selection',''),system
         assert {'report.read','raw_trace.read'}<=permissions
     finally:
         session.close()
@@ -104,6 +121,23 @@ def test_invalid_report_filter_allows_correcting_the_same_turn(service,fake_mode
     events=[json.loads(line) for line in response.text.splitlines()]
     assert events[-1]['type']=='result',events[-1]
     assert [e['call']['status'] for e in events if e['type']=='tool_call' and e['call']['status']!='running']==['failed','succeeded']
+
+
+def test_recap_uses_two_report_slots_for_previous_topics(service,fake_model):
+    import hashlib
+    app,browser,headers,project=client(service)
+    cards=[]
+    for name in 'abc':
+        job,path=publish(app.state.store,project,name,html([card(10,3,source=name)]))
+        cards.append(dict(job_id=job,frame=dict(revision=hashlib.sha256(path.read_bytes()).hexdigest(),
+            section='report',side='target',index=0)))
+    install,AI=fake_model
+    install([AI(content='第一件事请应用组核对 [1]。第二件事请绘制组复查 [2]。')])
+    response=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
+        message='老板只要两句话，分别说前两件事。',selected_job_id=job,
+        report_frame=cards[2]['frame'],related_frames=cards[:2]))
+    assert response.status_code==200,response.text
+    assert [s['job_id'] for s in response.json()['sources']]==[x['job_id'] for x in cards[:2]]
 
 
 def test_reopen_previous_card_uses_its_revision_and_preserves_current_pin(service,fake_model):
@@ -258,6 +292,7 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
             from perfsage.workbench.contracts import WorkbenchError
             call=validate_tool_calls(result.json()['tool_calls'])[-1]
             assert call['failure']==expected_failure
+            assert validate_tool_calls([dict(call,tool='query_frame_set')])[0]['failure']==expected_failure
             for change in (dict(failure='raw SQL'),dict(tool='read_report'),dict(status='succeeded')):
                 with pytest.raises(WorkbenchError):
                     validate_tool_calls([dict(call,**change)])
@@ -300,6 +335,29 @@ def test_unpinned_chat_discovers_and_measures_without_report_loop(service,invest
     assert 'query_trace' in bound[1]
     assert [call['tool'] for call in result['tool_calls']]==['find_trace_frames','query_trace']
     assert 'Trace 快查实测' in result['reply'] and '200' in result['reply']
+
+
+def test_frame_set_recovers_from_invalid_sql_and_displays_counts(service,investigation,fake_model,monkeypatch):
+    from perfsage.workbench import chat_intent
+    async def classify(model,message,history,context):
+        return chat_intent.Decision('report',message,investigation['job'])
+    monkeypatch.setattr(chat_intent,'classify',classify)
+    _,browser,headers,_=client(service)
+    install,AI=fake_model
+    def query(key,sql):
+        return AI(content='',tool_calls=[dict(id=key,name='query_frame_set',args=dict(
+            observation_ids=['observation-500'],reason='按帧复核',sql=sql))])
+    install([AI(content='',tool_calls=[dict(id='find',name='find_trace_frames',args=dict(side='target'))]),
+             query('invalid','SELECT missing_ns FROM states'),
+             query('fixed','SELECT count(*) AS segment_count, coalesce(sum(end_ns-start_ns),0) AS duration_ns FROM states'),
+             AI(content='{{M1}}')])
+    res=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
+        message='各帧实际运行多久，查看调度段数',history=[],selected_job_id=investigation['job']))
+    assert res.status_code==200,res.text
+    result=res.json()
+    assert [call['status'] for call in result['tool_calls']]==['succeeded','failed','succeeded']
+    assert 'segment_count | duration' in result['reply']
+    assert re.search(r'\) \| \d+ \| [\d.]+ ms',result['reply'])
 
 
 def test_unpinned_report_only_excludes_source_tools(service,investigation,fake_model,monkeypatch):
@@ -412,6 +470,11 @@ def test_rows_pairing_citations_and_followup(reports,section,platform):
         assert baseline['frame_page']['confirmed']==0
         assert session.read(job,'复查',baseline['excerpts'][0]['excerpt_id'])['excerpts']==baseline['excerpts']
         assert permissions==[(project['id'],'report.read')]*6
+        billed=session.bytes_read
+        repeated=session.read(job,'同轮复查',entry['excerpt_id'])
+        repeated['excerpts'].clear()
+        assert session.read(job,'并行复查',entry['excerpt_id'])['excerpts'][0]['text']==entry['text']
+        assert session.bytes_read==billed and permissions==[(project['id'],'report.read')]*8
     finally:
         session.close()
 

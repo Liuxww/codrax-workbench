@@ -620,6 +620,11 @@ def _frame_measurements(prepared, clip, complete, cancelled, *, views=None, sour
         thread_id=frame['thread_id'], start_ns=frame['start_ns'], end_ns=frame['end_ns'],
         operation_context_only=True, operation_evidence=True, operation_wait_evidence=views is not None,
         **({'query_startup_application':frame['application']} if prepared.get('startup_context') else {}),
+        **({'query_system_rows':1} if prepared.get('system_rows') else {}),
+        **({'query_cpu_supply':1} if prepared.get('cpu_supply') else {}),
+        **({'query_peer_tid':prepared['peer_tid']} if prepared.get('peer_tid') else {}),
+        **({'query_wait_causes':1} if prepared.get('wait_causes') else {}),
+        **({'query_thread_slices':1} if prepared.get('thread_slices') else {}),
         operation_query_rows=prepared.get('query_rows',False)), cancelled=cancelled)
     if prepared.get('query_rows'):
         views.update(evidence,complete=complete,platform=platform,source_format=source_format)

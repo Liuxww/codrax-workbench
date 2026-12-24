@@ -1772,6 +1772,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
     const bool evidence=evidence_flag&&*evidence_flag;
     const auto* rows_flag=std::get_if<bool>(&request.at("operation_query_rows").data);
     const bool rows=evidence&&rows_flag&&*rows_flag;
+    const bool system_rows=rows&&request.at("query_system_rows").integer()==1;
     const auto startup_app=request.at("query_startup_application").text();
     const bool startup_context=rows&&!startup_app.empty();
     const I context_lo=std::max<I>(0,start-5000000000LL);
@@ -1848,6 +1849,8 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
             throw std::invalid_argument("operation issue series requires an independent application window");
     }
     if(rows||!request.at("operation_issue_series").null()) {
+        if(system_rows&&format=="text_ftrace")policy["_query_event_window"]=Array{start,end};
+        if(system_rows)policy["_operation_preemption"]=I(1);
         // Decode the authorized source in its original format. Keep context for
         // switches crossing the edges, but admit only facts in [start,end).
         constexpr I context_ns=200000000;
@@ -2801,8 +2804,7 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
         const auto& store=*source_view.store;
         auto details=operation_window_evidence(store,tid,start,end,aosp_scope,control,waits||rows,rows);
         if(rows) {
-            // Other visible threads are directory entries, not event rows.
-            Array threads,states,calls;
+            Array threads,states,calls,runs;
             for(const auto& [id,records]:store.state_threads()) {
                 check();
                 auto it=std::upper_bound(records.begin(),records.end(),start,
@@ -2811,16 +2813,80 @@ Value scan_summary_frames(const Value& request,const ControlView& control) {
                 const auto* name=store.thread_name(id);
                 const auto* pid=store.process_id(id);
                 threads.emplace_back(Array{id,pid?Value(*pid):Value(),name?Value(*name):Value()});
+                if(system_rows)for(;it!=records.end()&&it->start()<end;++it) {
+                    if(it->kind==1)runs.emplace_back(Array{id,it->cpu(),std::max(start,it->start()),std::min(end,it->end())});
+                }
+            }
+            if(system_rows) {
+                for(const auto event:store.event_rows("scheduler_idle_intervals")) {
+                    check();
+                    const I lo=std::max(start,event.at("start_ns").integer());
+                    const I hi=std::min(end,event.at("end_ns").integer());
+                    if(lo<hi)runs.emplace_back(Array{I(0),event.at("cpu"),lo,hi});
+                }
+                details["query_cpu_runs"]=std::move(runs);
+                Array switches;
+                for(const auto event:store.event_rows("operation_preemption_switches")) {
+                    check();
+                    const I ts=event.at("timestamp_ns").integer();
+                    if(start<=ts&&ts<end)switches.emplace_back(Array{ts,event.at("cpu"),event.at("prev_tid"),event.at("next_tid")});
+                }
+                details["query_preemptions"]=std::move(switches);
+                for(const auto* field:{"query_fences","query_counters"}) {
+                    const auto& events=store.metadata.at(field);
+                    if(!events.null())details[field]=events;
+                }
+            }
+            if(request.at("query_cpu_supply").integer()==1) {
+                const auto supply=analysis::CpuFrequencyDomains(store,control.cancelled)
+                    .supply(tid,{{start,end}},control.cancelled);
+                Array intervals;
+                for(const auto& step:supply.at("intervals").items())
+                    intervals.emplace_back(Array{step.at("start_ns"),step.at("end_ns"),step.at("cpu"),
+                        step.at("frequency"),step.at("frequency_cap"),step.at("reference_frequency"),
+                        step.at("reference_kind"),step.at("compute_scale")});
+                details["query_cpu_supply"]=std::move(intervals);
+                details["query_cpu_model"]=Array{supply.at("total_running_ns"),supply.at("covered_running_ns"),
+                    supply.at("saved_ns"),supply.at("cluster_saved_ns"),supply.at("compute_saved_ns")};
             }
             visit_window_states(store,tid,start,end,control,[&](const facts::State& row,I lo,I hi){
                 states.emplace_back(Array{lo,hi,I(row.kind),row.cpu()});
             });
-            for(const auto& call:store.function_rows(tid)) {
-                check();
-                if(call.start()>=end)break;
-                if(!call.closed||call.asynchronous||call.end()<=start||call.start()>=call.end())continue;
-                calls.emplace_back(Array{call.name(),std::max(start,call.start()),std::min(end,call.end()),
-                    I(call.start()<start||call.end()>end)});
+            if(const I peer_tid=request.at("query_peer_tid").integer();peer_tid>0) {
+                Array peer_states;
+                visit_window_states(store,peer_tid,start,end,control,[&](const facts::State& row,I lo,I hi){
+                    peer_states.emplace_back(Array{lo,hi,I(row.kind),row.cpu()});
+                });
+                details["query_peer_states"]=std::move(peer_states);
+            }
+            if(request.at("query_wait_causes").integer()) {
+                Array causes;
+                for(const auto event:store.blocked_rows(tid)) {
+                    check();
+                    const auto& first=event.at("wait_start_ns");
+                    const auto& last=event.at("wait_end_ns");
+                    if(first.null()||last.null())continue;
+                    const I lo=std::max(start,first.integer()),hi=std::min(end,last.integer());
+                    if(lo<hi)causes.emplace_back(Array{lo,hi,event.at("io_wait"),event.at("caller")});
+                }
+                details["query_wait_causes"]=std::move(causes);
+            }
+            auto append_calls=[&](I thread,Array& out,bool with_tid) {
+                for(const auto& call:store.function_rows(thread)) {
+                    check();
+                    if(call.start()>=end)break;
+                    if(!call.closed||call.asynchronous||call.end()<=start||call.start()>=call.end())continue;
+                    Array row{call.name(),std::max(start,call.start()),std::min(end,call.end()),
+                        I(call.start()<start||call.end()>end)};
+                    if(with_tid)row.emplace_back(thread);
+                    out.emplace_back(std::move(row));
+                }
+            };
+            append_calls(tid,calls,false);
+            if(request.at("query_thread_slices").integer()) {
+                Array all;
+                for(const auto& item:store.function_threads())append_calls(item.first,all,true);
+                details["query_thread_slices"]=std::move(all);
             }
             details["query_threads"]=std::move(threads);
             details["query_states"]=std::move(states);

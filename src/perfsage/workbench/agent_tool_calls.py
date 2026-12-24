@@ -53,7 +53,7 @@ def validate_tool_calls(value, *, limit=WINDOW_TOOL_LIMIT):
         if not isinstance(row, dict):
             raise WorkbenchError('invalid_agent_tool_calls')
         fields={'id', 'kind', 'server', 'tool', 'status', 'elapsed_seconds'}
-        if ('failure' in row and row.get('kind')=='builtin' and row.get('tool')=='query_trace'
+        if ('failure' in row and row.get('kind')=='builtin' and row.get('tool') in ('query_trace','query_frame_set')
                 and row.get('status')=='failed' and row['failure'] in TRACE_FAILURES.values()):
             fields.add('failure')
         if (set(row) != fields

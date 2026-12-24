@@ -931,6 +931,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     const auto size=bounded_size(mapped?mapped->size:window_index->source_bytes,max_bytes);
     TextBlocks block;
     if(mapped)block.ready=block.end=size;
+    const auto& event_window=policy.at("_query_event_window");
+    Array fences,counters;
     Builder builder;
     builder.operation_preemption=policy.at("_operation_preemption").integer()==1;
     builder.startup_catalogue=policy.at("_summary_startup_catalogue").integer()!=0;
@@ -1303,9 +1305,26 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                     else event.body.clear();
                     event.fields.clear();
                     event.scheduler=typed&&!present?&schedule:nullptr;
+                    const bool in_query=!event_window.null()&&event.stamp>=event_window.items()[0].integer()
+                        &&event.stamp<event_window.items()[1].integer();
+                    if(in_query&&marker&&body.substr(0,2)=="C|") {
+                        const auto first=body.find('|',2),last=body.rfind('|');
+                        if(first<last&&last+1<body.size())
+                            counters.emplace_back(Array{event.stamp,event.tid,std::string(body.substr(first+1,last-first-1)),
+                                std::string(body.substr(last+1))});
+                    }
                     if(!marker&&!event.scheduler) {
-                        const bool consume_fields=scheduler||local_payload||present||(uses&perfsage::facts::analysis_payload);
+                        const bool fence=(uses&perfsage::facts::fence_query)&&in_query;
+                        const bool consume_fields=fence||scheduler||local_payload||present||(uses&perfsage::facts::analysis_payload);
                         parse_fields(event,body,names_only,consume_fields?nullptr:&validation_keys);
+                        if(fence) {
+                            auto field=[&](const char* key)->Value {
+                                const auto it=event.fields.find(key);
+                                return it==event.fields.end()?Value():Value(it->second);
+                            };
+                            fences.emplace_back(Array{event.stamp,event.tid,event.cpu,event.kind,
+                                field("driver"),field("context"),field("seqno")});
+                        }
                         if(!names_only&&row.semantic_status==2&&event.kind.rfind("sched_",0)==0) {
                             // Force Builder's normal scheduler damage path; a malformed transition
                             // must break continuity instead of being silently ignored.
@@ -1456,6 +1475,10 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
         if(!ambiguous_process_tids.count(tid))processes.try_emplace(tid,parent);
     if(!event_count)throw NoUsableEvents("Trace contains no usable events");
     builder.finish(names,processes,ambiguous_process_tids);
+    if(!event_window.null()) {
+        builder.store.metadata["query_fences"]=std::move(fences);
+        builder.store.metadata["query_counters"]=std::move(counters);
+    }
     if(header_only||builder.startup_catalogue) {
         builder.store.first=first_observed;builder.store.last=last_observed;
         builder.store.decode_statistics=Object{{"status","measured"},{"mode",builder.selected_windows?"frame_windows":"frame_catalogue"},

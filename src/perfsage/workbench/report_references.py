@@ -1,10 +1,27 @@
 """References originate in authorized local query results, never model-supplied URLs."""
 from .identifiers import JOB_ID
+from decimal import Decimal
 import hashlib
 import re
 
 from .contracts import WorkbenchError
 from .agent_limits import WINDOW_TOOL_LIMIT
+
+
+def startup_endpoint_differences(excerpts):
+    """Subtract displayed endpoints only when both rows belong to one startup block."""
+    pairs={}
+    for excerpt in excerpts:
+        for queued,submitted in re.findall(
+                r'\| 启动过程 \| [^|\n]+ → QueuedBuffer \| [\d.]+～(\d+(?:\.\d+)?) ms \|[^\n]*\n'
+                r'\| 启动过程 \| 启动区间整体取证（未按阶段分摊） \| 0～(\d+(?:\.\d+)?) ms \|',
+                excerpt['text']):
+            pairs.setdefault((Decimal(queued),Decimal(submitted)),excerpt['reference'])
+    if len(pairs)!=2:
+        return ''
+    (a,b),(c,d)=pairs
+    return (f'按所示终点计算，[{pairs[c,d]}] 减 [{pairs[a,b]}]，入队差 {c-a} ms，'
+            f'提交差 {d-b} ms，尾段差 {(d-c)-(b-a)} ms。此处未量测上屏或可交互。')
 
 
 def _comparison_issue(reply, evidence):

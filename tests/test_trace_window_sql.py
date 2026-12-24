@@ -34,6 +34,16 @@ def test_verify_trace_sources_compares_authorized_bytes_and_excludes_reference_f
     assert captures['0']['jank_by_application']=={'app':[4]} and not captures['2']['jank_by_application']
     assert captures['0']['longest_by_application']['app']==dict(observation_id='0',vsync_id=4,window_ns=6)
     assert all(checked.count(path)==2 and path not in str(result) for path in paths.values())
+    # Pinned reports resolve independently, even when both cards have the same frame ID.
+    turn={}
+    groups=[]
+    for selection in selections:
+        card=asyncio.run(ft.query_windows(None,None,None,SimpleNamespace(prepare=prepare),'other',[selection],
+            'verify_trace_sources',dict(card_contents=turn),{},time.monotonic()+30))
+        groups.append(card['captures'][0]['content_group'])
+        assert not any(str(key) in str(card) for key in turn)
+    assert groups==[1,1,2]
+    assert all(checked.count(path)==4 for path in paths.values())
 
 
 def test_capture_labels_rank_distinct_contents_across_sides(monkeypatch):
@@ -56,6 +66,36 @@ def test_capture_labels_rank_distinct_contents_across_sides(monkeypatch):
     assert len(result['captures'])==5
     assert group['sides']==['baseline','target'] and new['sides']==['target']
     assert [p['observation_id'] for p in group['by_longest_window']]==['c','d','a']
+
+
+def test_frame_set_runs_one_sql_per_admitted_window_and_keeps_missing_values(monkeypatch):
+    import time
+    scope=ft.TraceScope()
+    candidates=[dict(observation_id=oid,excerpt_id=f'sha:{i}') for i,oid in enumerate(('short','first','second'),1)]
+    report=dict(sha256='sha',frame_candidates=candidates,excerpts=candidates)
+    scope.admit(report)
+    page=report['scope_id']
+    class Session:
+        def read(self,job_id,question,trace_frames):
+            return dict(status='ready',frames={k:dict(thread_id=i,vsync_id=i,start_ns=0,end_ns=i*20_000_000)
+                                              for k,i in trace_frames.items()})
+    windows=[]
+    async def measure(*args,**kwargs):
+        w=kwargs['window']
+        windows.append(w)
+        states=[] if w['thread_id']==3 else [(w['start_ns'],w['end_ns'],1,4)]
+        return dict(query_states=states,query_threads=[],query_slices=[],operation_state_slices=[],wakeup_observations=[]),w,{}
+    monkeypatch.setattr(ft,'query_frame',measure)
+    def run(sql):
+        return asyncio.run(scope.query(None,None,lambda:None,None,dict(id='job'),Session(),'q',3,time.monotonic()+30,
+            'query_frame_set',[],'按窗查询',allow_intervals=True,scope_ids=[page],skip_ms=20,sql=sql))
+    result=run('SELECT sum(end_ns-start_ns) AS run_ns FROM states')
+    assert [s.get('values',s.get('gap')) for s in result['samples']]==['无剩余窗口',[20_000_000],'未命中或缺值']
+    assert windows==[dict(thread_id=i,start_ns=20_000_000,end_ns=i*20_000_000) for i in (2,3)]
+    counts=run('SELECT count(*) AS segment_count FROM states')
+    assert [s.get('values') for s in counts['samples']]==[None,[1],[0]]
+    assert run('SELECT start_ns FROM states')['status']=='invalid_query'
+    assert run('DELETE FROM states')['status']=='invalid_query'
 
 
 def test_selection_chooses_thread_and_bounds_without_changing_authorized_frame(monkeypatch):
@@ -142,8 +182,36 @@ def test_sql_is_local_read_only_and_limited(monkeypatch,legacy):
     selected=run('SELECT count(*) FROM threads')
     assert '32' in selected['selection'] and 'scheduler' not in selected
     assert 'scheduler' in run('')
+    assert '帧开头' in run('')['running_excerpt']
+    data['operation_scheduler']['covered_ns']=1
+    assert 'running_excerpt' not in run('')
     with pytest.raises(sqlite3.OperationalError,match='interrupted'):
         select_rows(data,'SELECT count(*) FROM threads a,threads b,threads c',lambda:True)
+
+
+def test_wake_details_bind_selected_events_not_sql_aliases():
+    window=dict(thread_id=10,start_ns=1_000_000,end_ns=5_000_000,
+                frame_start_ns=0,frame_end_ns=5_000_000,vsync_id=9)
+    data=dict(query_threads=[],query_states=[],query_slices=[],operation_state_slices=[],
+              start_ns=window['start_ns'],complete=True,operation_scheduler=dict(covered_ns=4_000_000),
+              wakeup_observations=[
+                  dict(start_ns=0,end_ns=3_000_000,waker_tid=20,waker_name='ipc',state=3),
+                  dict(start_ns=4_950_000,end_ns=5_000_000,waker_tid=21,waker_name='other',state=3)])
+    def run(sql):return project_query(data,window,None,sql,lambda:False)
+    result=run("SELECT start_ns,end_ns,waker_tid,1 AS wait_ns,'wrong' AS waker_name FROM wakes")
+    long,last=result['wake_details']
+    assert '2 ms（起点已裁剪）' in long and 'ipc（TID 20）' in long
+    assert '0.05 ms' in last and 'other（TID 21）' in last
+    assert run('SELECT * FROM wakes ORDER BY end_ns DESC LIMIT 1')['wake_details']==[last]
+    assert 'wake_details' not in run('SELECT start_ns,end_ns,99 AS waker_tid FROM wakes')
+    aliases=run('SELECT start_ns AS call_start_ns,end_ns AS call_end_ns,end_ns-start_ns AS duration_ns FROM wakes ORDER BY end_ns LIMIT 1')
+    assert 'call_start(ns) | call_end(ns)' in aliases['selection']
+    assert '1000000 | 3000000 | 2 ms' in aliases['selection']
+    data['wakeup_observations'].append(dict(start_ns=3_100_000,end_ns=3_500_000,waker_tid=20,waker_name='ipc',state=3))
+    counts=run('SELECT waker_tid,count(*) AS wake_count,sum(count(*)) OVER() AS total_wakes,'
+               'count(*) OVER() AS waker_count FROM wakes GROUP BY waker_tid,waker_name')
+    assert '总唤醒次数 | 唤醒线程数' in counts['selection']
+    assert '20 | 2 | 3 | 2' in counts['selection']
 
 
 def test_matched_query_uses_independent_frames_and_signed_visible_time():
@@ -179,16 +247,33 @@ def test_native_worker_window_rows_and_custom_measurements(tmp_path,platform,cal
         event(ms,prev,f'sched_switch: prev_comm=app prev_pid={prev} prev_prio=120 prev_state={state} '
                       f'==> next_comm=app next_pid={nxt} next_prio=120')
     switch(1,0,100,'R')
+    event(2,100,'cpu_frequency_limits: min=300000 max=1800000 cpu_id=0')
+    event(3,100,'cpu_frequency: state=1500000 cpu_id=0')
     event(5,100,'print: B|100|'+callback)
     switch(10,100,200,'S')
     event(11,200,'print: B|100|worker')
+    event(12,200,'dma_fence_enable_signal: driver=gpu context=17 seqno=8')
     event(13,200,'print: B|100|child')
+    event(14,300,'tracing_mark_write: C|100|BufferTX - layer|1')
     event(16,200,'print: E')
+    event(16,300,'dma_fence_signaled: driver=gpu context=17 seqno=8')
+    event(17,300,'tracing_mark_write: C|100|TransactionQueue|2')
+    event(17,300,'dma_fence_destroy: driver=gpu context=17 seqno=8')
     event(18,200,'print: E')
     event(20,200,'sched_wakeup: comm=app pid=100 prio=120 target_cpu=0 success=1')
     switch(21,200,100,'S')
     event(25,100,'print: E')
     switch(30,100,0,'S')
+    switch(31,0,100,'R')
+    switch(32,100,200,'D')
+    event(32,200,'sched_blocked_reason: pid=100 iowait=1 caller=filemap_fault')
+    event(36,200,'sched_wakeup: comm=app pid=100 prio=120 target_cpu=0 success=1')
+    switch(37,200,100,'S')
+    switch(38,100,0,'S')
+    switch(39,0,100,'R')
+    switch(40,100,200,'R+')
+    switch(41,200,100,'S')
+    switch(42,100,0,'S')
     path=tmp_path/'source.ftrace'
     path.write_text(''.join(events),encoding='utf8')
     source=dict(path=str(path),format='text_ftrace',source_id='s',side='target',frame_platform=platform,platform=platform)
@@ -209,6 +294,29 @@ def test_native_worker_window_rows_and_custom_measurements(tmp_path,platform,cal
     assert brief=={'calls':{'child':3000000},'wake':None}
     assert rows("SELECT count(*) FROM spans WHERE name='worker' AND state='running'")==[(2,)]
     assert rows('SELECT tid FROM threads WHERE tid=200')==[(200,)]
+    assert 'query_cpu_runs' not in result and 'query_fences' not in result
+    assert 'query_peer_states' not in result and 'query_wait_causes' not in result
+    assert 'query_thread_slices' not in result
+    result=native_unit.execute(dict(request,operation_query_rows=True,query_peer_tid=100,query_thread_slices=1))
+    assert rows("SELECT DISTINCT tid,clipped FROM thread_slices ORDER BY tid,clipped")==[(100,1),(200,0),(200,1)]
+    assert rows("SELECT sum(end_ns-start_ns) FROM peer_states WHERE state='sleep'")==[(5_000_000,)]
+    result=native_unit.execute(dict(request,operation_query_rows=True,thread_id=100,query_wait_causes=1,
+                                    start_ns=1_033_000_000,end_ns=1_035_000_000))
+    assert rows("SELECT sum(end_ns-start_ns) FROM states WHERE state='iowait'")==[(2_000_000,)]
+    assert rows("SELECT caller,io_wait,end_ns-start_ns FROM wait_causes")==[('filemap_fault',1,2_000_000)]
+    result=native_unit.execute(dict(request,operation_query_rows=True,query_system_rows=1))
+    assert rows('SELECT tid,cpu,start_ns,end_ns FROM cpu_runs WHERE tid=200')==[(200,0,1_012_000_000,1_017_000_000)]
+    assert rows('SELECT * FROM counters')==[(1_014_000_000,300,'BufferTX - layer','1')]
+    assert rows("SELECT tid,ts_ns,event FROM fences WHERE driver='gpu' AND context=17 AND seqno=8 ORDER BY ts_ns")==[
+        (200,1_012_000_000,'dma_fence_enable_signal'),(300,1_016_000_000,'dma_fence_signaled')]
+    result=native_unit.execute(dict(request,operation_query_rows=True,query_system_rows=1,
+                                    start_ns=1_038_500_000,end_ns=1_041_000_000))
+    assert rows('SELECT cpu,start_ns,end_ns FROM cpu_runs WHERE tid=0')==[(0,1_038_500_000,1_039_000_000)]
+    assert rows('SELECT * FROM preemptions')==[(1_040_000_000,0,100,200)]
+    result=native_unit.execute(dict(request,operation_query_rows=True,query_cpu_supply=1))
+    assert rows('SELECT cpu,frequency,cap,end_ns-start_ns FROM cpu_supply')==[(0,1500000,1800000,5000000)]
+    assert rows('SELECT running_ns,covered_ns FROM cpu_model')==[(5000000,5000000)]
+    assert 'query_cpu_runs' not in result
     result=native_unit.execute(dict(request,operation_query_rows=True,thread_id=100,end_ns=1_020_000_000))
     assert rows('SELECT start_ns,end_ns,waker_tid FROM wakes')==[(1_012_000_000,1_020_000_000,200)]
     main={}

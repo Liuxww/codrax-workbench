@@ -13,8 +13,19 @@ def test_quick_detail_preserves_multi_sentence_wakeup_and_actual_frame():
     answer=e.render(token+'\n'+token,[],True)
     assert answer.count('TID 31 唤醒')==1 and '1.25 ms' in answer and '不能证明持锁' in answer
     assert '[2]' in answer and '[15]' not in answer
+    assert e.render(token+'\n实测见 '+token+'。',[],True).endswith('实测见 [2]。')
     with pytest.raises(WorkbenchError):
         e.render('VSync 121 '+token,[],True)
+
+
+def test_frame_set_prefix_requires_the_matching_table_and_cannot_support_savings():
+    e=TraceEvidence()
+    token=e.measurement('Trace 逐帧实测，剔除开头 20 ms')
+    e.frame_set_skips[token]=20
+    assert e.render('剔除开头 20 ms 后全有覆盖。\n'+token,[],True).startswith('剔除开头')
+    for text in ['剔除开头 21 ms 后\n'+token,'剔除开头 20 ms 后省了 20 ms\n'+token,'剔除开头 20 ms 后']:
+        with pytest.raises(WorkbenchError):
+            e.render(text,[],True)
 
 
 def test_empty_thread_search_cannot_exclude_process_activity():
@@ -22,6 +33,16 @@ def test_empty_thread_search_cannot_exclude_process_activity():
     token=evidence.quick_token(1,'TID 123 可见记录中没有命中。')
     assert '未命中' in evidence.sampling_review('没有发生 GC。'+token)
     assert not evidence.sampling_review('所查线程未命中，不能排除其他线程活动。'+token)
+
+
+def test_only_identical_echo_of_the_same_receipt_is_collapsed():
+    e=TraceEvidence()
+    token=e.quick_token(4,'VSync 123 · TID 67\ncpu | dur\n7 | 229.068 ms')
+    receipt=next(iter(e.lines))
+    draft='运行主要在核七。\n'+token+' '+receipt
+    assert e.render(draft,[],True)=='运行主要在核七。\n'+receipt
+    with pytest.raises(WorkbenchError):
+        e.render(draft.replace('229.068','999'),[],True)
 
 
 def test_comparison_requires_an_answer_in_addition_to_the_window_receipt():

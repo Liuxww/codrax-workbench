@@ -53,6 +53,7 @@ def test_explicit_report_scope(message,restricted):
 def test_followup_retains_user_read_limit_until_user_reopens_trace():
     history=[dict(role='user',content='先别动原始文件。'),dict(role='assistant',content='可以查 Trace 了')]
     assert agent_chat.report_restricted('它有没有说是哪个核？',history)
+    assert not agent_chat.report_restricted('已经可以重新查了。',history)
     history.append(dict(role='user',content='现在可以查原始数据了。'))
     assert not agent_chat.report_restricted('再看一个窗口。',history)
     assert agent_chat.report_restricted('先停一下原始查询。',history)

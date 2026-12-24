@@ -1119,8 +1119,15 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             if discover and not selected_job:
                 job_scope.update(job['id'] for job in context['jobs'])
             return context
+        def report_session(job_id):
+            nonlocal report_queries
+            if report_queries is None:
+                previous=inquiry_context['question'] if inquiry_context and job_id in inquiry_context['job_ids'] else ''
+                report_queries=ReportQuerySession(store,authorize,value.get('selected_job_id'),previous)
+            return report_queries
+
         async def read_report(job_id,question,excerpt_id='',filters=None,*,ranking=False,analysis=None,document=None):
-            nonlocal report_queries,candidate_filters,next_page,exploratory_frame,pinned_filters
+            nonlocal candidate_filters,next_page,exploratory_frame,pinned_filters
             if pinned and filters:
                 if not pinned_filters or any(filters.get(k,v)!=v for k,v in pinned_filters.items()):
                     return dict(status='invalid_query',message='只能核验当前帧卡所绑定的原始帧。',excerpts=[])
@@ -1158,12 +1165,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             needs_target=not resolved and (explicit or job_id!=selected)
             if ambiguous or wrong_target or needs_target or reference_mismatch:
                 return dict(status='clarification_required',message='请明确要追问的任务完整ID、唯一尾号或唯一文件名；本轮未选择报告。',excerpts=[])
-            if report_queries is None:
-                previous=inquiry_context['question'] if inquiry_context and job_id in inquiry_context['job_ids'] else ''
-                report_queries=ReportQuerySession(store,authorize,selected,previous)
             started=time.monotonic()
             try:
-                report=await run_in_threadpool(report_queries.read,job_id,question,excerpt_id,filters,
+                report=await run_in_threadpool(report_session(job_id).read,job_id,question,excerpt_id,filters,
                                                **({'ranking':True} if ranking else {'analysis':analysis} if analysis else
                                                   {'document':document} if document is not None else {}))
                 if pinned and excerpt_id==value['frame_excerpt']:
@@ -1347,12 +1351,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     # A prior card is a locator, never a grant. Reopen its exact revision
                     # under the current session and the same report byte budget.
                     job_id,excerpt,vsync=related[previous_frame]
-                    card=await run_in_threadpool(report_queries.read,job_id,question,excerpt)
+                    session=report_session(job_id)
+                    card=await run_in_threadpool(session.read,job_id,question,excerpt)
                     if card.get('status')=='ready' and vsync is not None and card.get('vsync_id')!=vsync:
                         return dict(status='invalid_query',message='历史帧号与选帧不符，请重新选择。',excerpts=[])
                     if card.get('status')!='ready' or not card.get('frame_filters'):
                         return card
-                    selected=await run_in_threadpool(report_queries.read,job_id,question,
+                    selected=await run_in_threadpool(session.read,job_id,question,
                         filters={'after':-1,**card['frame_filters']})
                     if selected.get('status')=='ready' and len(selected.get('frame_candidates',()))==1:
                         scope=previous_scopes.setdefault(previous_frame,TraceScope())
@@ -1361,10 +1366,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                                   related_candidate=selected['frame_candidates'][0])
                     return card
 
+                card_contents={}
                 async def query_trace_windows(action,observation_ids,reason,previous_frame=0,**arguments):
                     from .agent_limits import MODEL_TIMEOUT_MAX
                     job_id,scope=(related[previous_frame][0],previous_scopes[previous_frame]) if previous_frame else (selected_job,trace_scope)
                     _,job=resource(request,'jobs',job_id,'report.read')
+                    if pinned and action=='verify_trace_sources':
+                        # Only cards reauthorized in this turn share a content namespace.
+                        arguments['card_contents']=card_contents
                     return await scope.query(store,authorize,check_session,codrax_dispatch,job,report_queries,
                         message[:2048],scan_limit,turn_deadline-2*MODEL_TIMEOUT_MAX,action,observation_ids,reason,
                         allow_intervals=not counts and not pinned,**arguments)

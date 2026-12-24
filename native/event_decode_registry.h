@@ -6,7 +6,7 @@ namespace perfsage::facts {
 // Single registration point for raw event payloads consumed by analysis.
 // New consumers must register their events here, including supplemental needs.
 // Unregistered records still contribute validated headers, identities and clocks.
-enum EventUse : unsigned {analysis_payload=1,export_supplement=2,marker_payload=4,text_body_payload=8};
+enum EventUse : unsigned {analysis_payload=1,export_supplement=2,marker_payload=4,text_body_payload=8,fence_query=16};
 struct EventSpec {std::string_view name;unsigned uses;};
 inline constexpr EventSpec analysis_events[]={
     {"sched_switch",analysis_payload},
@@ -33,6 +33,9 @@ inline constexpr EventSpec analysis_events[]={
     {"tracing_mark_write",analysis_payload|export_supplement|marker_payload},
     {"tracing_mark_write_xacct",analysis_payload|export_supplement|marker_payload},
     {"xacct_tracing_mark_write",analysis_payload|export_supplement|marker_payload},
+    {"dma_fence_init",fence_query},{"dma_fence_enable_signal",fence_query},
+    {"dma_fence_signaled",fence_query},{"dma_fence_destroy",fence_query},
+    {"dma_fence_wait_start",fence_query},{"dma_fence_wait_end",fence_query},
 };
 inline constexpr unsigned event_uses(std::string_view name) noexcept {
     for(const auto& spec:analysis_events)if(spec.name==name)return spec.uses;

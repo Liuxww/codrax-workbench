@@ -3,6 +3,7 @@ from .identifiers import JOB_ID
 import re
 import sqlite3
 import threading
+from copy import deepcopy
 
 from .agent_queries import MAX_REPORT_BYTES
 from .contracts import WorkbenchError
@@ -119,6 +120,13 @@ class ReportQuerySession:
             from .report_document import read_document
             self.reports.setdefault(job_id,dict(identity=identity))
             path,stamp=verified_file(self.store,artifact)
+            # Concurrent tool calls can reopen the same pinned card. Reuse only its
+            # parsed excerpt after authorization and revision checks, never the grant.
+            pinned=reference and reference['card'] and document is None
+            if pinned:
+                cards=self.reports[job_id].setdefault('cards',{})
+                if excerpt_id in cards:
+                    return deepcopy(cards[excerpt_id])
             if (document and 'frames' in document) or (reference and reference['card']):
                 from .report_frame_table import query_cards
                 result=query_cards(path,artifact,(document or {}).get('frames',{}),excerpt_id,
@@ -152,6 +160,8 @@ class ReportQuerySession:
             after=path.stat()
             if not current or tuple(current)!=stamp[:3] or (after.st_size,after.st_mtime_ns,after.st_ctime_ns)!=identity[3:]:
                 raise WorkbenchError('artifact_changed',409)
+            if pinned and result['status']=='ready':
+                cards[excerpt_id]=deepcopy(result)
             return result
         if analysis or (excerpt_id and int(excerpt_id.split(':')[1])<=self.FINDINGS_BASE):
             from .report_findings import published_findings

@@ -1629,7 +1629,10 @@ preview_vsync 只指示当前预览，须在同一帧的候选中核实，不改
   用户限定只读报告时不注册原始查询。鸿蒙、卓易通和安卓共用此流程，按实际平台、
   进程、线程、来源和窗口取证，不能将宿主或客体任一侧的结果外推到另一侧。
 * verify_trace_sources 只核对本次选中且授权的采集，大小相同时在本地比较内容摘要。
-  content_group 只在本次调用内可比较，capture_label 仅为文件名线索。按应用列举传入的
+  未点帧时 content_group 只在本次调用内可比较。已点帧且有历史卡时，当前卡与
+  previous_frame 各自重新鉴权，逐次读取原文件计算内容摘要，用本轮共用的分组编号
+  比对，不输出摘要、文件路径，不跨轮复用。同内容不代表同一画面、线程或窗口。
+  capture_label 仅为文件名线索。按应用列举传入的
   jank，不计 jank_reference。by_capture_label 按采集标签、应用、平台和操作列出跨侧去重
   后各份采集的最长已选丢帧，按窗口时长升序。sides 保留该组去重前实际出现的报告侧，
   供模型辨别混样并自主选帧。未读取页和不可用来源
@@ -1673,7 +1676,34 @@ preview_vsync 只指示当前预览，须在同一帧的候选中核实，不改
   选帧时数据库操作失败则返回 trace_selection_failed，未打开 Trace，不能声称完成补查。
   失败的内置 query_trace 调用记录可含 failure，限服务端固定原因，区别未选帧、授权、
   解析和已读 Trace 后 SQL 失败。记录不保存路径、SQL 或原始错误。
-  仅线程目录跨线程。slices 含嵌套，spans 是排他区间，calls 按同名排他累计。
+  slices 含嵌套，spans 是排他区间，calls 按同名排他累计。
+  同源双线程交集查询传 peer_thread_id，由 query_peer_tid 请求同窗 peer_states，
+  与跨版本 include_matched 互斥。states、peer_states 和 wakes 将状态 5 记为
+  iowait，独立于 blocked。快查摘要覆盖计入 I/O 等待，原报告四状态统计不变。三平台查询 wait_causes 时，
+  query_wait_causes=1 只返回原生阻塞原因已关联的等待与所选窗口的交集、
+  io_wait 和 caller，缺失不代表无阻塞。缓存键区分线程与投影。
+  query_frame_set 对已准入的帧逐帧复用 query_trace 的只读 SQL 和原生窗口。各自按帧线程剔除
+  skip_ms 至帧尾，保留原始时钟。每帧最多一行可相加的时长（_ns）与次数（_count），逐列合计只覆盖有值帧，
+  不做跨帧去重。无剩余窗口、缺值和未读须单列。沿用原选帧上限、取消和本轮时限。
+  thread_slices 请求 query_thread_slices=1，按线程提供同窗闭合同步切片、裁剪标志和 TID。
+  仅在同一授权轮内按任务和卡片引用复用解析结果，每次仍复核权限、已发布版本与文件身份。
+  除线程目录外，涉及 cpu_runs、preemptions、counters 或 fences 表时，工作台按同一授权窗口请求
+  query_system_rows=1，缓存键区分该投影。三平台从原生调度记录取得
+  query_cpu_runs(tid,cpu,start_ns,end_ns)，只含窗口内实际运行交集。tid=0 是调度器闭合的空闲段。
+  preemptions 只展示原生 R+ 事件的时钟、CPU、切出和切入线程。重叠不证明抢占。
+  文本 ftrace 有 C 标记时可用 counters(ts_ns,tid,name,value) 追踪计数变化，SYS 不提供。
+  文本 ftrace 在有相应点位时由原生解码器提供 query_fences(ts_ns,tid,cpu,event,
+  driver,context,seqno)，仅保留半开窗内的 DMA Fence 事件。ts_ns 保留原始时钟。
+  鸿蒙 SYS 暂不提供该表。缺表与查询零行均不能据此排除等待。
+  同一 Fence 用 driver、context、seqno 联合核对，信号和唤醒不能替代缓冲区或显示归属。
+  cpu_supply 与 cpu_model 请求 query_cpu_supply=1，三平台共用原生 CpuFrequencyDomains
+  的当前线程窗口积分。前者按运行片段给出实际频点、上限、参考值及参考依据，后者保留
+  运行总量和已覆盖量、频率损失、核簇增量及合计。核簇算力属于模型估算，不能用作实测
+  迁核收益。查看排队期间的频率时须选同核实际运行者，缺失点位不能外推。
+  查询结果的 start_ns、end_ns 及带下划线前缀的同名时钟列保留原始纳秒。按调用拆分时，
+  以同一父调用完整区间核对自身 CPU 和含下层 CPU，只能在时间包含关系可辨时据此识别直接子调用。
+  帧尾追问中，wake_tokens 按本轮选中行的两端与唤醒者 TID 回查同源原生唤醒记录，
+  区分显著停顿和最后一次唤醒。短文引用调度总量时，只有窗口覆盖完整才提供运行时间短句。
   include_matched=true 仅允许已确认配对的目标帧。按各自原帧、线程和权限取证，
   在同一内存库以 baseline_ 前缀提供基线表，返回两侧窗口与覆盖。按同名切片可见历时
   比较阶段，重叠不重复计入。未确认、已撤回及预览候选只能独立核查，不据此量化版本差。

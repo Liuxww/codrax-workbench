@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import math
+import re
 import sqlite3
 import tempfile
 import time
@@ -124,12 +125,53 @@ class TraceScope:
         if action in ('compare_frame_series','scan_operation_issues') and not allow_intervals:
             return dict(status='bounded_selection',message='用户限定了帧数，请只比较选中窗口，不展开锚点间的其他帧。')
         self.scanned.update(frames)
+        if action=='query_frame_set':
+            from .trace_window_sql import select_rows
+            skip=arguments['skip_ms']
+            if not (0<=skip<=1000):
+                return dict(status='invalid_window',message='开头剔除量必须在 0 到 1000 毫秒内。')
+            sql=arguments['sql']
+            columns=[]
+            samples=[]
+            for identity,frame in frames.items():
+                check_session()
+                start=frame['start_ns']+round(skip*1e6)
+                end=frame['end_ns']
+                item=dict(anchor=selection['roots'][identity],vsync_id=frame['vsync_id'],
+                          thread_id=frame['thread_id'],start_ns=start,end_ns=end)
+                samples.append(item)
+                if start>=end:
+                    item.update(gap='无剩余窗口',start_ns=end)
+                    continue
+                measured=await query_frame(store,authorize,check_session,dispatch,job,
+                    dict(observation_id=identity,frame=frame,report_sha256=self.report_sha256),
+                    view='peer_rows',cache=self.thread_view,deadline=deadline,sql=sql,
+                    window=dict(thread_id=frame['thread_id'],start_ns=start,end_ns=end))
+                if isinstance(measured,dict):
+                    item['gap']=measured.get('status','unavailable')
+                    continue
+                try:
+                    keys,rows=await asyncio.to_thread(select_rows,measured[0],sql,lambda:time.monotonic()>=deadline)
+                except (sqlite3.Error,sqlite3.Warning) as error:
+                    return dict(status='invalid_query',message=str(error))
+                if (not all(re.fullmatch('[a-zA-Z_][a-zA-Z0-9_]*_(ns|count)',key) and not re.search(r'(^|_)(start|end|ts)_ns$',key) for key in keys)
+                        or len(rows)>1 or rows and any(x is not None and not isinstance(x,(float,int)) for x in rows[0])):
+                    return dict(status='invalid_query',message='每帧只返回一行数值，不含绝对时钟。时长列用 _ns，次数用 _count，严禁把次数标成时长。')
+                columns=keys
+                if not rows or None in rows[0]:
+                    item['gap']='未命中或缺值'
+                else:
+                    item['values']=list(rows[0])
+            return dict(samples=samples,columns=columns,skip_ms=skip)
         if action=='query_trace':
             identity=observation_ids[0]
             frame=frames[identity]
             tid=arguments['thread_id']
             start,end=arguments['start_ns'],arguments['end_ns']
             peer_rows=None
+            peer_tid=arguments.get('peer_thread_id')
+            if peer_tid is not None and (include_matched or not arguments['sql'] or not 0<peer_tid<=2147483647):
+                return dict(status='invalid_query',message='同窗对端查询需正 OS TID 和 SQL，不能同时选择版本配对。')
             if include_matched:
                 peer=frame.get('peer')
                 if not peer:
@@ -139,7 +181,7 @@ class TraceScope:
                     return dict(status='invalid_query',message='配对 SQL 自动使用两侧各自帧线程和帧窗，请省略线程和时间参数。')
                 peer_rows=await query_frame(store,authorize,check_session,dispatch,job,
                     dict(observation_id=peer['observation_id'],frame=peer,report_sha256=self.report_sha256),
-                    view='peer_rows',cache=self.thread_view,deadline=deadline,
+                    view='peer_rows',cache=self.thread_view,deadline=deadline,sql=arguments['sql'],
                     window={k:peer[k] for k in ('thread_id','start_ns','end_ns')})
                 if isinstance(peer_rows,dict):
                     return peer_rows
@@ -165,6 +207,7 @@ class TraceScope:
                 dict(observation_id=identity,frame=frame,report_sha256=self.report_sha256),
                 view='rows',cache=self.thread_view,deadline=deadline,
                 window=dict(thread_id=tid,start_ns=start,end_ns=end),sql=arguments['sql'],
+                **({'peer_tid':peer_tid} if peer_tid is not None else {}),
                 **({'startup_context':True} if startup else {}),
                 **({'brief':True} if arguments.get('brief') else {}),
                 **({'peer':peer_rows} if peer_rows else {}))
@@ -281,17 +324,21 @@ async def query_windows(store, authorize, check_session, dispatch, job, selectio
                         if app not in longest or duration>longest[app]['window_ns']:
                             longest[app]=dict(observation_id=identity,vsync_id=frame['vsync_id'],window_ns=duration)
             sizes=Counter(Path(source['path']).stat().st_size for source,_ in selected.values())
-            equal={}
+            cards=arguments.get('card_contents')
+            equal={} if cards is None else cards
             captures=[]
             for source,receipt in selected.values():
                 check()
                 path=Path(source['path'])
                 size=path.stat().st_size
                 check_replay_access(store,authorize,job,source,cancelled.is_set)
-                key=(size,digest(path,check=check) if sizes[size]>1 else None)
+                # Pinned cards can be in separate reports and are resolved one at a time.
+                key=digest(path,check=check) if cards is not None else (
+                    size,digest(path,check=check) if sizes[size]>1 else None)
                 check_replay_access(store,authorize,job,source,cancelled.is_set)
                 captures.append(dict(receipt,content_group=equal.setdefault(key,len(equal)+1)))
-            return dict(captures=captures,gaps=gaps,scope='仅本次调用内同组代表同一文件内容。只含已选帧来源，不能证明测试成功或执行总次数。',
+            return dict(captures=captures,gaps=gaps,scope=('本轮各卡核验' if cards is not None else '仅本次调用')+
+                        '内同组代表同一文件内容。只含已选帧来源，不能证明测试成功或执行总次数。',
                         timing_s=dict(authorize=round(authorized-started,3),query_and_check=round(time.monotonic()-authorized,3)))
         results = []
         root = store.root / 'tmp'
@@ -369,14 +416,18 @@ async def query_windows(store, authorize, check_session, dispatch, job, selectio
 
 
 async def query_frame(store, authorize, check_session, dispatch, job, selection, view, cache, deadline, *, call_name='', window=None, sql='',peer=None,
-                      startup_context=False,brief=False):
+                      startup_context=False,brief=False,peer_tid=None):
     """Only the report-locked turn owns this cache. Never keep the raw clip across calls."""
     identity = selection['observation_id']
     cancelled = Event()
     saved = view == 'diagnosis'
     resources=None
     try:
-        key = (identity,window['thread_id'],window['start_ns'],window['end_ns']) if window else identity
+        system_rows=bool(window and any(name in sql.lower() for name in ('cpu_runs','fences','counters','preemptions')))
+        cpu_supply=bool(window and ('cpu_supply' in sql.lower() or 'cpu_model' in sql.lower()))
+        wait_causes=bool(window and 'wait_causes' in sql.lower())
+        thread_slices=bool(window and 'thread_slices' in sql.lower())
+        key = (identity,window['thread_id'],window['start_ns'],window['end_ns'],system_rows,cpu_supply,peer_tid,wait_causes,thread_slices) if window else identity
         if saved or key not in cache or (startup_context and 'query_startup' not in cache[key][2]):
             if window and (selection['frame'].get('source_id') or '').startswith('version-source-'):
                 resources=ExitStack()
@@ -399,7 +450,9 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
             source=prepared['source']
             if window:
                 cache.clear()
-                prepared.update(frame=dict(prepared['frame'],**window),query_rows=True,startup_context=startup_context)
+                prepared.update(frame=dict(prepared['frame'],**window),query_rows=True,startup_context=startup_context,
+                                system_rows=system_rows,cpu_supply=cpu_supply,peer_tid=peer_tid,
+                                wait_causes=wait_causes,thread_slices=thread_slices)
             fmt=native_raw_format(source)
             if window and not fmt:
                 from ..vnext.importer import detect
@@ -440,6 +493,7 @@ async def query_frame(store, authorize, check_session, dispatch, job, selection,
             scope=dict(window,side=frame['side'],vsync_id=frame['vsync_id'],source_id=frame['source_id'],
                        platform=views['platform'],source_format=views['source_format'],
                        frame_start_ns=frame['start_ns'],frame_end_ns=frame['end_ns'])
+            if peer_tid is not None:scope['peer_thread_id']=peer_tid
             if view=='peer_rows':
                 return views,scope,source
             result=await _run_query(dispatch,lambda: project_query(views,scope,source,sql,cancelled.is_set,peer,brief=brief),

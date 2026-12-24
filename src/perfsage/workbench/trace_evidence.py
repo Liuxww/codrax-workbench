@@ -30,6 +30,7 @@ class TraceEvidence:
         self.matches = {}
         self.measured_frames = {}
         self.brief_refs = {}
+        self.frame_set_skips = {}
         self.timelines = {}
 
     def note_frame(self, oid, ref, window, brief):
@@ -442,7 +443,13 @@ class TraceEvidence:
         """Bind selected values to their own measurement, not another cited sample."""
         from ..vnext.operation_summary import _QUANTITY, _matches_quantity, _quantities
         lines = {token:line for line,token in self.lines.items()}
+        # Some replies echo the entire receipt directly after its placeholder.
+        # Remove only a verbatim copy bound to that very token before checking claims.
+        for token in {m[0] for m in TOKEN.finditer(text)} & self.quick_refs.keys():
+            text=re.sub(re.escape(token)+r'\s*'+re.escape(lines[token])+r'(?=\n|$)',token,text)
         published = {s['reference']:s['text'] for s in sources}
+        # The prefix removed from a frame is an input, not a measured saving.
+        skips={self.frame_set_skips[m[0]] for m in TOKEN.finditer(text) if m[0] in self.frame_set_skips}
         def problem(paragraph):
             tokens = {m[0] for m in TOKEN.finditer(paragraph)}
             if tokens-lines.keys():
@@ -467,8 +474,12 @@ class TraceEvidence:
                         supported.update(_quantities(lines[token]))
                 for n in refs:
                     supported.update(self.quantities.get(n,()))
+                claims=paragraph
+                if len(skips)==1:
+                    claims=re.sub(r'(?:剔除|扣除|去掉)开头\s*(\d+(?:\.\d+)?)\s*(?:ms|毫秒)',
+                                  lambda m:'' if float(m[1]) in skips else m[0],paragraph)
                 if any(unit!='帧' and not _matches_quantity(n,unit,supported)
-                       for n,unit in _QUANTITY.findall(paragraph)):
+                       for n,unit in _QUANTITY.findall(claims)):
                     return '耗时无法从本段引用核实。实测用返回的 {{M编号}} 代替数字，定性解释逐项引用选帧 [数字]。不要手算或再抄数字。'
 
         verified = []
@@ -525,6 +536,8 @@ class TraceEvidence:
             token=match[0]
             if token in self.quick_refs or token in self.brief_refs:
                 if token in shown:
+                    if token in self.quick_refs and re.search(r'见\s*$',text[:match.start()]):
+                        return f'[{self.quick_refs[token]}]'
                     return ''
                 shown.add(token)
             return lines[token].rstrip('。') if text[match.end():match.end()+1] in ('。','，','；','、') else lines[token]
