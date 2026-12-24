@@ -376,6 +376,28 @@ const numberedLedger={revision:5,duration_us:3500,totals_us:{sleep:3500},
 const numberedSingle=context.frameAttributionRows({frame_attribution:numberedLedger})[0];
 assert.equal(numberedSingle.root_cause,'同步等待·Render被OS_IPC阻塞，OS_IPC线程高负载');
 assert(numberedSingle.evidence.includes('OS_IPC_1_2184（TID 2184）'));
+const sleeper=us=>({...numberedLedger,duration_us:100000,impact_threshold_us:5000,
+  totals_us:{sleep:us},breakdown_us:{sleep:{blocker_active_sleep:us}},
+  wait_rows:{sleep:[{...numbered,part:'blocker_active_sleep',impact_us:us,exclusive_us:us}]}});
+const asleep=context.frameAttributionRows({frame_attribution:sleeper(5000)});
+assert.equal(asleep.length,1);
+assert.equal(asleep[0].root_cause,'同步等待·Render被OS_IPC阻塞，主动休眠');
+assert.equal(asleep[0].impact_us,5000);
+assert(asleep[0].evidence.includes('未观测到其他线程唤醒'));
+assert.equal(context.frameAttributionRows({frame_attribution:sleeper(4999)}).length,0);
+const sleepBook=sleeper(5000);
+sleepBook.source_id='s';
+sleepBook.wait_rows.sleep[0].waiting_thread_id=100;
+sleepBook.entry_blockers={sleep:[{...sleepBook.wait_rows.sleep[0],intervals_us:[[1000,9000]]}]};
+sleepBook.trace_ranges_us=[['sleep','active_sleep',2184,2000,7000,100]];
+const stateTrack=thread_id=>({thread_id,kind:'state',events:[
+  {id:'s'+thread_id,name:'Sleep',start_ms:1,end_ms:9}]});
+require(require('node:path').join(require('node:path').dirname(process.argv[2]),'frame_trace_evidence.js'));
+const sleepWindow=PerfSageFrameTraceEvidence.attributionWindow(
+  {source_id:'s',start_ns:0,duration_ms:100,tracks:[stateTrack(2184),stateTrack(100)]},
+  {frame_attribution:sleepBook},context.frameAttributionRows({frame_attribution:sleepBook}));
+assert.deepEqual(sleepWindow.evidence_events.map(e=>[e.thread_id,e.ranges]),[
+  [2184,[{start_ms:2,end_ms:7}]],[100,[{start_ms:2,end_ms:7}]]]);
 const numberedDelta=context.frameAttributionRows({frame_attribution_difference:{...numberedLedger,
   status:'measured',wait_rows:{sleep:[{...numbered,thread_name:'cgi-ui-4',display_thread_name:'cgi-ui',
   baseline_us:500,target_us:4000}]}}},true)[0];

@@ -130,6 +130,14 @@ frame_information.frame_attribution_ref 指向 [列表名, 下标或候选键, t
 原始调查、调度账本和匹配关系。任一侧截断时，差异账本以 `status=trace_truncated`
 和 `side` 标记证据不足，不计入劣化耗时，未匹配的截断目标也不按零基线归因。
 
+三平台帧账本沿同源已确认的唤醒边分配等待。唤醒链未截断时，阻塞线程排他贡献内
+已观测的 Sleep 若没有其他有效线程唤醒，按调度记录推断为主动休眠。
+空闲线程 TID 0 不能作为上游责任线程。未闭合的调度缺口、D、IO、锁专账、
+已转交的等待均不计入。此分类不能证明调用了某个具体休眠 API。
+`wait_rows.sleep/d` 的 `blocker_active_sleep` 只替换这部分原未展开时间，
+`trace_ranges_us` 用 `active_sleep` 记录对应区间。保留原始首因，按原有分组累计
+后沿用整帧 5% 门槛，展示为「等待方被阻塞方阻塞，主动休眠」。旧账本不反推。
+
 entry_blockers 和 wait_rows 中，线程展示名与原名不同时输出 display_thread_name 和
 display_waiter，复用原生线程规范化及结论标题清理规则。锁与持锁线程的 title 同样清理。
 原始线程名、线程 ID、锁键、配对、耗时及排序保持原义。旧账本可省略展示字段。

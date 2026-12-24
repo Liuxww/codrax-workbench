@@ -436,7 +436,10 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         const bounds=lockSpans?intersect(owner.intervals_us,lockSpans):owner.intervals_us;
         const select=(records,g,p)=>records.filter(r=>r[0]===g&&r[1]===p&&r[2]===tid).map(r=>r.slice(3,5));
         let spans=select(ready,group,key),names=['Runnable','Runnable (Preempted)'];
-        if(!spans.length){
+        if(key==='active_sleep'){
+          names=['Sleep'];
+          spans=select(ranges,group,key);
+        }else if(!spans.length){
           names=key==='io_wait'?['Io']:['Running'];
           spans=key==='load'||key==='io_wait'?select(ranges,group,key==='load'?'running':'io'):select(ranges,'worker_supply',key);
         }

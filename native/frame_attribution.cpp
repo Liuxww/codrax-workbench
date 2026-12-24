@@ -695,7 +695,17 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
                         auto& parts=local?local->parts:worker.parts;
                         static const char* states[]={"unknown","running","ready","sleep","d","io"};
                         worker.states[s?states[s->kind]:"unknown"]+=t;
-                        if(s&&s->kind!=2&&t)book.trace_ranges.emplace_back(Array{entry,states[s->kind],tid,left/1000,right/1000,p.tid});
+                        // A depth limit can hide an upstream task even on an untruncated graph.
+                        // Only classify measured, exclusive Sleep. Missing switches are not Sleep.
+                        bool active_sleep=false;
+                        if(s&&s->kind==3&&!local&&!truncated&&t) {
+                            const auto& wakes=book.store.wake_rows(tid);
+                            auto wake=std::lower_bound(wakes.begin(),wakes.end(),s->end(),
+                                [](const auto& w,I stamp){return w.stamp<stamp;});
+                            while(wake!=wakes.end()&&wake->stamp==s->end()&&wake->waker()==0)++wake;
+                            active_sleep=wake==wakes.end()||wake->stamp!=s->end();
+                        }
+                        if(s&&s->kind!=2&&t)book.trace_ranges.emplace_back(Array{entry,active_sleep?"active_sleep":states[s->kind],tid,left/1000,right/1000,p.tid});
                         if(!s)parts["unresolved"]+=t;
                         else if(s->kind==1)(local?local->running:worker.running).emplace_back(left,right);
                         else if(s->kind==2)book.ready(entry,parts,tid,*s,left,right,
@@ -704,6 +714,7 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
                             book.io[branch].add(tid,*s,t);
                             if(local)local->io+=t;
                         }
+                        else if(active_sleep)parts["active_sleep"]+=t;
                         else parts[s->kind==4?"d":truncated?"truncated":"unexpanded"]+=t;
                     });
                 }
@@ -1324,7 +1335,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             reason["mechanism"]="thread_high_load";
             reason["evidence_kind"]="observed_thread_running_without_specific_cause";
             reason["title"]=thread+"高负载";
-        } else if(part=="priority_inversion")reason["mechanism"]="priority_inversion";
+        } else if(part=="active_sleep"||part=="priority_inversion")reason["mechanism"]=part;
         else if(part=="cpu_competition"||part=="idle_wait"||part=="affinity_wait"||part=="cpu_quota"||part=="ready_unknown")reason["mechanism"]="cpu_scheduling_delay";
         else if(part=="higher_capacity_busy")reason["mechanism"]="cpu_higher_capacity_occupied";
         else if(part=="migration_opportunity")reason["mechanism"]="cpu_not_migrated_to_higher_capacity";
