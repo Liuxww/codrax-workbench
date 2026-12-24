@@ -305,19 +305,19 @@ for(const name of ['H:ReceiveVsync name:rs','H:UIVsyncTask[timestamp:1]','Choreo
  assert.equal(one[0].share,2000);
  for(const list of [one,context.frameAttributionRows({frame_attribution_difference:data},true)]){
    assert.equal(list.length,1);
-   assert.equal(list[0].root_cause,'高负载·onDrawChild高负载');
+   assert.equal(list[0].root_cause,'高负载·onDrawChild');
    assert.equal(list[0].impact_us,2000);
  }
 }
 assert.equal((actual.match(/class="analysis-result-group"/g)||[]).length,2);
 assert(!/old verdict|帧耗时分解|耗时差异（目标|NaN|undefined/.test(actual));
 assert(!/frame-cause-|查看证据|本类合计/.test(actual));
-assert(actual.includes('class="analysis-result-root" title="高负载·布局（layout）高负载"'));
+assert(actual.includes('class="analysis-result-root" title="高负载·布局（layout）"'));
 assert(actual.includes('class="analysis-result-evidence"'));
 assert(!/高负载·(主线程|渲染线程)·/.test(actual));
 assert.equal(context.displayedFrameRows(item)[0].root_cause,'高负载·布局（layout）负载增加');
 assert.equal(context.frameAttributionRows(
-  {frame_attribution_difference:context.framePairAttribution(item)},true)[0].root_cause,'高负载·布局（layout）高负载');
+  {frame_attribution_difference:context.framePairAttribution(item)},true)[0].root_cause,'高负载·布局（layout）');
 for(const frame of [item.target,item.baseline]){
   const rows=context.frameAttributionRows(frame);
   assert(rows.length<=5);
@@ -456,14 +456,14 @@ const first=context.frameAttributionRows({function_name:'FixedA',
   analysis_results:[{root_cause:'SlowTail高负载',root_cause_id:'function_load',evidence:'SlowTail：原证据'}],
   frame_attribution:{duration_us:8000,totals_us:{load:8000},breakdown_us:{load:{main:8000}},
     functions:[{role:'main',name:'FixedA',display_title:'FixedA高负载',load_us:8000,calls:1}]}})[0];
-assert.equal(first.root_cause,'高负载·FixedA高负载');
+assert.equal(first.root_cause,'高负载·FixedA');
 assert(!first.evidence.includes('SlowTail'));
 const dependency={analysis_results:[{root_cause_scope:'blocking_dependency',root_cause_id:'function_load',
     root_cause:'GC: Wait For Completion Alloc被Worker阻塞，ProcessMarkStack高负载'}],
   frame_attribution:{duration_us:2000,totals_us:{sleep:2000},breakdown_us:{sleep:{blocker_load:2000}},
     display_titles:{sleep:'gc_completion_wait被Worker阻塞，Worker线程高负载'},
     entry_blockers:{sleep:[{thread_name:'Worker',thread_id:25,mechanism:'load',episodes:1,exclusive_us:2000,parts_us:{load:2000}}]}}};
-assert.equal(context.frameAttributionRows(dependency)[0].root_cause,'GC·等待完成');
+assert.equal(context.frameAttributionRows(dependency)[0].root_cause,'同步等待·GC: Wait For Completion Alloc被Worker阻塞，ProcessMarkStack高负载');
 const workerSupply=context.frameAttributionRows({
   analysis_results:[{root_cause_scope:'blocking_dependency',root_cause_id:'cpu_supply',root_cause_thread_id:25,
     root_cause:'UI被Worker阻塞，供给不足',evidence:'累计阻塞贡献 20.77 ms'}],
@@ -488,8 +488,8 @@ for(const rows of [named,blockedDelta]){
   assert(rows.some(r=>r.root_cause.endsWith('限频'))&&rows.some(r=>r.root_cause.endsWith('提频慢')));
 }
 dependency.analysis_results=[];
-assert.equal(context.frameAttributionRows(dependency)[0].root_cause,'GC·等待完成');
-assert.match(context.frameAttributionRows(dependency)[0].evidence,/GC完成等待被Worker阻塞/);
+assert.equal(context.frameAttributionRows(dependency)[0].root_cause,'同步等待·GC完成等待被Worker阻塞，Worker线程高负载');
+assert.match(context.frameAttributionRows(dependency)[0].evidence,/Worker（TID 25）/);
 const supply=context.frameAttributionRows({frame_attribution:{
   duration_us:11804,totals_us:{supply:11804},
   breakdown_us:{supply:{cluster:6810,wake_queue:4039,preempted:879,other_ready:76}},
@@ -533,30 +533,30 @@ assert(flat.includes('<div class="analysis-result-evidence">'+supply[0].evidence
 const oldWork={root_cause:'图片解码',root_cause_id:'image_decode',work_source_lines:[81],evidence:'解码原始证据'};
 const markedFrame={analysis_results:[oldWork],frame_attribution:{duration_us:2000,totals_us:{load:2000},
   breakdown_us:{load:{main:2000}},functions:[{role:'main',name:'decode',source_line:81,calls:1,load_us:2000}]}};
-assert.equal(context.frameAttributionRows(markedFrame)[0].root_cause,'高负载·图片解码高负载');
+assert.equal(context.frameAttributionRows(markedFrame)[0].root_cause,'高负载·图片解码');
 const prepare={role:'main',specialty:'oh_rs_prepare_execution',display_title:'RS场景准备',
  raw_name:'H:RSUniRender:QuickPrepareScreenRenderNode nodeId[7108170874880]',calls:14,
  running_us:1210,load_us:730,exclusive_leaves_us:{'nodeId[<number>]':730},example_path:'H:ReceiveVsync'};
 prepare.trace_points_us={'RSUniRender:QuickPrepareScreenRenderNode':230,'RSUniRender::QuickPrepare':500};
 const prepareRow=context.frameAttributionRows({frame_attribution:{duration_us:730,totals_us:{load:730},
  breakdown_us:{load:{main:730}},functions:[prepare]}})[0];
-assert.equal(prepareRow.root_cause,'高负载·RSUniRender::QuickPrepare等高负载');
+assert.equal(prepareRow.root_cause,'高负载·RSUniRender::QuickPrepare等');
 const traceTitle=(raw_name,trace_points_us,specialty)=>context.frameAttributionRows({frame_attribution:{
  duration_us:730,totals_us:{load:730},breakdown_us:{load:{main:730}},
  functions:[{role:'main',raw_name,load_us:730,calls:1,trace_points_us,specialty}]}})[0].root_cause;
-assert.equal(traceTitle('measure',{measure:730},'measure'),'高负载·测量（measure）高负载');
-assert.equal(traceTitle('draw',{draw:730},'draw'),'高负载·绘制（draw）高负载');
+assert.equal(traceTitle('measure',{measure:730},'measure'),'高负载·测量（measure）');
+assert.equal(traceTitle('draw',{draw:730},'draw'),'高负载·绘制（draw）');
 assert.equal(traceTitle('VRI[SplashActivity]-relayoutWindow#first=true',{VRI:730}),
- '高负载·VRI[SplashActivity]-relayoutWindow高负载');
+ '高负载·VRI[SplashActivity]-relayoutWindow');
 assert.equal(traceTitle('RV OnBindView',{'RV OnBindView':730},'android_rv_bind'),
- '高负载·绑定 ViewHolder（RV OnBindView）高负载');
+ '高负载·绑定 ViewHolder（RV OnBindView）');
 assert.equal(traceTitle('RV CreateView',{'RV CreateView':300,inflate:430},'android_rv_create'),
- '高负载·inflate等高负载');
+ '高负载·inflate等');
 assert.equal(prepareRow.evidence,'影响时长 0.730 ms · 100.00%，主线程，排他 Running 1.210 ms，调用 14 次');
 const textPaint=context.frameAttributionRows({frame_attribution:{duration_us:730,totals_us:{load:730},
  breakdown_us:{load:{main:730}},functions:[{...prepare,raw_name:'H:[Text][id:36] paint[offset:0,0]',
  trace_points_us:{H:730}}]}})[0];
-assert.equal(textPaint.root_cause,'高负载·[Text] paint高负载');
+assert.equal(textPaint.root_cause,'高负载·[Text] paint');
 const drawn=context.frameAttributionRows({frame_attribution:{duration_us:730,totals_us:{load:730},
  breakdown_us:{load:{render:730}},functions:[{...prepare,role:'render',specialty:'oh_rs_draw_execution',
  trace_points_us:{'RSSurfaceRenderNodeDrawable::OnDraw':730},surface_draws:[
@@ -568,7 +568,7 @@ const inflateRow=context.frameAttributionRows({frame_attribution_difference:{sta
  role:'main',name:'inflate',display_title:'视图创建/布局膨胀占用关键帧',baseline_us:300,target_us:400,delta_us:100,
  target_trace_points_us:{inflate:400},baseline_trace_points_us:{inflate:300}}]}
 },true)[0];
-assert.equal(inflateRow.root_cause,'高负载·inflate高负载');
+assert.equal(inflateRow.root_cause,'高负载·inflate');
 assert(inflateRow.evidence.includes('基线 0.300 ms → 目标 0.400 ms'));
 assert.equal(context.frameAttributionRows(markedFrame)[0].evidence,'影响时长 2.000 ms · 100.00%，'+oldWork.evidence);
 markedFrame.frame_attribution.functions[0].source_line=82;
@@ -577,7 +577,7 @@ const shared=context.frameAttributionRows({function_name:'measure',analysis_resu
   {root_cause:'测量（关联组件）高负载',root_cause_id:'function_load',evidence:'汇总两处测量'}],
   frame_attribution:{duration_us:6000,totals_us:{load:6000},breakdown_us:{load:{main:6000}},
     functions:['other','measure','measure'].map((name,i)=>({role:'main',name,calls:1,load_us:3000-i*1000}))}});
-assert.equal(shared[1].root_cause,'高负载·测量（关联组件）高负载');
+assert.equal(shared[1].root_cause,'高负载·测量（关联组件）');
 assert(shared[1].summary_evidence.includes('汇总两处测量')&&!shared[2].summary_evidence);
 assert(!shared[0].summary_evidence);
 const ramp=context.frameAttributionRows({analysis_results:[
@@ -594,7 +594,7 @@ const graded={function_name:'measure',analysis_results:[
     functions:[{role:'main',raw_name:'measure',calls:2,load_us:10000},{role:'main',name:'other',calls:1,load_us:2000}]}};
 const gradedHtml=context.targetFrameAnalysis(graded,'单帧分析',[1,2].map(rank=>({
   rank,root_cause_id:'function_load',other_functions:[{function_name:'originalFn'+rank,cnt:2,running_time:10.1}]})));
-assert(gradedHtml.includes('高负载·测量高负载')&&gradedHtml.includes(graded.analysis_results[0].evidence));
+assert(gradedHtml.includes('高负载·测量')&&gradedHtml.includes(graded.analysis_results[0].evidence));
 assert(gradedHtml.includes('关键证据')&&gradedHtml.includes('originalFn2')&&!gradedHtml.includes('originalFn1'));
 assert(gradedHtml.includes('10.000 ms · 83.33%'));
 const markedMeasure=context.frameAttributionRows({...graded,frame_attribution:{...graded.frame_attribution,
@@ -700,7 +700,7 @@ const multi=context.frameAttributionRows({frame_attribution:{
 }});
 assert.equal(multi.map(r=>r.impact_us).join(','),'30000,20000,18000,12000,10000');
 assert.equal(multi.map(r=>r.share).reduce((a,b)=>a+b,0),9000);
-assert.equal(multi[1].root_cause,'高负载·fn1高负载');
+assert.equal(multi[1].root_cause,'高负载·fn1');
 assert(multi[1].evidence.includes('主线程'));
 const io=context.frameAttributionRows({frame_attribution:{duration_us:1400,totals_us:{io:1400},
   breakdown_us:{io:{long_io:1100,other_short_io:300}},display_titles:{io:'应用线程IO阻塞'}}})[0];
@@ -898,7 +898,15 @@ def test_linked_markers_charge_only_owned_work(tmp_path, platform):
     assert ("harmony_animation" if platform == "harmony" else "art_app_image_update_cpu") in groups
     assert sum(ledger["totals_us"].values()) == ledger["duration_us"]
     change = next(r for r in frame["frame_attribution_difference"]["function_changes"] if r.get("specialty") == root)
-    assert change["delta_us"] == 20000 and change["target_condition_evidence"] == groups[root]["condition_evidence"]
+    assert change["target_condition_evidence"] == groups[root]["condition_evidence"]
+    if platform == "harmony":
+        # Both frames execute FlushLayoutTask for 20 ms. Only the target has
+        # the dirty-node sequence, which is evidence and adds no CPU cost.
+        assert change["target_us"] == change["baseline_us"] == 20000
+        assert change["delta_us"] == 0 and "load_parts" not in change
+        assert "baseline_condition_evidence" not in change
+    else:
+        assert change["delta_us"] == 20000
 
 
 @pytest.mark.parametrize("platform", ["aosp", "guest", "harmony"])

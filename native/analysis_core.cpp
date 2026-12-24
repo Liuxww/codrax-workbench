@@ -1,4 +1,5 @@
 #include "analysis_core.h"
+#include "running_api_family.h"
 #include "interval_sets.h"
 #include <algorithm>
 #include <cmath>
@@ -89,6 +90,27 @@ bool identifier(unsigned char c) {
     return (c>='a'&&c<='z') || (c>='0'&&c<='9') || c=='_' || c=='$' || c>=128;
 }
 }
+static int lowered_api_family(std::string_view lowered) {
+    const auto arguments=lowered.find_first_of("([{");
+    for(const auto& clue:native_clues) {
+        size_t position=0;
+        while((position=lowered.find(clue.token,position))!=std::string::npos) {
+            const auto end=position+clue.token.size();
+            // An upload name inside an argument does not identify an upload call.
+            if(clue.family==7&&arguments!=std::string::npos&&end>arguments)break;
+            if((position==0||!identifier(static_cast<unsigned char>(lowered[position-1])))&&
+               (clue.prefix||end==lowered.size()||!identifier(static_cast<unsigned char>(lowered[end]))))
+                return int(clue.family);
+            ++position;
+        }
+    }
+    return 0;
+}
+int perfsage::analysis::running_api_family(std::string_view name) {
+    std::string lowered(name);
+    for(auto& c:lowered)if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+    return lowered_api_family(lowered);
+}
 PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t* running,size_t count,
         int64_t duration,int64_t explanatory,int64_t minimum,const char* name,size_t length,
         int64_t* output) try {
@@ -105,20 +127,8 @@ PERFSAGE_KERNEL int perfsage_sparse_running_clue(const int64_t* running,size_t c
             explanatory==0 || explanatory>=minimum) return 0;
     std::string lowered(name?name:"",length);
     for (auto& c:lowered) if (c>='A'&&c<='Z') c=static_cast<char>(c-'A'+'a');
-    // Texture labels in another API's argument text are not upload calls.
-    const auto arguments=lowered.find_first_of("([{");
-    for (const auto& clue:native_clues) {
-        size_t position=0;
-        while ((position=lowered.find(clue.token,position))!=std::string::npos) {
-            const auto end=position+clue.token.size();
-            if(clue.family==7&&arguments!=std::string::npos&&end>arguments){++position;continue;}
-            if ((position==0 || !identifier(static_cast<unsigned char>(lowered[position-1]))) &&
-                    (clue.prefix || end==lowered.size() || !identifier(static_cast<unsigned char>(lowered[end])))) {
-                output[0]=clue.family;return 0;
-            }
-            ++position;
-        }
-    }
+    output[0]=lowered_api_family(lowered);
+    if(output[0])return 0;
     // Below-threshold execution is a marker lead, never a function-load root.
     // Generic frame wrappers do not identify a special operation.
     const auto begins=[&lowered](std::string_view prefix) {

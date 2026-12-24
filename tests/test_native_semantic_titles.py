@@ -95,7 +95,7 @@ def test_known_aliases_unknown_fallback_and_final_card(semantic_result, index, c
     if raw.startswith('H:Et:'):
         from perfsage.vnext.operation_behavior_report import issue_operands
         card = finding['frame_card']
-        assert card['ledger_heads']['single']['label'] == '高负载·' + expected
+        assert card['ledger_heads']['single']['label'] == '高负载·' + expected.removesuffix('高负载')
         ledger = card['target']['frame_attribution']
         operands = issue_operands(ledger, {}, dict(status='new_frame'))
         assert expected[:-3] in [item['title'] for item in operands]

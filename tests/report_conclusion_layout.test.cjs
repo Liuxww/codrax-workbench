@@ -7,6 +7,7 @@ const context = {
   sourceCodeGuidance: () => '', compactCauseEvidence: () => '',
 };
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('  function runtimeIssue('), source.indexOf('  function loadPointTitle(')), context);
 const start=source.indexOf('  function analysisResultList(');
 const end=source.indexOf('\n  }',start+1)+4;
 assert.ok(start>=0 && end>start);
@@ -26,6 +27,8 @@ for (const scheduler_state of ['running', 'runnable', 'sleep']) {
   assert.equal(JSON.stringify(row), before);
 }
 assert.equal(context.analysisResultList([], '分析结论'), '');
+assert.match(context.analysisResultList([{root_cause_id:'gc_execution',root_cause:'GC执行耗时'}], '分析结论'),
+  />高负载·GC<\/div>/);
 const cap = {root_cause: '限频', root_cause_id: 'resource_frequency_cap',
   investigation_detail: {intervals: [
     {domain_id: 0, cpu: 2, frequency_cap: 1400000, observed_running_frequency: 1234000},

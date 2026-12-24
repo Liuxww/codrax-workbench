@@ -1,6 +1,7 @@
 #include "frame_attribution.h"
 #include "frame_work_analysis.h"
 #include "frame_execution_envelope.h"
+#include "marker_semantics.h"
 #include "observed_scheduler.h"
 #include "unit_thread_work_observation.h"
 #include "analysis_core.h"
@@ -14,6 +15,7 @@
 #include "frame_image_evidence.h"
 #include "unit_oh_frame_diagnosis.h"
 #include "function_load_identity.h"
+#include "running_api_family.h"
 #include "hitrace_name.h"
 #include "oh_trace_semantics.h"
 #include "oh_object_evidence.h"
@@ -778,7 +780,7 @@ std::string stage_name(std::string_view name) {
 }
 
 void cluster_detail(const Value& context,const Value& supply,I frame_start,I tid,const std::string& role,
-        I cluster,Amounts& cluster_parts,Array& occupants,Array& ranges,FunctionCompute* work=nullptr,Array* processors=nullptr) {
+        I cluster,Amounts& cluster_parts,Array& occupants,Array& ranges,Array* processors=nullptr) {
     const char* group=role=="blocker"?"worker_supply":"supply";
     const auto& capacity=get(context,"constraint_higher_capacity");
     const auto& idle=rows(get(get(capacity,"idle"),"intervals"));
@@ -808,7 +810,6 @@ void cluster_detail(const Value& context,const Value& supply,I frame_start,I tid
     for(const auto& slice:rows(get(supply,"intervals"))) {
         const I l=slice.at("start_ns").integer(),r=slice.at("end_ns").integer();
         const double ratio=numeric(slice.at("compute_ratio"));
-        if(work)work->append(l,r,ratio);
         const double loss=numeric(slice.at("ratio"))-ratio;
         if(processors) {
             auto& cpu=cpus[slice.at("cpu").integer()];
@@ -897,19 +898,25 @@ struct SurfaceDraws {
 
 // Include the synchronous ancestor already active at the first running
 // fragment. Nested draws own their own CPU time, never their parent's too.
-Array worker_draws(const facts::Store& store,I tid,const std::vector<Span>& running,const ControlView& control) {
-    const auto& calls=store.function_rows(tid);
-    const auto spans=interval_union(running);
-    if(spans.empty())return {};
-    auto first=std::lower_bound(calls.begin(),calls.end(),spans.front().first,
+template<class Calls>
+auto first_worker_call(const Calls& calls,I start) {
+    auto first=std::lower_bound(calls.begin(),calls.end(),start,
         [](const auto& f,I t){return f.start()<t;});
     auto begin=first;
     while(begin!=calls.begin()&&std::prev(begin)->asynchronous)--begin;
     if(begin!=calls.begin()) {
         I index=begin-calls.begin()-1;
         for(;index>=0;index=calls[index].parent)
-            if(calls[index].end()>spans.front().first)first=calls.begin()+index;
+            if(calls[index].end()>start)first=calls.begin()+index;
     }
+    return first;
+}
+
+Array worker_draws(const facts::Store& store,I tid,const std::vector<Span>& running,const ControlView& control) {
+    const auto& calls=store.function_rows(tid);
+    const auto spans=interval_union(running);
+    if(spans.empty())return {};
+    const auto first=first_worker_call(calls,spans.front().first);
     SurfaceDraws result;
     std::vector<const facts::Function*> stack;
     auto span=spans.begin();
@@ -957,15 +964,91 @@ std::string execution_point(std::string_view raw) {
     return std::string(n.empty()?raw:n);
 }
 
+// One identity per name code, reused across all invocations and scheduler cuts.
+struct LoadIdentity {
+    std::string key,family,title,component;
+    explicit LoadIdentity(const std::string& raw):key(analysis::function_load_key(raw)) {
+        if((key=="lcom"||key=="lx")&&raw.find('/')!=raw.npos) {family=title=key;return;}
+        // A descriptor ends in ';'. Paths like Load/Item101 are numeric variants.
+        if(raw.size()>2&&raw.front()=='L'&&raw.back()==';'&&raw.find('/')!=raw.npos){key=raw;return;}
+        if(raw=="GLES2"||raw=="GLES3"){key=raw;return;}
+        const auto name=hitrace_name(raw);
+        switch(analysis::running_api_family(name)) {
+            case 1:family="media_codec";title="音视频编解码";break;
+            case 2:family="graphics_api_work";title="图形接口";break;
+            case 3:family="graphics_buffer_work";title="图形缓冲区处理";break;
+            case 4:family="image_decode";title="图片解码";break;
+            case 5:family="audio_processing";title="音频处理";break;
+            case 7:family="texture_upload";title="纹理上传";break;
+        }
+        if(name.rfind("CustomNode:BuildItem",0)==0) {
+            OhObjectIdentity object;
+            if(decode_oh_object(raw,object)==OhParseStatus::object)component=object.component;
+        }
+    }
+};
+
+// Families share a single accounting row. Only qualifying members get a
+// separate rank. The rest form one signed residual, never a second parent.
+void rank_load_members(Value& row,const Value& target,const Value& baseline,I threshold,bool paired) {
+    const auto family=row.at("load_family").text();
+    if(family.empty()||family=="lcom"||family=="lx")return;
+    using Pair=std::pair<const Value*,const Value*>;
+    std::map<std::string,Pair> members;
+    for(auto side:{&target,&baseline})for(const auto& member:rows(get(*side,"load_members"))) {
+        auto& pair=members[member.at("name").text()];
+        (side==&target?pair.first:pair.second)=&member;
+    }
+    if(members.size()<2||threshold<=0)return;
+    row["load_label"]=row.at("family_title");
+    Array parts,rest;
+    const bool worker=row.at("role").text()=="blocker";
+    const auto append=[&](const std::string& name,const Value& label,I a,I z,I calls,I prior,I running,
+                          I baseline_running,I missing,I baseline_missing) {
+        Value part=Object{{"name",name},{"load_label",label}};
+        if(paired) {
+            part["target_us"]=a;part["baseline_us"]=z;part["delta_us"]=a-z;
+            part["target_calls"]=calls;part["baseline_calls"]=prior;
+            if(worker) {
+                part["target_running_us"]=running;part["baseline_running_us"]=baseline_running;
+                if(missing)part["target_unscaled_running_us"]=missing;
+                if(baseline_missing)part["baseline_unscaled_running_us"]=baseline_missing;
+            }
+        } else {
+            part["load_us"]=a;part["running_us"]=running;part["calls"]=calls;
+            if(missing)part["unscaled_running_us"]=missing;
+        }
+        parts.push_back(std::move(part));
+    };
+    I t=0,b=0,n=0,m=0,raw=0,prior_raw=0,unscaled=0,prior_unscaled=0;
+    for(const auto& [key,pair]:members) {
+        const auto [x,y]=pair;
+        const I a=x?x->at("load_us").integer():0,z=y?y->at("load_us").integer():0;
+        const I calls=x?x->at("calls").integer():0,prior=y?y->at("calls").integer():0;
+        const I running=x?x->at("running_us").integer():0;
+        const I prior_running=y?y->at("running_us").integer():0;
+        const I missing=x&&worker?get(*x,"unscaled_running_us").integer():0;
+        const I prior_missing=y&&worker?get(*y,"unscaled_running_us").integer():0;
+        if(a-z<threshold) {
+            prior_raw+=prior_running;unscaled+=missing;prior_unscaled+=prior_missing;
+            t+=a;b+=z;n+=calls;m+=prior;raw+=running;rest.emplace_back(key);continue;
+        }
+        append(key,x->at("label"),a,z,calls,prior,running,prior_running,missing,prior_missing);
+    }
+    if(parts.empty())return;
+    if(!rest.empty()) {
+        append(family,"其他"+row.at("family_title").text(),t,b,n,m,raw,prior_raw,unscaled,prior_unscaled);
+        parts.back()["remaining_members"]=std::move(rest);
+    }
+    row["load_parts"]=std::move(parts);
+}
+
 // All cuts come from the authorized call columns. Prefix differences preserve
 // the same rounding as the frame integration even for very short invocations.
 void execution_detail(const facts::Store& store,const Participant& p,const std::string& role,
-        const Value& supply,I frame_start,I expected,Array& functions,Array& processors,Amounts& stages,
-        Amounts& unexpanded_load,Amounts& cluster_parts,Array& occupants,Array& ranges,const ControlView& control,Object* sparse_work) {
+        const FunctionCompute& work,I expected,I threshold,Array& functions,Amounts& stages,
+        Amounts& unexpanded_load,const ControlView& control,Object* sparse_work) {
     const auto& ev=p.evidence;
-    FunctionCompute work(0);
-    cluster_detail(get(ev.metadata,"constraint_context"),supply,frame_start,p.tid,role,
-        get(supply,"cluster_saved_ns").integer()/1000,cluster_parts,occupants,ranges,&work,&processors);
     if(!expected)return;
     // Frequency samples measure compute loss only. Integrate the actual
     // Running spans as well when the samples cover only part of the frame.
@@ -977,6 +1060,11 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     const auto& source=store.function_rows(p.tid);
     struct Cut {I stamp,index;bool begin;};
     std::vector<Cut> cuts;
+    // A worker can resume inside the same invocation. Keep one invocation
+    // for contextual tags, but never extend its marks across delegated gaps.
+    if(role=="blocker")for(const auto& [a,b]:p.running) {
+        cuts.push_back({a,-1,false});cuts.push_back({b,-1,false});
+    }
     const auto index=[&](I i){return ev.source_calls.data[2*i+1];};
     for(I i=0;i<I(ev.calls.size/9)&&i<I(ev.source_calls.size/2);++i) {
         const auto* c=ev.calls.data+9*i;
@@ -989,9 +1077,21 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     };
     std::sort(cuts.begin(),cuts.end(),[](const Cut& a,const Cut& b){return std::tie(a.stamp,a.begin)<std::tie(b.stamp,b.begin);});
     std::set<I,decltype(by_start)> active(by_start);
-    struct Group {I us=0,raw=0,count=0,partial=0,wall=0,line=0;bool wrapper=false,entry=false;std::string original,example_path;FrameWorkTag tag;Amounts leaves,points;std::set<std::string> transactions;SurfaceDraws draws;Array ranges,call_indices;};
+    struct Member {I us=0,raw=0,count=0,unscaled=0;std::string label;};
+    struct Group {
+        I us=0,raw=0,count=0,partial=0,wall=0,line=0,unscaled=0;
+        bool wrapper=false,entry=false,variants=false;
+        std::string original,example_path,family,title;
+        FrameWorkTag tag;
+        Amounts leaves,points,stage_load;
+        std::map<std::string,Member> members;
+        std::set<std::string> transactions;
+        SurfaceDraws draws;
+        BuildItems builds;
+        Array ranges,call_indices,member_names;
+    };
     std::map<std::tuple<std::string,std::string,std::string>,Group> groups;
-    BuildItems builds;
+    std::map<I,LoadIdentity> identities;
     std::set<I> counted;
     I cursor=0,assigned=0,marked_running=0,wrapper_load=0;
     for(const auto& cut:cuts) {
@@ -1036,7 +1136,39 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 if(!leaf.empty())stage=leaf;
                 if(stage.empty())stage="other";
                 if(tag)stage=tag->id;
-                auto& g=groups[{stage,tag?tag->id:semantic_name(fn.name()),""}];
+                stages[stage]+=us;
+                const auto& identity=identities.try_emplace(ev.calls.data[9*owner+6],fn.name()).first->second;
+                std::string family,title,member=fn.name(),label;
+                if(!tag&&!wrapper) {
+                    family=identity.family;title=identity.title;
+                } else if(tag) {
+                    const auto& id=tag->id;
+                    if(id=="texture_upload"||id=="image_decode"){
+                        family=id;title=id=="texture_upload"?"纹理上传":"图片解码";
+                    } else if(id=="oh_ui_build_execution"||id=="harmony_custom_build"||
+                            (id=="harmony_lazy_build"&&hitrace_name(fn.name()).rfind("Builder:BuildLazyItem",0)==0)){
+                        family="oh_ui_build_execution";title="UI组件构建";
+                        if(!identity.component.empty())label=member="构建"+identity.component+"组件";
+                        else member=execution_point(fn.name());
+                    } else if(id=="oh_ui_layout_execution"||id=="harmony_dirty_layout"){
+                        family="oh_ui_layout_execution";title="UI布局任务";member=execution_point(fn.name());
+                    } else if(id=="oh_ui_animation_execution"||id=="harmony_animation"){
+                        family="oh_ui_animation_execution";title="UI动画";member=execution_point(fn.name());
+                    } else if(id=="memory_page_fault"||id=="memory_direct_reclaim"||id=="memory_reclaim"){
+                        family="memory_reclaim";title="内存回收与缺页处理";member=id;label=tag->title;
+                    }
+                }
+                const auto& key=family.empty()?(tag?tag->id:identity.key):family;
+                auto& g=groups[{family.empty()?(tag||wrapper?stage:"function"):family,key,""}];
+                g.stage_load[stage]+=us;
+                const bool first=counted.insert(id).second;
+                if(!family.empty()) {
+                    g.family=family;g.title=title;
+                    auto& part=g.members[member];
+                    if(!part.count)part.label=label.empty()?execution_point(member):label;
+                    part.us+=us;part.raw+=raw/1000;part.count+=first;
+                    part.unscaled+=raw-(right.covered-left.covered);
+                }
                 if(us>0){
                     // Adjacent invocations may share a semantic name but own distinct slices.
                     if(!g.ranges.empty()&&g.call_indices.back().integer()==id&&g.ranges.back().items()[1].integer()==cursor/1000)
@@ -1044,43 +1176,44 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                     else {
                         g.ranges.emplace_back(Array{cursor/1000,cut.stamp/1000});
                         g.call_indices.emplace_back(id);
+                        if(!family.empty()&&family!="lcom"&&family!="lx")g.member_names.emplace_back(member);
                     }
                 }
                 g.wrapper=wrapper;
                 if(!g.line&&!tag)g.entry=p.frame_entries.count(ev.calls.data[9*owner+6])!=0;
                 if(!g.line){g.line=fn.line;g.original=fn.name();g.example_path=path;if(tag)g.tag=*tag;}
+                else if(g.original!=fn.name())g.variants=true;
                 if(tag)g.leaves[semantic_name(source.at(index(*active.rbegin())).name())]+=us;
                 if(tag&&tag->id=="oh_rs_draw_execution")g.draws.add(fn,raw/1000);
-                if(tag)g.points[execution_point(fn.name())]+=us;
+                if(tag||!family.empty())g.points[execution_point(fn.name())]+=us;
                 if(tag&&tag->id=="oh_rs_transaction_handling")g.transactions.insert(std::string(hitrace_name(fn.name())));
-                const bool first=counted.insert(id).second;
-                if(tag&&tag->id=="harmony_custom_build") {
-                    OhObjectIdentity object;
-                    if(decode_oh_object(fn.name(),object)==OhParseStatus::object) {
-                        auto& item=builds.components[object.component];
+                if(tag&&tag->id=="harmony_custom_build"&&!identity.component.empty()) {
+                        auto& item=g.builds.components[identity.component];
                         item.running+=raw;
                         item.load+=us*1000;
                         item.calls+=first;
-                    }
                 }
                 if(first) {
                     ++g.count;g.wall+=(fn.end()-fn.start())/1000;
                     const auto* c=ev.calls.data+9*owner;
-                    if(fn.start()<c[0]||fn.end()>c[1])++g.partial;
+                    if(fn.start()<c[0]||fn.end()>c[1]||(role=="blocker"&&c[2]<c[1]-c[0]))++g.partial;
                 }
+                g.unscaled+=raw-(right.covered-left.covered);
                 g.us+=us;g.raw+=raw/1000;assigned+=us;
             }
         }
         cursor=cut.stamp;
-        if(cut.begin)active.insert(cut.index);else active.erase(cut.index);
+        if(cut.index>=0) {
+            if(cut.begin)active.insert(cut.index);else active.erase(cut.index);
+        }
     }
     for(auto& [key,g]:groups) {
         const auto& [stage,name,path]=key;
-        stages[stage]+=g.us;
-        functions.emplace_back(Object{{"role",role},{"stage",stage},{"name",name},{"path",path},{"example_path",g.example_path},
+        functions.emplace_back(Object{{"role",role},{"stage",g.stage_load.size()==1?g.stage_load.begin()->first:stage},{"name",name},{"path",path},{"example_path",g.example_path},
             {"raw_name",g.original},{"source_line",g.line},{"load_us",g.us},{"running_us",g.raw},
             {"calls",g.count},{"clipped_calls",g.partial},{"inclusive_wall_us",g.wall}});
         functions.back()["thread_id"]=p.tid;
+        if(role=="blocker"&&g.unscaled)functions.back()["unscaled_running_us"]=g.unscaled/1000;
         functions.back()["execution_windows_us"]=std::move(g.ranges);
         functions.back()["execution_call_indices"]=std::move(g.call_indices);
         if(!g.tag.id.empty()) {
@@ -1099,11 +1232,30 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
             result["specialty"]=g.tag.id;result["display_title"]=g.tag.title;
             result["exclusive_leaves_us"]=amounts(g.leaves);
             result["trace_points_us"]=amounts(g.points);
-            if(g.tag.id=="harmony_custom_build"&&!builds.components.empty())
-                result["build_items"]=builds.top();
             if(!g.draws.by_pid.empty())result["surface_draws"]=g.draws.rows(store);
         }
-        else functions.back()["trace_points_us"]=Object{{execution_point(g.original),g.us}};
+        auto& result=functions.back();
+        if(g.stage_load.size()>1)result["stage_load_us"]=amounts(g.stage_load);
+        if(g.variants&&g.tag.id.empty()&&!g.wrapper&&g.family.empty()&&name.find("<number>")!=name.npos)
+            result["load_label"]=name;
+        if(!g.family.empty()) {
+            result["load_family"]=g.family;result["family_title"]=g.title;
+            if(!g.builds.components.empty())result["build_items"]=g.builds.top();
+            if(g.stage_load.size()>1||g.tag.id.empty()) {
+                result["specialty"]=g.family;result["display_title"]=g.title;
+            }
+            result["trace_points_us"]=amounts(g.points);
+            Array members;
+            for(const auto& [key,m]:g.members) {
+                members.emplace_back(Object{{"name",key},{"label",m.label},{"calls",m.count},{"load_us",m.us},{"running_us",m.raw}});
+                if(role=="blocker"&&m.unscaled)members.back()["unscaled_running_us"]=m.unscaled/1000;
+            }
+            result["load_members"]=std::move(members);
+            const bool prefix=g.family=="lcom"||g.family=="lx";
+            result["load_label"]=prefix||g.members.size()>1?g.title:g.members.begin()->second.label;
+            rank_load_members(result,result,Value(),threshold,false);
+            if(!result.at("load_parts").null())result["execution_member_names"]=std::move(g.member_names);
+        } else if(g.tag.id.empty())result["trace_points_us"]=Object{{execution_point(g.original),g.us}};
         if(g.wrapper)functions.back()["work_wrapper"]=true;
         if(g.entry)functions.back()["frame_entry"]=true;
     }
@@ -1131,9 +1283,139 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     }
 }
 
+// Build the same call view as a frame participant, bounded by this worker's
+// exclusive Running. Disconnected fragments keep the original call identity.
+Array worker_functions(const facts::Store& store,I tid,const std::vector<Span>& running,
+        const FunctionCompute& work,I load,I threshold,bool harmony,bool rs,const ControlView& control) {
+    const auto& source=store.function_rows(tid);
+    if(source.empty()||!load)return {};
+    auto spans=interval_union(running);
+    std::vector<I> calls,refs;
+    std::map<std::string_view,I> codes;
+    std::vector<std::string> names;
+    auto span=spans.begin();
+    for(auto it=first_worker_call(source,span->first);it!=source.end()&&it->start()<spans.back().second;++it) {
+        if(control.cancelled&&*control.cancelled)throw std::runtime_error("worker attribution cancelled");
+        while(span->second<=it->start())++span;
+        if(!it->closed||it->end()<=span->first||non_stack_marker(it->name(),it->asynchronous))continue;
+        const auto [pos,fresh]=codes.emplace(it->name(),I(names.size()));
+        if(fresh)names.push_back(it->name());
+        const I id=it-source.begin();
+        const I kind=binder_transport_wrapper(it->name())||frame_execution_envelope(it->name())?2:1;
+        const I a=std::max(it->start(),span->first),b=std::min(it->end(),spans.back().second);
+        I raw=0;
+        for(auto s=span;s!=spans.end()&&s->first<b;++s)raw+=std::min(b,s->second)-std::max(a,s->first);
+        refs.insert(refs.end(),{0,id});
+        calls.insert(calls.end(),{a,b,raw,id+1,it->parent+1,id,pos->second,kind,1});
+    }
+    if(calls.empty())return {};
+    ScopeEvidence ev;
+    ev.calls={calls.data(),calls.size()};ev.source_calls={refs.data(),refs.size()};
+    ev.names={names.data(),names.size()};
+    const auto* name=store.thread_name(tid);
+    const bool render=name&&(*name=="RenderThread"||name->find("RSUniRender")==0);
+    const Value absent;
+    Participant p(tid,ev,absent,harmony,render,rs);
+    p.running=std::move(spans);
+    p.resolve(harmony,render,rs,absent,store);
+    Array functions;
+    Amounts stages,unexpanded;
+    execution_detail(store,p,"blocker",work,load,threshold,functions,stages,unexpanded,control,nullptr);
+    return functions;
+}
+
+using WorkKey=std::tuple<std::string,std::string,std::string,std::string>;
+WorkKey work_key(const Value& row) {
+    const auto& family=row.at("load_family");
+    const bool ordinary=get(row,"specialty").null()&&!flag(get(row,"work_wrapper"))&&!flag(get(row,"frame_entry"));
+    return {row.at("role").text(),ordinary?"function":family.null()?row.at("stage").text():family.text(),
+        row.at("name").text(),row.at("path").text()};
+}
+
+// Only explicit pools combine TIDs. Keep the individual calls on members,
+// where source indices and execution intervals still identify one thread.
+void pool_work(Value& pool,I threshold) {
+    std::map<WorkKey,Value> totals;
+    std::map<WorkKey,std::map<std::string,Value>> members;
+    for(const auto& worker:rows(pool.at("members")))for(const auto& fn:rows(worker.at("functions"))) {
+        const auto key=work_key(fn);
+        auto& group=totals[key];
+        if(group.null()) {
+            group=Object{};
+            for(auto field:{"role","stage","name","path","raw_name","specialty","display_title","load_label",
+                            "load_family","family_title","frame_entry","work_wrapper"})
+                if(!get(fn,field).null())group[field]=fn.at(field);
+        }
+        for(auto field:{"load_us","running_us","calls","clipped_calls","unscaled_running_us"})
+            group[field]=get(group,field).integer()+get(fn,field).integer();
+        for(const auto& part:rows(get(fn,"load_members"))) {
+            auto& sum=members[key][part.at("name").text()];
+            if(sum.null())sum=part;
+            else for(auto field:{"load_us","running_us","calls","unscaled_running_us"})
+                sum[field]=get(sum,field).integer()+get(part,field).integer();
+        }
+    }
+    Array functions;
+    for(auto& [key,group]:totals) {
+        if(auto it=members.find(key);it!=members.end()){
+            Array parts;
+            for(auto& [name,part]:it->second)parts.push_back(std::move(part));
+            group["load_members"]=std::move(parts);
+            rank_load_members(group,group,Value(),threshold,false);
+        }
+        functions.push_back(std::move(group));
+    }
+    pool["functions"]=std::move(functions);
+}
+
+// TOP is a projection of the complete worker ledger. Paired details use
+// identical keys on both sides, selected by signed increase, then decrease.
+void worker_details(Value& row,I threshold,bool paired) {
+    const auto metric=paired?"delta_us":"load_us";
+    auto& functions=row[paired?"function_changes":"functions"].items();
+    std::vector<std::pair<const Value*,const Value*>> ranked;
+    for(const auto& fn:functions) {
+        if(flag(get(fn,"frame_entry"))||flag(get(fn,"work_wrapper")))continue;
+        const auto& parts=rows(get(fn,"load_parts"));
+        if(parts.empty())ranked.emplace_back(&fn,&fn);
+        else for(const auto& part:parts)ranked.emplace_back(&fn,&part);
+    }
+    std::stable_sort(ranked.begin(),ranked.end(),[&](const auto& a,const auto& b){
+        const I l=a.second->at(metric).integer(),r=b.second->at(metric).integer();
+        if(l>0||r>0)return l>r;
+        return l<r;
+    });
+    Array target,baseline;
+    for(const auto& candidate:ranked) {
+        const auto* group=candidate.first;
+        const auto& fn=*candidate.second;
+        const auto specialty=get(*group,"specialty").text();
+        auto label=get(fn,"load_label").text();
+        if(label.empty())label=specialty.empty()?fn.at("raw_name").text():fn.at("display_title").text();
+        if(target.empty()&&fn.at(metric).integer()>=threshold&&!specialty.empty()&&
+           (!paired||get(row,"impact_us").integer()>0)) {
+            row["work_specialty"]=specialty;
+            row["work_label"]=get(*group,"family_title").null()?label:group->at("family_title").text();
+        }
+        const auto detail=[&](const std::string& prefix){
+            const I raw=fn.at(prefix+"running_us").integer(),missing=get(fn,(prefix+"unscaled_running_us").c_str()).integer();
+            Object item{{"function_name",label},{"cnt",fn.at(prefix+"calls")},{"running_time",double(raw)/1000},
+                        {"group_name",group->at("name")}};
+            if(!missing||missing<raw)item["cpu_load"]=double(fn.at(paired?prefix+"us":"load_us").integer())/1000;
+            if(missing)item["equivalent_running_status"]=missing<raw?"partial":"unavailable";
+            return Value(std::move(item));
+        };
+        target.push_back(detail(paired?"target_":""));
+        if(paired)baseline.push_back(detail("baseline_"));
+        if(target.size()==5)break;
+    }
+    if(!target.empty())row[paired?"target_other_functions":"other_functions"]=std::move(target);
+    if(!baseline.empty())row["baseline_other_functions"]=std::move(baseline);
+}
+
 Value split_running(const analysis::CpuFrequencyDomains* domains,const ControlView& control,
         const std::vector<Span>& ranges,I tid,const std::string& role,Amounts& load,Amounts& supply,
-        Amounts& unscaled,Array& marks,const Value* scenario=nullptr) {
+        Amounts& unscaled,Array& marks,FunctionCompute& work,const Value* scenario=nullptr) {
     const char* group=role=="load"?"worker_supply":"supply";
     if(ranges.empty())return {};
     I duration=0,running_ns=0;
@@ -1153,6 +1435,7 @@ Value split_running(const analysis::CpuFrequencyDomains* domains,const ControlVi
     // sample cannot establish that a low clock was freely selectable.
     std::map<std::string,double> loss;
     for(const auto& row:rows(get(evidence,"intervals"))) {
+        work.append(row.at("start_ns").integer(),row.at("end_ns").integer(),numeric(row.at("compute_ratio")));
         const double ref=numeric(get(row,"reference_frequency")),hz=numeric(get(row,"frequency"));
         if(hz>=ref)continue;
         const auto l=row.at("start_ns").integer(),r=row.at("end_ns").integer();
@@ -1317,6 +1600,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                     delegate(c.thread_id,std::max(a,get(r,"start_ns").integer()),std::min(b,get(r,"end_ns").integer()));
         if(a<b)own(main,state,a,b);
     });
+    const I threshold=start<end?scoped_impact_threshold(start,end,startup_impact(scope))/1000:0;
     Array functions,processors,occupants;
     Object sparse_work;
     Amounts stages,clusters,unexpanded_load,unscaled;
@@ -1324,10 +1608,13 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         const std::string role=tid==scope.tid?"main":"render";
         for(auto [a,b]:p.running)book.trace_ranges.emplace_back(Array{"load",role,tid,a/1000,b/1000});
         const auto initial=book.groups["load"][role];
+        FunctionCompute work(0);
         const auto supply=split_running(domains,control,p.running,tid,role,
-            book.groups["load"],book.groups["supply"],unscaled,book.trace_ranges,book.scenarios.at(tid));
-        execution_detail(store,p,role,supply,scope.start_ns,book.groups["load"][role]-initial,
-            functions,processors,stages,unexpanded_load,clusters,occupants,book.trace_ranges,control,allow_work_observation?&sparse_work:nullptr);
+            book.groups["load"],book.groups["supply"],unscaled,book.trace_ranges,work,book.scenarios.at(tid));
+        cluster_detail(get(p.evidence.metadata,"constraint_context"),supply,scope.start_ns,tid,role,
+            get(supply,"cluster_saved_ns").integer()/1000,clusters,occupants,book.trace_ranges,&processors);
+        execution_detail(store,p,role,work,book.groups["load"][role]-initial,
+            threshold,functions,stages,unexpanded_load,control,allow_work_observation?&sparse_work:nullptr);
     }
     std::stable_sort(functions.begin(),functions.end(),[](const Value& a,const Value& b){
         return a.at("load_us").integer()>b.at("load_us").integer();
@@ -1399,20 +1686,23 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         return reason;
     };
     // Reuse the admitted exclusive Running fragments. Never expand the wait tree here.
-    const auto split_worker=[&](I tid,const std::vector<Span>& running,Amounts& parts,Array& occupied) {
-        if(running.empty())return;
-        const auto supply=split_running(domains,control,running,tid,"load",parts,parts,unscaled,book.trace_ranges);
+    const auto split_worker=[&](I tid,const std::vector<Span>& running,Amounts& parts,Array& occupied)->Array {
+        if(running.empty())return {};
+        FunctionCompute work(0);
+        const auto supply=split_running(domains,control,running,tid,"load",parts,parts,unscaled,book.trace_ranges,work);
+        auto functions=worker_functions(store,tid,running,work,parts.at("load"),threshold,harmony,rs,control);
         const auto cluster=parts.extract("cluster");
-        if(!cluster||!cluster.mapped())return;
+        if(!cluster||!cluster.mapped())return functions;
         if(!constraints||store.next_info.rows(tid).empty()) {
             parts["lower_capacity"]+=cluster.mapped();
-            return;
+            return functions;
         }
         std::vector<ThreadRange> spans;
         spans.reserve(running.size());
         for(auto [l,r]:running)spans.push_back({tid,l,r});
         const auto context=constraints->query(tid,spans,scope.start_ns,supply,control,true);
         cluster_detail(context,supply,scope.start_ns,tid,"blocker",cluster.mapped(),parts,occupied,book.trace_ranges);
+        return functions;
     };
     Array lock_groups;
     for(auto& [identity,account]:book.locks) {
@@ -1423,7 +1713,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         I highest=0;
         Array lock_occupants;
         for(auto& [instance,w]:account.workers) {
-            split_worker(instance.first,w.running,w.parts,lock_occupants);
+            auto work=split_worker(instance.first,w.running,w.parts,lock_occupants);
             auto& combined_parts=book.workers.at({"lock",instance,waiter}).parts;
             for(const auto& [part,t]:w.parts)combined_parts[part]+=t;
             // The entry-wide IO classifier already charged the worker above.
@@ -1446,6 +1736,11 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             leader=Object{{"thread_id",instance.first},{"incarnation",instance.second},
                 {"thread_name",name(instance.first)},{"contribution_us",contribution},
                 {"mechanism",mechanism},{"mechanism_us",peak}};
+            if(!work.empty()) {
+                leader["process_name"]=thread_identity(store,instance.first,w.running.front().first).at("process_name");
+                leader["functions"]=std::move(work);
+                worker_details(leader,threshold,false);
+            }
             if(mechanism=="priority_inversion")
                 leader["priority_pairs"]=w.inversion.rows(scope.tid,instance.first);
             if(!worker.empty()&&cause!="原因待确认")
@@ -1465,7 +1760,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         const auto& [entry,instance,waiter]=key;
         const I tid=instance.first;
         Array worker_occupants;
-        split_worker(tid,w.running,w.parts,worker_occupants);
+        auto work=split_worker(tid,w.running,w.parts,worker_occupants);
         for(const auto& [part,t]:w.parts)book.groups[entry]["blocker_"+part]+=t;
         const I stamp=w.responsibility.front().first;
         I responsibility=0,delegated=0,exclusive=0;
@@ -1547,7 +1842,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                 row["responsibility_us"]=responsibility;
                 if(!links.empty())row["lifecycle"]=links;
                 row["delegated_us"]=delegated;
-                if(part=="load"||part=="io_wait") {
+                if(part=="load")row["functions"]=std::move(work);
+                if(part=="io_wait") {
                     const auto& owner=owners.at(waiter).finding;
                     const auto& investigation=get(owner,entry=="d"?"d_wakeup_investigation":"sleep_investigation");
                     const auto& top=get(investigation,"top_blocker");
@@ -1557,31 +1853,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                         if(get(candidate,"thread_id").integer()==tid){saved=&get(candidate,"result");break;}
                     if(saved&&!saved->null()&&get(*saved,"thread_id").integer()==tid&&
                        incarnation(store,tid,get(*saved,"start_ns").integer())==instance.second) {
-                        if(part=="load") {
-                            const auto* cause=&get(*saved,"primary_conclusion");
-                            if(get(*cause,"function_detail").null())for(const auto& h:rows(get(*saved,"hypotheses")))
-                                if(!get(h,"function_detail").null()){cause=&h;break;}
-                            Array functions;
-                            const auto append=[&](const Value& fn){
-                                if(get(fn,"name").null()||get(fn,"exclusive_running_ns").null()||functions.size()>=5)return;
-                                const I running=fn.at("exclusive_running_ns").integer();
-                                const auto& load=get(fn,"equivalent_exclusive_running_ns");
-                                const I missing=get(fn,"uncovered_exclusive_running_ns").integer();
-                                Object detail{{"function_name",fn.at("name")},{"cnt",get(fn,"calls")},
-                                    {"running_time",double(running/1000)/1000}};
-                                if(!load.null()&&missing<running) {
-                                    detail["cpu_load"]=double(load.integer()/1000)/1000;
-                                    if(missing>0)detail["equivalent_running_status"]="partial";
-                                } else detail["equivalent_running_status"]="unavailable";
-                                functions.emplace_back(std::move(detail));
-                            };
-                            append(get(*cause,"function_detail"));
-                            for(const auto& fn:rows(get(*cause,"other_function_details")))append(fn);
-                            if(!functions.empty())row["other_functions"]=std::move(functions);
-                        } else {
-                            const auto& files=get(get(*saved,"evidence"),"io_files");
-                            if(!rows(files).empty())row["io_objects"]=files;
-                        }
+                        const auto& files=get(get(*saved,"evidence"),"io_files");
+                        if(!rows(files).empty())row["io_objects"]=files;
                     }
                 }
                 auto& records=wait_rows[entry].items();
@@ -1596,7 +1869,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                         }
                         for(auto field:{"impact_us","exclusive_us","episodes","responsibility_us","delegated_us"})
                             sum[field]=sum.at(field).integer()+row.at(field).integer();
-                        for(auto field:{"other_functions","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle"}) {
+                        for(auto field:{"io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle"}) {
                             const auto& extra=rows(get(row,field));
                             if(extra.empty())continue;
                             if(get(sum,field).null())sum[field]=Array{};
@@ -1652,11 +1925,14 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             {"kind",get(domain,"reference_kind")},{"scale",scale}});
     }
     const auto& investigation=get(finding,"sleep_investigation");
-    const I threshold=start<end?scoped_impact_threshold(start,end,startup_impact(scope))/1000:0;
     // Preserve the paths for eligible single-frame rows, including individual
     // members of pooled workers. The report selects the final displayed ranks.
     std::set<Branch> preview_workers;
-    for(const auto& group:wait_rows)for(const auto& row:rows(group.second)) {
+    for(auto& group:wait_rows)for(auto& row:group.second.items()) {
+        if(!get(row,"functions").null()) {
+            if(!get(row,"members").null())pool_work(row,threshold);
+            worker_details(row,threshold,false);
+        }
         if(row.at("impact_us").integer()<threshold)continue;
         const auto add=[&](const Value& peer) {
             preview_workers.emplace(group.first,Instance{peer.at("thread_id").integer(),peer.at("incarnation").integer()},
@@ -1786,16 +2062,16 @@ namespace {
 bool missing_schedule(const Value& side) {
     return get(get(side.at("breakdown_us"),"unresolved"),"missing").integer()!=0;
 }
-using WorkKey=std::tuple<std::string,std::string,std::string,std::string>;
-Array compare_work(const Value& target,const Value& baseline) {
+Array compare_work(const Value& target,const Value& baseline,I threshold) {
     std::map<WorkKey,std::pair<const Value*,const Value*>> by_path;
     for(const auto* frame:{&target,&baseline})for(const auto& row:rows(get(*frame,"functions"))) {
-        auto& pair=by_path[{row.at("role").text(),row.at("stage").text(),row.at("name").text(),row.at("path").text()}];
+        auto& pair=by_path[work_key(row)];
         (frame==&target?pair.first:pair.second)=&row;
     }
     // Zero is inferred only on the absent side, for the same participant.
     // Older ledgers know only the whole-frame unexpanded time.
     const auto covered=[](const Value& side,const std::string& role){
+        if(role=="blocker")return !rows(get(side,"functions")).empty();
         const auto& by_role=get(side,"unexpanded_load_us");
         const auto& missing=by_role.null()?get(side.at("stages_us"),"unexpanded"):get(by_role,role.c_str());
         return !missing_schedule(side)&&!missing.integer();
@@ -1810,14 +2086,28 @@ Array compare_work(const Value& target,const Value& baseline) {
         Value diff=Object{{"role",role},{"stage",stage},{"name",name},{"path",path},
             {"target_us",x},{"baseline_us",y},{"delta_us",x-y},{"target_calls",n},{"baseline_calls",m}};
         const auto& exemplar=row?*row:*ref;
+        if(role=="blocker") {
+            diff["raw_name"]=exemplar.at("raw_name");
+            if(flag(get(exemplar,"work_wrapper")))diff["work_wrapper"]=true;
+            for(const char* field:{"running_us","unscaled_running_us"}) {
+                diff[std::string("target_")+field]=row?get(*row,field).integer():0;
+                diff[std::string("baseline_")+field]=ref?get(*ref,field).integer():0;
+            }
+        }
+        if(!get(exemplar,"load_label").null())diff["load_label"]=exemplar.at("load_label");
         if(flag(get(exemplar,"frame_entry")))diff["frame_entry"]=true;
-        for(const char* field:{"trace_points_us","surface_draws","condition_evidence","build_items"}) {
+        for(const char* field:{"trace_points_us","surface_draws","condition_evidence","build_items","load_members","stage_load_us"}) {
             if(row&&!get(*row,field).null())diff[std::string("target_")+field]=row->at(field);
             if(ref&&!get(*ref,field).null())diff[std::string("baseline_")+field]=ref->at(field);
         }
         if(!get(exemplar,"specialty").null()) {
             diff["specialty"]=exemplar.at("specialty");
             diff["display_title"]=exemplar.at("display_title");
+        }
+        if(!get(exemplar,"load_family").null()) {
+            for(const auto* field:{"load_family","family_title"})diff[field]=exemplar.at(field);
+            const Value absent;
+            rank_load_members(diff,row?*row:absent,ref?*ref:absent,threshold,true);
         }
         if(!row||!ref)diff["observed_side"]=row?"target":"baseline";
         else if(n&&m&&!row->at("clipped_calls").integer()&&!ref->at("clipped_calls").integer()) {
@@ -1965,6 +2255,7 @@ Value attribution_difference(const Value& target,const Value& baseline) {
     if(!same("domain"))
         return Object{{"schema","frame-attribution-difference/1"},{"status","incompatible_frame_scope"}};
     const bool comparable=comparable_compute(target,baseline);
+    const I work_threshold=(target.at("duration_us").integer()+19)/20;
     const bool same_owner=flag(get(target,"joint"))==flag(get(baseline,"joint"));
     Object totals,parts;
     Array ranking,rolled;
@@ -2051,6 +2342,19 @@ Value attribution_difference(const Value& target,const Value& baseline) {
                 lock_changes.back()["target_priority_pairs"]=x->at("leader").at("priority_pairs");
             if(y&&!get(y->at("leader"),"priority_pairs").null())
                 lock_changes.back()["baseline_priority_pairs"]=y->at("leader").at("priority_pairs");
+            if(comparable&&x&&y) {
+                const auto& worker=x->at("leader");
+                const auto& prior=y->at("leader");
+                const auto name=get(worker,"thread_name").text();
+                const auto process=get(worker,"process_name").text();
+                if(!name.empty()&&name==get(prior,"thread_name").text()&&!process.empty()&&
+                   process==get(prior,"process_name").text()&&!get(worker,"functions").null()&&
+                   !get(prior,"functions").null()) {
+                    auto& change=lock_changes.back();
+                    change["function_changes"]=compare_work(worker,prior,work_threshold);
+                    worker_details(change,work_threshold,true);
+                }
+            }
         }
     }
     const I net=target.at("duration_us").integer()-baseline.at("duration_us").integer();
@@ -2121,6 +2425,18 @@ Value attribution_difference(const Value& target,const Value& baseline) {
                 if(y&&!get(*y,field).null())row[std::string("baseline_")+field]=y->at(field);
             }
             row["target_us"]=a;row["baseline_us"]=b;row["impact_us"]=a-b;
+            if(!get(row,"functions").null()) {
+                auto& fields=std::get<Object>(row.data);
+                for(auto field:{"functions","work_specialty","work_label"})fields.erase(field);
+                row["function_changes"]=Array{};
+                if(x&&y) {
+                    fields.erase("target_other_functions");fields.erase("baseline_other_functions");
+                    row["function_changes"]=compare_work(*x,*y,work_threshold);
+                    worker_details(row,work_threshold,true);
+                } else if(x&&a>b) {
+                    for(auto field:{"work_specialty","work_label"})if(!get(*x,field).null())row[field]=x->at(field);
+                }
+            }
             changes.push_back(std::move(row));
         }
         wait_rows[group]=std::move(changes);
@@ -2144,7 +2460,7 @@ Value attribution_difference(const Value& target,const Value& baseline) {
         {"wait_rows",std::move(wait_rows)},{"wait_titles",std::move(wait_titles)},
         {"lock_changes",std::move(lock_changes)},{"cluster_us",amounts(cluster_delta)},
         {"io_changes",same_owner&&get(target,"domain").text()=="ui"&&same("platform")?compare_io(target,baseline):Array{}},
-        {"function_changes",comparable&&same_owner&&same("platform")?compare_work(target,baseline):Array{}},
+        {"function_changes",comparable&&same_owner&&same("platform")?compare_work(target,baseline,work_threshold):Array{}},
         {"rolled_up",std::move(rolled)},{"increase_us",increase},{"decrease_us",decrease},
         {"ranking",std::move(ranking)},{"duration_us",net},
         {"totals_us",std::move(totals)},{"breakdown_us",std::move(parts)}};

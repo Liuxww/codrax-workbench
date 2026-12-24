@@ -82,10 +82,24 @@ def test_startup_uses_full_shared_scheduler_and_blocker_investigation(tmp_path,n
         detail=current['sleep_detail']
         assert detail['blocker_thread_id']>0 and detail['contribution_ns']>0
         current=detail['root_cause']
+    markup=_causal_detail_markup(primary)
+    if name=='sleep_priority':
+        # The frozen branch records the worker's own diagnosis. The parent
+        # additionally compares the two scheduler priorities on this wait.
+        assert current['mechanism']=='priority_inversion' and current['status']=='supported'
+        relation=current['priority_relation']
+        assert relation['applied'] and relation['blocker_lower_priority']
+        assert (relation['waiting_priority'],relation['blocker_priority'])==(80,130)
+        assert relation['impact_ns']==primary['impact_duration_ns']==108_900_000
+        assert '优先级反转' in markup and '阻塞线程自身优先级不足' in markup
+        assert '等待线程优先级 80' in markup and '阻塞线程优先级 130' in markup
+        assert markup.count('cpu-hog')==1
+        current=current['local_root_cause']
+        assert current['impact_duration_ns']==108_900_000
+        assert current['priority_detail']['competitors'][0]['thread_id']==45003
     if expected['expected_nested_mechanism']:
         assert current['mechanism']==expected['expected_nested_mechanism']
         assert current['status']=='supported'
-    markup=_causal_detail_markup(primary)
     if current['mechanism']=='function_load':
         assert current['function_detail']['workload_details']
         assert '调用下钻与独占负载' in markup

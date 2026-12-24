@@ -332,9 +332,18 @@ def _causal_detail_markup(hypothesis,depth=0):
                  fmt(item['exclusive_running_ns']/1e6,' ms'),
                  fmt(item['inclusive_running_ns']/1e6,' ms'),item.get('calls','—')]
                 for item in work]))
-    priority=hypothesis.get('priority_detail') or {}
+    priority_cause=hypothesis
+    local=hypothesis.get('local_root_cause') or {}
+    if (hypothesis.get('mechanism')=='priority_inversion' and hypothesis.get('status')=='supported'
+            and local.get('mechanism')=='priority_insufficiency' and local.get('status')=='supported'
+            and local.get('priority_detail')):
+        priority_cause=local
+    priority=priority_cause.get('priority_detail') or {}
     if priority:
-        output.append('<h4>Runnable 优先级与 CPU 调度</h4><p>'+e(wait_evidence_text(hypothesis))+'</p>')
+        output.append('<h4>Runnable 优先级与 CPU 调度</h4>')
+        if priority_cause is local:
+            output.append('<p class="sub">阻塞线程自身优先级不足。</p>')
+        output.append('<p>'+e(wait_evidence_text(priority_cause))+'</p>')
         competitors=priority.get('competitors') or []
         if competitors:output.append(table(['同期运行线程','TID','调度优先级','同期 Running'],[
             [e(str(item.get('thread_name') or item.get('thread_id','未记录'))),

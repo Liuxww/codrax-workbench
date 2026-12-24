@@ -30,8 +30,8 @@ const paired=ctx.analysisResultList([{...pair[0],target_io_objects:build.io_obje
 assert(!paired.includes('/shared'));
 assert.equal((paired.match(/root-cause-evidence-label/g)||[]).length,1);
 assert.match(paired,/目标帧 BuildItem TOP5.*基线帧 BuildItem TOP5.*函数负载对比/s);
-for(const [id,label] of [['gc_execution','GC·执行高负载'],['shader_compile','Shader·编译'],
-  ['shader_cache_miss','Shader·缓存未命中（Cache Miss）'],['shader_cache_cpu','Shader·缓存处理（命中情况未知）']]){
+for(const [id,label] of [['gc_execution','高负载·GC'],['shader_compile','高负载·Shader编译'],
+  ['shader_cache_miss','高负载·Shader缓存未命中（Cache Miss）'],['shader_cache_cpu','高负载·Shader缓存处理（命中情况未知）']]){
   assert.equal(single(id)[0].root_cause,label);
   assert(!render(single(id)).includes('BuildItem TOP5'));
 }
@@ -42,3 +42,34 @@ const rows=ctx.frameAttributionRows({frame_attribution:{duration_us:8000,totals_
   breakdown_us:{sleep:{blocker_load:8000}},wait_rows:{sleep:[worker]}}});
 assert.match(rows[0].root_cause,/Binder PID100/);
 assert.match(rows[0].evidence,/TID 201.*TID 202/);
+worker.work_specialty='gc_execution';
+const blocked=ctx.frameAttributionRows({frame_attribution:{duration_us:8000,totals_us:{sleep:8000},
+  breakdown_us:{sleep:{blocker_load:8000}},wait_rows:{sleep:[worker]}}});
+assert.equal(blocked[0].root_cause,'同步等待·UI被Binder PID100阻塞，GC');
+const member={name:'Lcom/a;',calls:3,load_us:8000,running_us:8200};
+const groupedWorker={...worker,work_specialty:'lcom',work_label:'lcom',
+  functions:[{name:'lcom',load_members:[member]}],
+  other_functions:[{function_name:'lcom',cnt:3,cpu_load:8,running_time:8.2}]};
+const workerLedger={duration_us:8000,totals_us:{sleep:8000},breakdown_us:{sleep:{blocker_load:8000}}};
+const wSingle=ctx.frameAttributionRows({frame_attribution:{...workerLedger,wait_rows:{sleep:[groupedWorker]}}});
+assert.equal(wSingle[0].root_cause,'同步等待·UI被Binder PID100阻塞，lcom');
+assert.match(render(wSingle),/lcom 负载明细.*Lcom\/a;/s);
+const wDelta=ctx.frameAttributionRows({frame_attribution_difference:{...workerLedger,status:'measured',
+  wait_rows:{sleep:[{...groupedWorker,target_us:9000,baseline_us:1000,
+    function_changes:[{name:'lcom',target_load_members:[member],baseline_load_members:[{...member,name:'Lcom/b;'}]}]}]}}},true);
+assert.match(ctx.analysisResultList(wDelta,'对比',[],true),/目标帧 lcom 负载明细.*Lcom\/a;.*基线帧 lcom 负载明细.*Lcom\/b;/s);
+const grouped={...fn,name:'graphics_api_work',specialty:'graphics_api_work',execution_call_indices:[11,13,17],
+  execution_windows_us:[[0,5000],[5000,6500],[6500,8000]],execution_member_names:['glFinish','glFlush','glDrawArrays'],
+  load_members:['glFinish','glFlush','glDrawArrays'].map((name,i)=>({name,calls:1,load_us:i?1500:5000,running_us:i?1500:5000})),
+  load_parts:[{name:'glFinish',load_us:5000,load_label:'glFinish',calls:1},
+    {name:'graphics_api_work',load_us:3000,load_label:'其他图形接口',remaining_members:['glFlush','glDrawArrays'],calls:2}]};
+const groupedRows=ctx.frameAttributionRows({frame_attribution:{...ledger,functions:[grouped]}});
+assert.equal(groupedRows.length,2);
+assert.equal(groupedRows[0].traceBinding.fn.execution_call_indices.join(','),'11');
+assert.equal(groupedRows[1].traceBinding.fn.execution_call_indices.join(','),'13,17');
+assert.equal(groupedRows[1].traceBinding.fn.execution_windows_us[0][0],5000);
+assert.match(render([groupedRows[1]]),/负载明细（2 项）.*glFlush.*glDrawArrays/s);
+assert(!render([groupedRows[1]]).includes('glFinish'));
+const newItem={target:{frame_attribution:{...ledger,functions:[{...fn,name:'lcom',load_label:'lcom'}]},
+  frame_attribution_difference:{status:'new_frame'}},baseline_match:{matched:false}};
+assert.equal(ctx.displayedFrameRows(newItem)[0].root_cause,'高负载·新增lcom');

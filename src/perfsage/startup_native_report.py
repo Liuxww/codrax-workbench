@@ -146,13 +146,14 @@ def _mark_startup_running(view,finding,cause):
         entries.append(entry)
 
 
-def _mark_startup_blocking_explanations(view,finding):
+def _startup_blocking_marks(view,finding):
     from .analysis.impact import prioritize_conclusions
     from .vnext.native_preview_projection import _recorded_relation_matches,_saved_root_relations
     result=finding['result']
     investigation=result.get('sleep_investigation') or {}
     segments=investigation.get('segments',[])
-    if not segments or not finding.get('native_frame_explanations'):return
+    if not segments or not finding.get('native_frame_explanations'):return []
+    marks=[]
     explanations=prioritize_conclusions(finding['native_frame_explanations'],preserve_primary=False)
     for explanation in explanations:
         if explanation.get('status','supported')!='supported':continue
@@ -170,8 +171,8 @@ def _mark_startup_blocking_explanations(view,finding):
             for edge in edges:
                 mark={key:edge[key] for key in ('id','source_id','kind','source_thread','target_thread')}
                 mark.update(rank=None,label=explanation['root_cause'])
-                marks=view.setdefault('evidence_relation_marks',[])
                 if mark not in marks:marks.append(mark)
+    return marks
 
 
 def project(result):
@@ -226,15 +227,21 @@ def project(result):
         if first is not None:durations.setdefault('first_frame',(first-start)/1e6)
         complete=observation.get('complete_ns')
         if complete is None and row.get('complete_basis')=='external_Excel_interval_end':complete=end
-        from .vnext.legacy_report_adapter import _marked_frame_trace_window
+        from .vnext.legacy_report_adapter import _bind_display_main_key, _marked_frame_trace_window
+        from .vnext.native_preview_projection import _saved_root_relations, mark_raw_preview, native_preview_selection
         views=[]
         for finding in owned:
             if not finding.get('frame_trace_window'):continue
             raw=preview_window(finding['frame_trace_window'])
             context=dict(finding,result=dict(finding,frame_trace_window=raw))
-            marked=_marked_frame_trace_window(context,
-                finding.get('primary_conclusion') or {})
-            from .vnext.native_preview_projection import _saved_root_relations,mark_raw_preview
+            primary=finding.get('primary_conclusion') or {}
+            # A primary-only pass would discard native edges owned solely by
+            # supplementary explanations before their saved paths are read.
+            if native_preview_selection(raw) is not None:
+                marked=dict(raw)
+                _bind_display_main_key(marked,context)
+            else:
+                marked=_marked_frame_trace_window(context,primary) or raw
             causes=[dict(root_cause=c['title'],state_hypothesis=c['wait_root_causes'][0],rank=c['rank'],
                          root_cause_id=c['wait_root_causes'][0].get('mechanism'),status='supported',
                          trace_relation_refs=c['wait_root_causes'][0].get('trace_relation_refs'),
@@ -246,11 +253,17 @@ def project(result):
                 if verdict.get('mechanism')=='synchronous_wait' and not cause['trace_relation_refs']:
                     cause['trace_relation_refs']=_saved_root_relations(
                         raw,context,dict(verdict,mechanism='sleep_dependency'))
-            marked=mark_raw_preview(marked or raw,context,finding.get('primary_conclusion') or {},causes)
+            support=_startup_blocking_marks(marked,context)
+            # A reference without a title retains its exact edge without
+            # creating a numbered cause, focus region or additional impact.
+            owners=causes
+            if support:
+                owners=[*causes,dict(trace_relation_refs=support)]
+                marked=dict(marked,evidence_relation_marks=[*marked.get('evidence_relation_marks',[]),*support])
+            marked=mark_raw_preview(marked,context,primary,owners)
             shown={(c['rank'],c['root_cause']) for c in causes if c['root_cause']!='原因待确认'}
             marked['evidence_relation_marks']=[m for m in marked.get('evidence_relation_marks',[])
-                                               if (m['rank'],m['label']) in shown]
-            _mark_startup_blocking_explanations(marked,context)
+                                               if (m['rank'],m['label']) in shown or m in support]
             for cause in causes:
                 _mark_startup_running(marked,finding,cause)
             from .vnext.supply_preview_projection import project_supply_bands

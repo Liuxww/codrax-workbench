@@ -36,12 +36,22 @@ def event_label(event):
     return trace_endpoint_label(meaning, event.get('trace_point'))
 
 
+def _ranked_work(detail, new):
+    for row in detail.get('functions' if new else 'function_changes', ()):
+        if row.get('frame_entry'):
+            continue
+        if 'load_parts' in row:
+            for part in row['load_parts']:
+                yield dict(part, role=row['role'])
+        else:
+            yield row
+
+
 def issue_deltas(detail, new):
     """Project exclusive native changes before the per-frame example limit."""
     signed = Counter()
-    for row in detail.get('functions' if new else 'function_changes', ()):
-        if not row.get('frame_entry'):
-            signed['load', row['role'], row['name']] += row['load_us' if new else 'delta_us']
+    for row in _ranked_work(detail, new):
+        signed['load', row['role'], row['name']] += row['load_us' if new else 'delta_us']
     for row in detail.get('lock_groups' if new else 'lock_changes', ()):
         signed[('lock', row['role'], *row['lock_group'])] += row['duration_us' if new else 'delta_us']
     return [[*key, us] for key, us in signed.items() if us]
@@ -59,12 +69,10 @@ def issue_operands(target, baseline, delta):
         if detail:
             entry['detail'] = detail
     format_point = None
-    for row in (target.get('functions', ()) if new else delta.get('function_changes', ())):
-        if row.get('frame_entry'):
-            continue
+    for row in _ranked_work(target if new else delta, new):
         role, name = row['role'], row['name']
         points = row.get('trace_points_us' if new else 'target_trace_points_us') or row.get('baseline_trace_points_us') or {}
-        point = next(iter(points)) if len(points)==1 else name
+        point = row.get('load_label') or (next(iter(points)) if len(points)==1 else name)
         if (row.get('specialty') or '').startswith(('gc_', 'shader_')) or re.search(r'[0-9]|<number>|(?:^|:)Et:', point):
             if format_point is None:
                 from .ledger_overview import load_point_formatter
