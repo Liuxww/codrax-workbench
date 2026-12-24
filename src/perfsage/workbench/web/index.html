@@ -110,7 +110,7 @@
             <h2>资源工坊</h2>
             <span id="studio-time"></span>
             <a href="#studio-orders">在办任务</a><a href="#studio-work">工作区</a><a id="studio-rest-link" href="#studio-rest" hidden>休息区</a>
-            <a href="#cluster-efficiency">分析效率</a><a href="#cluster-machines">计算节点</a>
+            <a href="#cluster-machines">计算节点</a>
           </div>
           <div id="studio">
             <div class="studio-head">
@@ -126,6 +126,11 @@
               <div id="studio-orders">
                 <h3>在办分析任务 <span id="studio-checked"></span></h3>
                 <div id="studio-jobs">正在读取…</div>
+                <details class="studio-throughput">
+                  <summary id="studio-completed">正在读取完成量…</summary>
+                  <div id="cluster-performance"></div>
+                  <div id="cluster-performance-status" role="status"></div>
+                </details>
               </div>
               <div class="storage-wall">
                 <div class="storage-caption"><strong>存储柜</strong><span id="storage-stamp">正在采集…</span></div>
@@ -293,8 +298,6 @@
             </div>
           </div>
           <p class="speed-help">关闭后停止接收新调查，进行中的调查结束后移入休息区。开启后可继续接收待执行的调查。分析速度按实际调用统计，最近一次的速度不计作当前集群吞吐量。</p>
-          <h2 id="cluster-efficiency">整体分析效率</h2><p id="cluster-performance-status" role="status">正在读取实测指标…</p><div id="cluster-performance" class="cluster-summary"></div>
-          <p class="muted">任务大小不同，任务数和工作单元数不能直接换算 Trace 处理速度。未接入完整 Trace 计数时不估算 Trace/h。</p>
           <h2 id="cluster-machines">计算节点</h2>
           <p id="cluster-status" role="status">正在读取集群状态…</p>
           <div id="cluster-summary" class="cluster-summary"></div>

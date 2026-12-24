@@ -20,6 +20,9 @@ const context=vm.createContext({console,Date,Number,Map,Set,Math,encodeURICompon
     return response;
   }});
 const source=fs.readFileSync('src/perfsage/workbench/web/app.js','utf8');
+const html=fs.readFileSync('src/perfsage/workbench/web/index.html','utf8');
+assert.doesNotMatch(html,/整体分析效率|cluster-efficiency/);
+assert.match(html.match(/<aside class="studio-side">[\s\S]*?<\/aside>/)[0],/id="studio-jobs"[\s\S]*id="studio-completed"[\s\S]*id="cluster-performance"[\s\S]*id="studio-storage"/);
 vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf('function updateAssistantScrollButton')),context);
 (async()=>{
   await vm.runInContext('loadClusterNodes()',context);
@@ -40,13 +43,17 @@ vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf
     cluster:{workers_reserved:8,stages:[{stage:'trace-analysis',per_minute:.4}]}};
   await vm.runInContext('loadClusterPerformance()',context);
   const performance=texts($('cluster-performance')).join(' ');
-  assert.match(performance,/3 任务\/h/);assert.match(performance,/0.40 单元\/分钟/);assert.match(performance,/近一小时平均执行耗时 120.0 秒/);
+  assert.equal($('studio-completed').textContent,'近一小时完成 3 个任务');
+  assert.doesNotMatch(performance,/运行中分析|等待中分析/);
+  assert.match(performance,/0.40 单元\/分钟/);assert.match(performance,/近一小时平均执行耗时 120.0 秒/);
   assert.match($('cluster-performance-status').textContent,/Trace 处理速度未采集/);
   response={console:{running:2,waiting:0,jobs_per_hour:0,average_execution_seconds:null,
     last_completed_execution:{finished_at:100,execution_seconds:85},partial:0,failed:0,cancelled:0},cluster:null,cluster_available:false};
   await vm.runInContext('loadClusterPerformance()',context);
   const quiet=texts($('cluster-performance')).join(' ');
-  assert.match(quiet,/等待中分析 0.*近一小时完成 0 任务\/h.*最近完成任务耗时 85.0 秒/);
+  assert.equal($('studio-checked').textContent,'2 个运行中 · 0 个等待中');
+  assert.equal($('studio-completed').textContent,'近一小时完成 0 个任务');
+  assert.match(quiet,/最近完成任务耗时 85.0 秒/);
   assert.match($('cluster-performance-status').textContent,/近一小时暂无执行耗时样本/);
   for(const [hour,phase] of [[0,'night'],[6,'dawn'],[8,'day'],[17,'dusk'],[20,'night']]) {
     context.studioLighting(hour);assert.equal($('studio').attrs['data-light'],phase);

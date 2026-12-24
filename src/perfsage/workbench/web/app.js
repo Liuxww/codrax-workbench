@@ -1403,7 +1403,8 @@ async function loadClusterPerformance(generation=state.generation,poll=false) {
     showStudioJobs(local,value.workbench_agent);
     const seconds=local.average_execution_seconds;
     const last=local.last_completed_execution;
-    const rows=[['运行中分析',local.running],['等待中分析',local.waiting],['近一小时完成',`${local.jobs_per_hour} 任务/h`]];
+    $('studio-completed').textContent=`近一小时完成 ${local.jobs_per_hour} 个任务`;
+    const rows=[];
     if(typeof seconds==='number') rows.push(['近一小时平均执行耗时',`${seconds.toFixed(1)} 秒`]);
     else if(last) rows.push(['最近完成任务耗时',`${last.execution_seconds.toFixed(1)} 秒`]);
     if(typeof local.trace_per_hour==='number') rows.push(['Trace 处理速度',`${local.trace_per_hour} 份/h`]);
@@ -1411,12 +1412,13 @@ async function loadClusterPerformance(generation=state.generation,poll=false) {
       rows.push(['集群 Worker 占用',value.cluster.workers_reserved]);
       for(const stage of value.cluster.stages) rows.push([({'trace-analysis':'Trace 工作单元','result-assembly':'报告汇总','frame-deepening':'深入调查'})[stage.stage]||'计算单元',`${stage.per_minute.toFixed(2)} 单元/分钟`]);
     }
-    for(const [title,text] of rows) {const card=node('div',undefined,'cluster-stat');card.append(node('span',title),node('strong',String(text)));box.append(card);}
+    for(const [title,text] of rows) {const row=node('div');row.append(node('span',title),node('strong',String(text)));box.append(row);}
     const timing=typeof seconds==='number'?'':last?`近一小时暂无执行耗时样本。最近一次已完成任务于 ${new Date(last.finished_at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})} 完成。`:'暂无已完成任务的执行耗时记录。';
-    $('cluster-performance-status').textContent=`控制台分析任务：近一小时失败 ${local.failed}、取消 ${local.cancelled}。${timing}执行耗时含重试、不含排队。${typeof local.trace_per_hour==='number'?'':'Trace 处理速度未采集。'}${value.cluster?`集群单元速度采用最近五分钟固定窗口。旧提交中 ${value.cluster.unrecorded_commits||0} 份缺少时间记录，未纳入速度统计。`:value.cluster_available===false?'集群效率指标尚未接入或暂不可读。':'集群效率指标暂不可读。'}`;
+    $('cluster-performance-status').textContent=`近一小时失败 ${local.failed}、取消 ${local.cancelled}。${timing}执行耗时含重试、不含排队。${typeof local.trace_per_hour==='number'?'':'Trace 处理速度未采集。任务数和工作单元数不能换算为 Trace 处理速度。'}${value.cluster?`集群单元速度采用最近五分钟固定窗口。旧提交中 ${value.cluster.unrecorded_commits||0} 份缺少时间记录，未纳入速度统计。`:value.cluster_available===false?'集群效率指标尚未接入或暂不可读。':'集群效率指标暂不可读。'}`;
   } catch(error) {if(generation===state.generation) {
     showStudioRoles(null,null);
     $('studio-checked').textContent='读取失败，已有数据可能过期';
+    $('studio-completed').textContent='完成量暂不可用';
     $('cluster-performance-status').textContent='效率指标读取失败，已有展示可能已过期。';
   }}
   finally {clusterPerformancePending=false;}
