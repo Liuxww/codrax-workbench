@@ -24,6 +24,33 @@ assert.deepEqual(target.evidence_events.map(e=>[e.rank,e.id,e.thread_id,e.ranges
   [2,'wait',10,[{start_ms:1,end_ms:1.2},{start_ms:3.5,end_ms:4}]],
   [3,'io',10,[{start_ms:4,end_ms:5}]]]);
 assert.deepEqual(target.tracks,tracks);
+// The first callback in a group may be absent from the bounded preview.
+// Only the exact contributing calls can stand in for the group's example name.
+const callback='TimerCallback CallbackInfo address:0x01';
+const callbacks={...w,tracks:[tracks[0],{...tracks[1],events:[
+  {id:'outer',source_call_index:6,name:callback,start_ms:0,end_ms:1,depth:0},
+  {id:'second',source_call_index:8,name:callback.replace('01','02'),start_ms:.2,end_ms:.5,depth:1},
+  {id:'third',source_call_index:9,name:callback.replace('01','03'),start_ms:.5,end_ms:.9,depth:1}]}]};
+const group={thread_id:10,raw_name:callback,execution_windows_us:[[1000,1200],[1200,1500],[1500,1900]],
+  execution_call_indices:[7,8,9]};
+const locate=(view,fn)=>api.attributionWindow(view,{frame_attribution:book},[row('load',{fn})]);
+const missing=locate({...w,tracks:[tracks[0]]},group);
+assert.deepEqual(missing.evidence_events,[]);
+assert.equal(missing.evidence_causes[0].unlocated,true);
+assert.match(api.renderEvidence({target:missing},'target'),/未定位原始事件/);
+const located=locate(callbacks,group);
+assert.deepEqual(located.evidence_events.map(m=>[m.id,m.ranges]),[
+  ['second',[{start_ms:.2,end_ms:.5}]],['third',[{start_ms:.5,end_ms:.9}]]]);
+assert.ok(located.evidence_events.every(m=>!m.label.includes('0x01')));
+const callbackHtml=api.renderEvidence({target:located},'target');
+assert.deepEqual([...callbackHtml.matchAll(/data-frame-trace-evidence-range="([^"]+)"/g)].map(m=>m[1]),['second','third']);
+const foreign={...callbacks,tracks:[tracks[0],{...callbacks.tracks[1],source_id:'host'},
+  {...callbacks.tracks[1],thread_id:20}]};
+assert.deepEqual(locate(foreign,group).evidence_events,[]);
+const threadOnly=api.attributionWindow(w,{frame_attribution:{...book,trace_ranges_us:[['load','main',10,1000,1600]]}},
+  [row('load',{role:'main'})]);
+assert.deepEqual(threadOnly.evidence_events.map(m=>m.id),['run']);
+assert.deepEqual(locate(w,{thread_id:10,raw_name:callback,execution_windows_us:[[1000,1500]]}).evidence_events,[]);
 // A call may lose the CPU several times. Keep exclusive evidence but outline each invocation once.
 const split={...w,tracks:[tracks[0],{...tracks[1],events:[...tracks[1].events,
   {id:'again',name:'work',start_ms:2,end_ms:6,depth:0}]}]};
@@ -58,6 +85,44 @@ assert.deepEqual(selected.tracks.map(t=>t.thread_id),[10,10,11,22]);
 assert.deepEqual(selected.relations.map(r=>r.id),['b']);
 assert.deepEqual(api.attributionWindow(context,{frame_attribution:book},[]).tracks.map(t=>t.thread_id),[10,10,11]);
 assert.equal(context.tracks.length,6);
+// The intermediate thread has no exclusive TOP amount. Removing it breaks
+// both recorded arrows from the worker to the waiting application.
+const relay={...extra(20,'dependency'),events:[
+  {name:'Sleep',id:'relay-wait',start_ms:1,end_ms:2},
+  {name:'Running',id:'relay-run',start_ms:2,end_ms:4}]};
+const upstream={...extra(22,'dependency'),events:[{name:'Running',id:'work-run',start_ms:1,end_ms:2}]};
+const wake=(id,from,to,ms,lines)=>({id,kind:'wakeup',source_id:'guest',
+  source_thread:String(from),target_thread:String(to),source_ms:ms,target_ms:ms,
+  wait_start_ns:2000000,source_lines:lines});
+const chain={...context,tracks:[...tracks,relay,upstream,extra(21,'dependency')],
+  relations:[wake('end',20,10,4,[1,2]),wake('start',22,20,2,[3,4]),wake('noise',21,10,5,[5,6])],
+  preview_selection:{...context.preview_selection,relation_ids:['start','end','noise']}};
+const path=[2000,3000,[10,20,1,2],[20,22,3,4]];
+const blocked=(view,paths)=>api.attributionWindow(view,{frame_attribution:{...book,
+  entry_blockers:{sleep:[{...worker,intervals_us:[[2000,3000]],wake_paths:paths}]},
+  trace_ranges_us:[['sleep','running',22,2000,3000,10]]}},
+  [rows[0],row('sleep',{worker,part:'blocker_load'})]);
+for(const paths of [[path],undefined]){
+  const projected=blocked(chain,paths);
+  assert.deepEqual(projected.relations.map(e=>e.id),['end','start']);
+  assert.deepEqual(projected.tracks.map(t=>t.thread_id),[10,10,20,22]);
+  const svg=render(projected);
+  assert.equal((svg.match(/marker-end=/g)||[]).length,2);
+  assert.equal((svg.match(/data-frame-trace-relation-cause="2"/g)||[]).length,2);
+}
+assert.equal(blocked(chain,[[3000,4000,...path.slice(2)]]).relations.length,0);
+assert.equal(blocked({...chain,preview_selection:{...chain.preview_selection,relation_ids:['end']}},[path]).relations.length,0);
+assert.equal(blocked({...chain,relations:[chain.relations[0],{...chain.relations[1],source_id:'host'}]},[path]).relations.length,0);
+const unavailable=blocked({...chain,relations:[chain.relations[0],
+  {...chain.relations[1],target_anchor_status:'unavailable'}]},[path]);
+assert.match(render(unavailable),/唤醒链未完整定位/);
+assert.doesNotMatch(render(unavailable),/marker-end=/);
+const lock={thread_id:10,lock_group:['java','View'],intervals_us:[[2000,3000]],
+  leader:{...worker,mechanism:'load'}};
+const lockView=api.attributionWindow(chain,{frame_attribution:{...book,
+  entry_blockers:{lock:[{...worker,wake_paths:[path]}]},
+  trace_ranges_us:[['lock','running',22,2000,3000,10]]}},[row('lock',{lock})]);
+assert.equal((render(lockView).match(/data-frame-trace-relation-cause="1"/g)||[]).length,2);
 const harmony=(domain,observed_renderer)=>api.attributionWindow(context,{frame_attribution:{
   ...book,platform:'harmony',domain,observed_renderer}},[]).tracks.map(t=>t.thread_id);
 assert.deepEqual(harmony('ui'),[10,10]);

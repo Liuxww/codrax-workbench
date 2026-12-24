@@ -1760,7 +1760,8 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         const Value& dependency_graph,const ControlView& control,
         std::size_t visible_thread_limit=std::numeric_limits<std::size_t>::max(),
         const WindowPreviewSeeds* content_seeds=nullptr,const std::string& source_id={},
-        const Value* conclusions=nullptr,const std::map<I,std::set<I>>* evidence_calls=nullptr) {
+        const Value* conclusions=nullptr,const std::map<I,std::set<I>>* evidence_calls=nullptr,
+        const Value* ledger=nullptr) {
     Array tracks,relations,content_marks;I observed=0,emitted=0,relation_count=0,unavailable_relations=0;
     tracks.reserve(participants.size()*2);
     bool truncated=false,coverage_complete=true;std::set<I> visible,base_threads;
@@ -1792,9 +1793,36 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
     // These are already-proven scoped edges, not a new wake-chain search.
     // Graph ends may be clipped: resolve the actual recorded wake before
     // presenting an instant. A clipped wait end is never a synthetic wake.
-    // Display admission favors the root wait path over deeper context. The
-    // source graph and solver retain their original order and priorities.
     std::vector<const Value*> proof_edges;
+    // A ledger TOP can have a different blocker from the original conclusion.
+    // Resolve its recorded hops through the same bounded Store lookup below.
+    Array ledger_edges;
+    if(ledger) {
+        // Admit routes round-robin across eligible contributors. Sorting all
+        // hops by depth can spend the 64 slots on repeated intermediate wakes.
+        std::vector<const Array*> paths;
+        std::size_t rounds=0;
+        for(const auto* group:{"sleep","d","lock"})
+            for(const auto& peer:value_array(member(member(*ledger,"entry_blockers"),group))) {
+                const auto& routes=value_array(member(peer,"wake_paths"));
+                if(routes.empty())continue;
+                paths.push_back(&routes);
+                rounds=std::max(rounds,routes.size());
+            }
+        std::set<std::tuple<I,I,I,I>> seen;
+        for(std::size_t n=0;n<rounds;++n)for(const auto* routes:paths) {
+            if(n>=routes->size())continue;
+            check_cancel(control);
+            const auto& route=(*routes)[n].items();
+            for(std::size_t i=2;i<route.size();++i) {
+                const auto& ref=route[i].items();
+                if(!seen.emplace(ref[0].integer(),ref[1].integer(),ref[2].integer(),ref[3].integer()).second)continue;
+                ledger_edges.emplace_back(Object{{"wakee_tid",ref[0]},{"waker_tid",ref[1]},
+                    {"source_lines",Array{ref[2],ref[3]}}});
+            }
+        }
+        for(const auto& edge:ledger_edges)proof_edges.push_back(&edge);
+    }
     for(const auto& edge:value_array(member(dependency_graph,"edges"))) {
         check_cancel(control);proof_edges.push_back(&edge);
     }
@@ -1802,7 +1830,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         const I depth=value_int(member(edge,"depth"),-1);
         return depth>=0?depth:std::numeric_limits<I>::max();
     };
-    std::stable_sort(proof_edges.begin(),proof_edges.end(),[&](const Value* a,const Value* b){
+    std::stable_sort(proof_edges.begin()+ledger_edges.size(),proof_edges.end(),[&](const Value* a,const Value* b){
         return display_depth(*a)<display_depth(*b);
     });
     check_cancel(control);
@@ -2033,14 +2061,38 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 }
             }
         }
-        observed+=I(candidates.size());
         const bool complete_render=value_text(raw.at("thread_role"))=="render";
+        // The bounded RS context may already have dropped a contributing call.
+        // Reuse the ledger's own Store positions and retain the same stack budget.
+        std::set<I> representatives,contributors;
+        if(ledger&&!complete_render)for(const auto& fn:value_array(member(*ledger,"functions"))) {
+            if(fn.at("thread_id").integer()!=local.tid||value_bool(member(fn,"frame_entry"))||
+               fn.at("load_us").integer()<ledger->at("impact_threshold_us").integer())continue;
+            I longest=0,representative=-1;
+            const auto& calls=fn.at("execution_call_indices").items();
+            const auto& ranges=fn.at("execution_windows_us").items();
+            for(std::size_t j=0;j<calls.size();++j) {
+                const I id=calls[j].integer();
+                const auto& span=ranges[j].items();
+                const I duration=span[1].integer()-span[0].integer();
+                if(duration>longest){longest=duration;representative=id;}
+                if(!contributors.insert(id).second||candidates.count(id))continue;
+                for(I i=id;i>=0&&!candidates.count(i);i=functions[std::size_t(i)].parent) {
+                    include_call(i);
+                    if(!candidates.count(i))break;
+                }
+            }
+            if(representative>=0)representatives.insert(representative);
+        }
+        observed+=I(candidates.size());
         const bool limit=!complete_render&&candidates.size()>80;
         std::set<I> limited;
         if(limit) {
             std::vector<I> ranked(candidates.begin(),candidates.end());
             std::stable_sort(ranked.begin(),ranked.end(),[&](I a,I b){
                 if(pinned.count(a)!=pinned.count(b))return bool(pinned.count(a));
+                if(representatives.count(a)!=representatives.count(b))return bool(representatives.count(a));
+                if(contributors.count(a)!=contributors.count(b))return bool(contributors.count(a));
                 const auto& x=functions[std::size_t(a)];const auto& y=functions[std::size_t(b)];
                 const auto dx=std::min(scope.end_ns,x.end())-std::max(scope.start_ns,x.start());
                 const auto dy=std::min(scope.end_ns,y.end())-std::max(scope.start_ns,y.start());
@@ -2231,7 +2283,8 @@ void publish_card_preview(const SourceSet& sources,Value& finding,const ControlV
         participants.emplace_back(std::move(local),std::move(evidence));
     }
     auto preview=frame_preview(*source.store,window,tracks,participants,input.at("graph"),control,
-        std::numeric_limits<std::size_t>::max(),nullptr,input.at("source_id").text(),&input);
+        std::numeric_limits<std::size_t>::max(),nullptr,input.at("source_id").text(),&input,nullptr,
+        &member(finding,"frame_attribution"));
     finish_frame_preview(preview,value_bool(input.at("complete")),std::move(input["frame_links"]));
     finding["frame_trace_window"]=std::move(preview);
 }
@@ -5113,15 +5166,18 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             preview_scope.end_ns=std::max(preview_scope.end_ns,part.first.end_ns);
         }
         auto graph=evidence_only?Value():conclusion_preview_graph(projected.finding,scope.tid,control,&preview_component_bindings);
-        if(defer_preview) {
-            Value input=Object{{"source_index",I(scope.source_index)},{"source_id",source.descriptor.at("source_id")},
-                {"thread_id",scope.tid},{"start_ns",preview_scope.start_ns},{"end_ns",preview_scope.end_ns},
-                {"complete",trace_window_complete},{"hypotheses",Array{}}};
+        Value input=Object{{"hypotheses",Array{}}};
+        if(!evidence_only) {
             // Capture pre-validation IO pins, not a later, possibly suppressed verdict.
             for(const auto& cause:value_array(projected.finding.at("hypotheses")))
                 if(value_text(member(cause,"mechanism"))=="io_blocking")
                     input["hypotheses"].push(Object{{"mechanism","io_blocking"},{"status",member(cause,"status")},
                         {"thread_id",member(cause,"thread_id")}});
+        }
+        if(defer_preview) {
+            input["source_index"]=I(scope.source_index);input["source_id"]=source.descriptor.at("source_id");
+            input["thread_id"]=scope.tid;input["start_ns"]=preview_scope.start_ns;input["end_ns"]=preview_scope.end_ns;
+            input["complete"]=trace_window_complete;
             for(std::size_t i=0;i<preview_participants.size();++i) {
                 const auto& part=preview_participants[i];auto& track=tracks[i];
                 track["_start"]=part.first.start_ns;track["_end"]=part.first.end_ns;
@@ -5136,17 +5192,6 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             input["tracks"]=std::move(tracks);input["graph"]=std::move(graph);
             input["frame_links"]=std::move(frame_links);
             projected.finding["_card_preview"]=std::move(input);
-        } else if(!evidence_only) {
-            auto preview=frame_preview(*source.store,preview_scope,tracks,preview_participants,graph,control,
-                content_preview_audit.null()?std::numeric_limits<std::size_t>::max():8,
-                content_preview_audit.null()?nullptr:&content_seeds,value_text(source.descriptor.at("source_id")),&projected.finding);
-            if(!content_preview_audit.null()) {
-                qualify_preview_source(preview,value_text(source.descriptor.at("source_id")));
-                preview["content_preview_audit"]=content_preview_audit;preview["threads_truncated"]=content_seeds.threads_truncated;
-                preview["truncated"]=value_bool(preview.at("truncated"))||content_seeds.threads_truncated;
-            }
-            finish_frame_preview(preview,trace_window_complete,std::move(frame_links));
-            projected.finding["frame_trace_window"]=std::move(preview);
         }
         type_stage="frame_causal_function_projection";
         const I top=function_order[0];
@@ -5224,6 +5269,19 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 finding_projection::project_page_scheduler(projected.finding,control);
                 if(!switches.empty())ledger["scheduler"]=std::move(switches);
             }
+        }
+        if(!defer_preview&&!evidence_only) {
+            auto preview=frame_preview(*source.store,preview_scope,tracks,preview_participants,graph,control,
+                content_preview_audit.null()?std::numeric_limits<std::size_t>::max():8,
+                content_preview_audit.null()?nullptr:&content_seeds,value_text(source.descriptor.at("source_id")),&input,
+                nullptr,&member(projected.finding,"frame_attribution"));
+            if(!content_preview_audit.null()) {
+                qualify_preview_source(preview,value_text(source.descriptor.at("source_id")));
+                preview["content_preview_audit"]=content_preview_audit;preview["threads_truncated"]=content_seeds.threads_truncated;
+                preview["truncated"]=value_bool(preview.at("truncated"))||content_seeds.threads_truncated;
+            }
+            finish_frame_preview(preview,trace_window_complete,std::move(frame_links));
+            projected.finding["frame_trace_window"]=std::move(preview);
         }
         if(direct_frame&&!projected.finding.at("aosp_frame_context_components").null()) {
             // The parent preview has consumed the admitted component paths.

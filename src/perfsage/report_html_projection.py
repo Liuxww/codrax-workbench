@@ -175,8 +175,8 @@ def project_frame_fields(item):
         causes = value.get('analysis_results')
         window = evidence.get(side) if isinstance(evidence, dict) else None
         info = frame_information(value, window=window)
+        ledger = (info or {}).get('frame_attribution') or {}
         if info:
-            ledger = info.get('frame_attribution') or {}
             if ledger:
                 ledger = info['frame_attribution'] = display_ledger(ledger)
             if ledger.get('sparse_work'):
@@ -198,7 +198,11 @@ def project_frame_fields(item):
             if isinstance(causes, list) and all(isinstance(row, dict) for row in causes):
                 causes, compact = merge_component_build(causes, window, item.get('key_evidence') or ())
             compact = compact_dense_marks(compact)
-            if isinstance(causes, list) and all(isinstance(row, dict) for row in causes):
+            # Legacy IO compaction selects up to three thread pairs by decision
+            # rank. A displayed ledger path may depend on a different relay.
+            has_paths = any(peer.get('wake_paths') for peers in ledger.get('entry_blockers', {}).values()
+                            for peer in peers)
+            if not has_paths and isinstance(causes, list) and all(isinstance(row, dict) for row in causes):
                 compact = compact_dependency_io(causes, compact)
             if compact is not window:
                 if windows is evidence:

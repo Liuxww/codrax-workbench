@@ -57,6 +57,8 @@ struct InversionEvidence {
     }
 };
 struct Worker {
+    struct WakePath {I start,end;std::vector<const Value*> edges;};
+    std::vector<WakePath> wake_paths;
     InversionEvidence inversion;
     I depth=0;
     std::vector<Span> running,exclusive,responsibility,delegated;
@@ -576,6 +578,7 @@ void visit_states(const facts::Store& store,I tid,I start,I end,Visitor visit) {
 
 struct Contribution {
     I a,b,tid;
+    const Value* edge;
 };
 void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* locked,
           bool uninterruptible) {
@@ -650,9 +653,10 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
             if((state!="sleep"&&state!="d")||edge.at("waker_tid").integer()<=0)continue;
             if(edge.at("wakee_tid").integer()==p.tid&&(state=="d")!=uninterruptible)continue;
             I lo=std::max(a,edge.at("start_ns").integer()),hi=std::min(b,edge.at("end_ns").integer());
-            if(lo<hi)children[edge.at("wakee_tid").integer()].push_back({lo,hi,edge.at("waker_tid").integer()});
+            if(lo<hi)children[edge.at("wakee_tid").integer()].push_back({lo,hi,edge.at("waker_tid").integer(),&edge});
         }
         std::vector<I> path;
+        std::vector<const Value*> hops;
         const auto traverse=[&](auto&& self,I tid,I l,I u)->void {
             book.poll();
             path.push_back(tid);
@@ -673,21 +677,28 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
             for(std::size_t i=1;i<cuts.size();++i) {
                 I x=cuts[i-1],y=cuts[i],us=y/1000-x/1000;
                 if(!us)continue;
-                I next=0;
+                I next=0;const Value* hop=nullptr;
                 for(const auto& e:edges)if(e.a<=x&&e.b>=y) {
                     if(next&&next!=e.tid){next=-1;break;}
-                    next=e.tid;
+                    next=e.tid;hop=e.edge;
                 }
                 const bool conflict=next<0||std::find(path.begin(),path.end(),next)!=path.end();
                 if(tid!=p.tid&&next&&!conflict)book.workers[branch].delegated.emplace_back(x,y);
                 if(conflict)amounts[next<0?"ambiguous":"cycle"]+=us;
                 // The same-frame overlap was already delegated before entering wait().
                 // A participant can still be a real blocker outside that interval.
-                else if(next)self(self,next,x,y);
+                else if(next) {
+                    hops.push_back(hop);
+                    self(self,next,x,y);
+                    hops.pop_back();
+                }
                 else if(tid==p.tid)residual(x,y,truncated?"truncated":"unresolved");
                 else {
                     auto& worker=book.workers[branch];
                     worker.exclusive.emplace_back(x,y);
+                    // Save the same unambiguous route that paid this interval.
+                    // Graph records belong to the participant until projection.
+                    worker.wake_paths.push_back({x/1000,y/1000,hops});
                     if(!context.empty())worker.contexts[context]+=us;
                     visit_states(book.store,tid,x,y,[&](const facts::State* s,I left,I right){
                         I t=right/1000-left/1000;
@@ -960,7 +971,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     };
     std::sort(cuts.begin(),cuts.end(),[](const Cut& a,const Cut& b){return std::tie(a.stamp,a.begin)<std::tie(b.stamp,b.begin);});
     std::set<I,decltype(by_start)> active(by_start);
-    struct Group {I us=0,raw=0,count=0,partial=0,wall=0,line=0;bool wrapper=false,entry=false;std::string original,example_path;FrameWorkTag tag;Amounts leaves,points;std::set<std::string> transactions;SurfaceDraws draws;Array ranges;};
+    struct Group {I us=0,raw=0,count=0,partial=0,wall=0,line=0;bool wrapper=false,entry=false;std::string original,example_path;FrameWorkTag tag;Amounts leaves,points;std::set<std::string> transactions;SurfaceDraws draws;Array ranges,call_indices;};
     std::map<std::tuple<std::string,std::string,std::string>,Group> groups;
     BuildItems builds;
     std::set<I> counted;
@@ -1009,9 +1020,13 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 if(tag)stage=tag->id;
                 auto& g=groups[{stage,tag?tag->id:semantic_name(fn.name()),""}];
                 if(us>0){
-                    if(!g.ranges.empty()&&g.ranges.back().items()[1].integer()==cursor/1000)
+                    // Adjacent invocations may share a semantic name but own distinct slices.
+                    if(!g.ranges.empty()&&g.call_indices.back().integer()==id&&g.ranges.back().items()[1].integer()==cursor/1000)
                         g.ranges.back().items()[1]=cut.stamp/1000;
-                    else g.ranges.emplace_back(Array{cursor/1000,cut.stamp/1000});
+                    else {
+                        g.ranges.emplace_back(Array{cursor/1000,cut.stamp/1000});
+                        g.call_indices.emplace_back(id);
+                    }
                 }
                 g.wrapper=wrapper;
                 if(!g.line&&!tag)g.entry=p.frame_entries.count(ev.calls.data[9*owner+6])!=0;
@@ -1049,6 +1064,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
             {"calls",g.count},{"clipped_calls",g.partial},{"inclusive_wall_us",g.wall}});
         functions.back()["thread_id"]=p.tid;
         functions.back()["execution_windows_us"]=std::move(g.ranges);
+        functions.back()["execution_call_indices"]=std::move(g.call_indices);
         if(!g.tag.id.empty()) {
             auto& result=functions.back();
             if(auto proof=p.proof.find(g.tag.id);proof!=p.proof.end())result["condition_evidence"]=proof->second;
@@ -1595,6 +1611,39 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     }
     const auto& investigation=get(finding,"sleep_investigation");
     const I threshold=scoped_impact_threshold(scope)/1000;
+    // Preserve the paths for eligible single-frame rows, including individual
+    // members of pooled workers. The report selects the final displayed ranks.
+    std::set<Branch> preview_workers;
+    for(const auto& group:wait_rows)for(const auto& row:rows(group.second)) {
+        if(row.at("impact_us").integer()<threshold)continue;
+        const auto add=[&](const Value& peer) {
+            preview_workers.emplace(group.first,Instance{peer.at("thread_id").integer(),peer.at("incarnation").integer()},
+                peer.at("waiting_thread_id").integer());
+        };
+        const auto& members=rows(get(row,"members"));
+        if(members.empty())add(row);else for(const auto& peer:members)add(peer);
+    }
+    for(const auto& lock:lock_groups) {
+        const auto& leader=lock.at("leader");
+        if(!leader.null()&&lock.at("duration_us").integer()>=threshold)
+            preview_workers.emplace("lock",Instance{leader.at("thread_id").integer(),leader.at("incarnation").integer()},
+                lock.at("thread_id").integer());
+    }
+    for(auto& [entry,ranked]:entry_ranking)for(auto& peer:ranked.items()) {
+        const Branch key{entry,{peer.at("thread_id").integer(),peer.at("incarnation").integer()},
+            peer.at("waiting_thread_id").integer()};
+        if(!preview_workers.count(key))continue;
+        Array paths;
+        for(const auto& route:book.workers.at(key).wake_paths) {
+            Array path{route.start,route.end};
+            for(const auto* edge:route.edges) {
+                const auto& lines=edge->at("source_lines").items();
+                path.emplace_back(Array{edge->at("wakee_tid"),edge->at("waker_tid"),lines[0],lines[1]});
+            }
+            paths.emplace_back(std::move(path));
+        }
+        peer["wake_paths"]=std::move(paths);
+    }
     Array admitted;
     for(const auto& h:rows(get(finding,"hypotheses"))) {
         const auto mechanism=get(h,"mechanism").text();

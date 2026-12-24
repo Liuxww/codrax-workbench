@@ -386,7 +386,12 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const book=frame.frame_attribution||frame.frame_information?.frame_attribution;
     if(!book||!rows||startupSupport(w)||w.source_kind==='fence_window_cohort')return w;
     const origin=w.start_ns/1000,ranges=book.trace_ranges_us||[];
-    const events=[],causes=[],tracks=selectedPreview(w).tracks||[];
+    const preview=selectedPreview(w),events=[],causes=[],tracks=preview.tracks||[];
+    const wakes=(preview.relations||[]).filter(e=>e.kind==='wakeup'&&(e.source_id||w.source_id)===book.source_id);
+    const byWake=new Map(wakes.filter(e=>e.source_lines).map(e=>
+      [[e.target_thread,e.source_thread,...e.source_lines].join(':'),e]));
+    const wakeMarks=new Map();
+    let boundWakes=false;
     const ready=book.ready_ranges_us||(book.scheduler||[]).flatMap(s=>{
       if(s.parts_intervals_us)return s.parts_intervals_us.map(([p,l,r])=>[s.entry,p,s.thread_id,l,r]);
       const parts=Object.keys(s.parts_us||{});
@@ -398,22 +403,23 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       const cause={rank,title:row.root_cause,unlocated:true};
       causes.push(cause);
       if(!book.source_id||book.source_id!==w.source_id||!Number.isFinite(origin))continue;
-      const mark=(tid,spans,names,detail='',kind='state')=>{
+      const mark=(tid,spans,names,detail='',kind='state',byCall=null)=>{
         if(!spans.length||tid==null)return;
         for(const track of tracks){
           if(track.kind!==kind||track.thread_id!==tid||(track.source_id||w.source_id)!==book.source_id)continue;
           for(const e of track.events||[]){
-            if(!names.includes(e.name)||(e.source_id||w.source_id)!==book.source_id||
+            const intervals=byCall?byCall.get(e.source_call_index):names.includes(e.name)?spans:null;
+            if(!intervals||(e.source_id||w.source_id)!==book.source_id||
                 (e.thread_id??tid)!==tid||e.id==null)continue;
             const hits=[];
-            for(const [a,b] of spans){
+            for(const [a,b] of intervals){
               const start_ms=Math.max(0,e.start_ms,(a-origin)/1000);
               const end_ms=Math.min(w.duration_ms,e.end_ms,(b-origin)/1000);
               if(end_ms>start_ms)hits.push({start_ms,end_ms});
             }
             if(!hits.length)continue;
             events.push({id:e.id,thread_id:tid,source_id:book.source_id,refkind:e.refkind??track.refkind,single_frame:true,
-              label:[cause.title,detail].filter(Boolean).join(' · '),rank,ranges:hits});
+              label:[cause.title,byCall?e.name:detail].filter(Boolean).join(' · '),rank,ranges:hits});
             cause.unlocated=false;
           }
         }
@@ -447,13 +453,55 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         const intervals=spans.length?intersect(spans,bounds):bounds;
         if(spans.length)mark(tid,intervals,names,detail);
         if(!lockSpans)mark(waiter,intervals,group==='d'?['D']:['Sleep'],detail+(spans.length?'':' · 关联区间'));
+        const keepPath=path=>{
+          for(const edge of path){
+            if(!wakeMarks.has(edge))wakeMarks.set(edge,new Map());
+            wakeMarks.get(edge).set(rank,{id:edge.id,kind:edge.kind,source_id:book.source_id,
+              source_thread:edge.source_thread,target_thread:edge.target_thread,rank,label:cause.title});
+          }
+        };
+        if(owner.wake_paths){
+          boundWakes=true;
+          for(const [start,end,...refs] of owner.wake_paths){
+            if(!intervals.some(([a,b])=>a<end&&start<b))continue;
+            const path=refs.map(ref=>byWake.get(ref.join(':')));
+            if(path.every(e=>e&&e.source_anchor_status!=='unavailable'&&e.target_anchor_status!=='unavailable'))
+              keepPath(path);
+            else cause.incomplete_wake_path=true;
+          }
+        }else if(preview.preview_selection){
+          // Older cards saved only the selected wake records. Follow a unique
+          // continuous chain covering this contribution, never a nearby wake.
+          for(const [a,b] of intervals){
+            const path=[];
+            let current=String(tid),stamp=(b-origin)/1000;
+            while(current!==String(waiter)){
+              const next=wakes.filter(e=>String(e.source_thread)===current&&e.source_ms>=stamp&&!path.includes(e)&&
+                (e.wait_start_ns!=null?e.wait_start_ns<=a*1000:
+                  String(e.target_thread)===String(waiter)&&e.source_line!=null&&book.waits?.some(wait=>
+                    wait.entry===group&&wait.thread_id===waiter&&wait.source_lines?.[1]===e.source_line&&
+                    wait.start_us<=a&&wait.end_us>=b)));
+              if(next.length!==1)break;
+              path.push(next[0]);current=String(next[0].target_thread);stamp=next[0].target_ms;
+            }
+            if(current===String(waiter))keepPath(path);
+          }
+        }
       };
       if(fn){
         const tid=fn.thread_id??frame.scheduler_threads?.find(t=>[fn.role,'rs_'+fn.role].includes(t.role))?.thread_id;
         const calls=fn.execution_windows_us;
-        if(calls){
+        if(fn.execution_call_indices){
+          // A group can contain different addresses, component IDs or nested calls.
+          // Each exclusive span belongs to exactly one original invocation.
+          const byCall=new Map();
+          fn.execution_call_indices.forEach((id,i)=>{
+            if(!byCall.has(id))byCall.set(id,[]);
+            byCall.get(id).push(calls[i]);
+          });
+          mark(tid,calls,null,'','slice',byCall);
+        }else if(calls){
           mark(tid,calls,[fn.raw_name],fn.raw_name,'slice');
-          if(cause.unlocated)mark(tid,calls,['Running'],'函数执行区间');
         }else if(fn.raw_name){
           const matches=tracks.filter(t=>t.kind==='slice'&&t.thread_id===tid)
             .flatMap(t=>t.events).filter(e=>e.name===fn.raw_name);
@@ -503,8 +551,16 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         visible.add(String(t.thread_id??t.thread_key));
     }
     for(const cause of causes)for(const range of cause.ranges||[])visible.add(String(range.thread_id));
-    const relations=(w.relations||[]).filter(r=>visible.has(String(r.source_thread))&&visible.has(String(r.target_thread)));
-    return {...w,evidence_events:events,evidence_causes:causes,evidence_relation_marks:[],relations,
+    // A relay can transfer all of its time upstream and have no TOP of its own.
+    const relations=(preview.relations||[]).filter(r=>wakeMarks.has(r)||
+      ((!boundWakes||r.kind!=='wakeup')&&(r.source_id||w.source_id)===book.source_id&&
+        visible.has(String(r.source_thread))&&visible.has(String(r.target_thread))));
+    const relationMarks=[];
+    for(const [edge,marks] of wakeMarks){
+      visible.add(String(edge.source_thread));visible.add(String(edge.target_thread));
+      relationMarks.push(...marks.values());
+    }
+    return {...w,evidence_events:events,evidence_causes:causes,evidence_relation_marks:relationMarks,relations,
       main_thread_label:book.domain==='rs'?'RS 主线程':w.main_thread_label,
       tracks:tracks.filter(t=>visible.has(String(t.thread_id??t.thread_key))).map(t=>t.evidence_groups?{...t,evidence_groups:[]}:t),
       supply_bands:w.supply_bands?.filter(b=>visible.has(String(b.thread_id))).map(b=>b.label?b:{...b,label:'算力供给'})};
@@ -840,7 +896,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const supplyRanks=new Set((w.supply_bands||[]).filter(band=>band.schema==='saved-supply-band/1'&&!band.label&&
       String(band.source_id)===String(w.source_id)&&displayTracks.some(track=>track.kind==='state'&&
         String(track.thread_key)===String(band.thread_id))).map(band=>Number(band.rank)));
-    const legend=causes.length?causes.map(item=>`<span class="frame-trace-cause"><i style="border-color:${tone(Number(item.rank))}"></i><strong>${esc(item.rank)}. ${esc(item.title)}${supplyRanks.has(Number(item.rank))?' · 模型估算细条':item.range_only?' · \u89c2\u6d4b\u533a\u95f4':item.unlocated?' · \u672a\u5b9a\u4f4d\u539f\u59cb\u4e8b\u4ef6':''}</strong></span>`).join('')
+    const legend=causes.length?causes.map(item=>`<span class="frame-trace-cause"><i style="border-color:${tone(Number(item.rank))}"></i><strong>${esc(item.rank)}. ${esc(item.title)}${supplyRanks.has(Number(item.rank))?' · 模型估算细条':item.range_only?' · \u89c2\u6d4b\u533a\u95f4':item.unlocated?' · \u672a\u5b9a\u4f4d\u539f\u59cb\u4e8b\u4ef6':''}${item.incomplete_wake_path?' · 唤醒链未完整定位':''}</strong></span>`).join('')
       :`<span class="frame-trace-cause"><i></i><strong>${esc(w.evidence_cause||'关键证据')}</strong></span>`;
     const contextNote=w.io_context_compacted?' 依赖线程仅展示关键证据。':'';
     const footer=w.context_kind==='requested_window_raw_facts'?`${displayTracks.reduce((n,t)=>n+t.events.length,0)} 个原始事件 · ${renderedRelations?'展示 '+renderedRelations+' 条根因引用关系。':'根因未引用唤醒关系。'}${unlocatedRelations?' '+unlocatedRelations+' 条关系缺少可定位的事件端点。':''}${w.truncated||w.relations_truncated?' 已达到提取上限。':''}`:frameContext?`${displayTracks.reduce((n,t)=>n+t.events.length,0)} 个原始事件 · ${w.relations?.length?`展示 ${renderedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:'无已观测关联，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点。`:''}${w.truncated||w.relations_truncated?' 已达到提取上限。':''}`:`${w.source_kind==='fence_window_cohort'?'同轴展示已观测的绘帧、Buffer 提交与 PresentFence 等待；无打点不等于线程未活动。':w.relations?.length?`展示 ${displayedRelations.length-unlocatedRelations} 条主要关联（已提取 ${w.relations.length} 条）；点击连线看依据。`:w.focus_omitted_relations?'当前结论未引用被省略的线程关系，不绘制关联箭头。':'未取得可验证的线程关联事件，仅展示同期轨道，不绘制阻塞箭头。'}${unlocatedRelations?` ${unlocatedRelations} 条关联缺少可定位的事件端点，未绘制箭头。`:''}${unavailable?' 部分关联表不可用。':''}${w.truncated||w.relations_truncated?' 达到提取上限，图中证据不完整。':''}${w.focus_omitted_tracks||w.focus_omitted_relations?` 展示结论支撑、已观测流水线片段与相关唤醒，省略 ${w.focus_omitted_tracks} 条上下文轨道、${w.focus_omitted_relations} 条其他关系；未展示不代表已排除。`:''}${w.focus_unavailable?' 旧记录缺少结论标记，无法按结论过滤；上下文不作为根因证明。':''}${(w.pipeline_gaps||[]).map(gap=>' '+esc(gap)).join('')}`;

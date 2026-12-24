@@ -135,6 +135,14 @@ def test_dependency_io_reduces_repeated_wakes_before_serializing():
     assert [row['id'] for row in compact['relations']] == ['late', 'shared']
     assert compact['tracks'][1]['events'] == [dict(id='worker')]
     assert len(window['tracks'][1]['events']) == 2
+    # The frame ledger uses the earlier wake too. The legacy decision rank
+    # must not discard it or the worker's measured scheduler context.
+    window['relations'][0]['source_lines'] = [42, 45]
+    card['target']['frame_attribution'] = dict(entry_blockers=dict(
+        sleep=[dict(wake_paths=[[1000, 4000, [10, 20, 42, 45]]])]))
+    projected = project_frame_fields(card)['trace_evidence']['target']
+    assert projected['preview_selection']['relation_ids'] == ['early', 'late', 'shared']
+    assert len(projected['tracks'][1]['events']) == 2
 
 
 @pytest.mark.parametrize('storage',['inline','external','lazy'])
