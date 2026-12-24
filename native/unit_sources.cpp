@@ -3191,6 +3191,10 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             }
             // Application-frame markers never identify the host scheduler domain.
             auto priority_platform=entry.descriptor.at("analysis_platform").text();
+            // Mixed Harmony and guest frames keep the "all" filter but share the Harmony scheduler.
+            if(selected.text()=="auto"&&priority_platform=="all"&&
+               entry.descriptor.at("application_platform_detection").at("android_application_environment").text()=="guest")
+                priority_platform="guest";
             if(priority_platform.empty()||priority_platform=="all")priority_platform=entry.descriptor.at("platform").text();
             const auto semantics=perfsage::analysis::resolve_priority_semantics(
                 entry.descriptor.at("priority_semantics").text(),actual_format,priority_platform);

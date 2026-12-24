@@ -2043,7 +2043,7 @@
         "borrow immutable NativeFactStore; release index with source generation",
         "raw preview: pin observed key calls and real ancestors within existing 80/8/180/64 budget, then bounded context; explicit per-thread omissions",
         "raw display_range: one real bounded prefix query from saved closed key starts, max 3 refresh periods / 100ms; immutable analysis_range; original analysis wake endpoints first",
-        "immutable source priority_semantics/provenance; never mutate reusable physical Store",
+        "immutable source priority_semantics/provenance; auto mixed all with confirmed guest uses Harmony scheduler; never mutate reusable physical Store",
         "runnable-observations/1: bounded ready origin, Ready-to-Running duration and same-last-CPU Running union; no preemption inference or additive impact"
       ]
     },

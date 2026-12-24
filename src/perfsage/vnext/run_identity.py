@@ -35,6 +35,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_delta_attribution='frame-delta-attribution/2',
             frame_sleep_attribution='measured-blocker-relation/1',
             frame_supply_attribution='exclusive-supply/4',
+            scheduler_priority='mixed-guest-host/1',
             frame_work_attribution='unified-specialties-and-waits/19',
             baseline_jank_analysis='shared-single-frame-supplements-and-card/1',
             matched_normal_analysis='shared-single-frame-supplements/1',

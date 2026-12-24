@@ -5624,6 +5624,9 @@ OH/卓易通调度域按大数优先级高，AOSP 按小数优先级高。应用
 分离：guest 中的 AOSP doFrame 不能覆盖明确的 OH/guest 调度上下文。仅接受可信
 source descriptor 显式 priority_semantics；其次使用真实 openharmony_sys/export
 格式；再使用任务/side 显式 analysis_platform（all 时可用显式 source.platform）。
+自动识别同时检出鸿蒙与卓易通时，应用筛选仍为 all。若来源识别已确认
+android_application_environment=guest，调度解析沿用 guest 的鸿蒙方向，
+priority_semantics_provenance.analysis_platform 记录 guest。全量和分窗读取共用该结果。
 缺少这些证据时保存 unknown，不凭函数、进程名或通用 ftrace 字段默认 AOSP。
 显式语义优先；可信 OH 格式优先于应用选择，并保存 authority/platform_conflict。
 

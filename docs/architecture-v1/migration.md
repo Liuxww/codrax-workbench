@@ -4068,6 +4068,13 @@ unknown/排除/线程约束/零深度反例。实现仅blocker正证据guard、�
 三方合并后唯一构建，未构建前不能将Python投影通过称为原生完成。
 DependencyInvestigator/NativeFrameLocalConclusion成员与04-kernel图同步。
 
+## 自动识别混合 Trace 的宿主调度方向
+
+原生 SourceEntry 在自动识别为 all 且已确认卓易通环境时使用鸿蒙调度方向。
+应用选择、显式优先级语义、原生 ABI、物理事实缓存和纯 Android 方向保持原约定。
+原生库与分析身份 scheduler_priority=mixed-guest-host/1 一同发布或回退。
+已有报告保留原结果，重新分析后生成新的优先级归因。
+
 ## 2026-10-21 优先级方向与父方 witness 接线
 
 计算修复直接落在 C++：SourceEntry 只保存可信上下文解析结果，EvidencePacket 与

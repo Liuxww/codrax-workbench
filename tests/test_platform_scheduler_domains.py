@@ -91,11 +91,13 @@ def test_native_auto_application_platform(tmp_path, capture_kind, applications, 
     assert {row['scope']['application']:row['scope']['report_platform']
             for row in result['analysis']['findings'] if row.get('metric_kind')=='jank'} == {
         app:'harmony' if environment=='harmony' else 'guest' for app,environment in expected.items()}
-    if capture_kind == 'hitrace':
+    if capture_kind == 'hitrace' or (capture_kind == 'text' and applications == ('guest', 'harmony')):
         request.update(frame_fact_window_ms=200)
         windowed = native_unit.execute(request)['analysis']
-        assert windowed['sources'][0]['application_platform_detection']['selected'] == 'guest'
-        assert windowed['frame_count_summary'][0]['application_environment'] == 'guest'
+        source = windowed['sources'][0]
+        assert source['application_platform_detection']['selected'] == ('guest' if capture_kind == 'hitrace' else 'all')
+        assert source['priority_semantics'] == 'higher_number_is_higher'
+        assert {row['application_environment'] for row in windowed['frame_count_summary']} == set(expected.values())
     if capture_kind == 'sys' and applications == ('guest', 'harmony'):
         from perfsage.vnext.legacy_report_adapter import _aggregate_applications
         report = _aggregate_applications(result['analysis']['metrics'],

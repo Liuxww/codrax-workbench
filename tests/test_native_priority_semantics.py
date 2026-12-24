@@ -138,9 +138,26 @@ def test_same_child_consumed_by_different_waiters_does_not_share_parent_classifi
     assert _nested(low)['priority_relation']['waiting_priority'] == 10
 
 
-def test_all_unknown_does_not_infer_linux_from_aosp_function_marker(tmp_path):
+def test_auto_mixed_guest_and_harmony_share_host_scheduler(tmp_path):
+    path = _trace(tmp_path / 'mixed.ftrace', waiting=53, worker=10)
+    with path.open('a', encoding='utf8') as trace:
+        trace.write('com.harmony.app-200 (200) [002] .... 1.110000000: print: B|200|H:ReceiveVsync name:WM_Window vsyncId:2\n'
+                    'com.harmony.app-200 (200) [002] .... 1.120000000: print: E|200\n')
+    outcome = _execute(tmp_path, path, platform='auto')
+    source = outcome['analysis']['sources'][0]
+    assert source['analysis_platform'] == 'all'
+    assert source['application_platform_detection']['android_application_environment'] == 'guest'
+    assert source['priority_semantics'] == 'higher_number_is_higher'
+    assert source['priority_semantics_provenance']['analysis_platform'] == 'guest'
+    finding = _finding(outcome)
+    assert _nested(finding)['mechanism'] == 'priority_inversion'
+    assert finding['frame_attribution']['priority_direction'] == 2
+
+
+@pytest.mark.parametrize('platform', ['all', 'auto'])
+def test_all_unknown_does_not_infer_linux_from_aosp_function_marker(tmp_path, platform):
     path = _trace(tmp_path / 'unclassified.ftrace')
-    outcome = _execute(tmp_path, path)
+    outcome = _execute(tmp_path, path, platform=platform)
     source = outcome['analysis']['sources'][0]
     assert source['priority_semantics'] == 'unknown'
     assert source['priority_semantics_provenance']['authority'] == 'unresolved'
