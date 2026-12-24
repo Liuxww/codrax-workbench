@@ -18,6 +18,7 @@ from test_sys_native_facts import capture, sw
 
 
 TITLE = '未知CPU执行耗时(函数覆盖不足)'
+LOAD_TITLE = '高负载·' + TITLE
 
 
 def trace_file(path, format, *, duration=100_000_000, frames=1, known_every=0, platform='aosp'):
@@ -103,19 +104,15 @@ def test_single_and_paired_production_publication_and_resume(tmp_path, monkeypat
         assert local['root_cause'] == TITLE and local['coverage_ratio'] == .01
         assert local['impact_duration_ns'] is None and local['causal_claim'] is False
         roots = {r['root_cause']: r for r in data['overview']['root_cause_distribution']}
-        assert roots[TITLE]['affected_frames'] == 1
+        assert roots[LOAD_TITLE]['affected_frames'] == 1
         if comparison == 'baseline_jank':
-            assert roots[TITLE]['baseline_count'] == 1
+            assert roots[LOAD_TITLE]['baseline_count'] == 1
             assert card['baseline']['frame_local_observation']['root_cause'] == TITLE
         else:
             assert data['overview']['version_comparison']['baseline_frame_count'] == 0
         assert sum(r['affected_frames'] for r in roots.values()) == 1
         issue = data['overview']['core_issues'][0]['root_cause']
-        if comparison == 'baseline_normal':
-            assert issue == card['difference_investigation']['attribution']['primary']['label']
-            assert issue != TITLE and issue not in roots
-        else:
-            assert issue == TITLE
+        assert issue == LOAD_TITLE
         ui = subprocess.run(['node', str(Path(__file__).with_name('unknown_cpu_production_ui.test.cjs')),
                              str(ctx.run / 'analysis.html')], capture_output=True, text=True)
         assert ui.returncode == 0, ui.stdout + ui.stderr
@@ -140,7 +137,11 @@ def test_batch_keeps_known_roots_and_counts_every_sparse_frame(tmp_path, monkeyp
     result, data = publish_html(ctx)
     try:
         roots = {r['root_cause']: r['affected_frames'] for r in data['overview']['root_cause_distribution']}
-        assert roots == {TITLE: 24, '测量高负载': 6}
+        # The unmarked portion (90 or 99 ms) leads on every frame. Check the
+        # measured 10 ms functions independently of the first-cause chart.
+        assert roots == {LOAD_TITLE: 30}
+        ledgers=[card['target']['frame_information']['frame_attribution'] for card in data['frame']['items']]
+        assert sum(any(f['raw_name']=='measure' and f['load_us']==10000 for f in l['functions']) for l in ledgers)==6
         assert data['overview']['version_comparison']['target_frame_count'] == 30
     finally:
         result['findings'].close()
@@ -148,21 +149,22 @@ def test_batch_keeps_known_roots_and_counts_every_sparse_frame(tmp_path, monkeyp
 
 @pytest.mark.parametrize('format', ['text_ftrace', 'openharmony_sys'])
 @pytest.mark.parametrize('comparison', ['single', 'baseline_normal', 'baseline_jank'])
-def test_harmony_existing_receive_work_root_is_not_reclassified(tmp_path, monkeypatch, format, comparison):
+def test_harmony_receive_envelope_does_not_absorb_unscaled_load(tmp_path, monkeypatch, format, comparison):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
-    # ReceiveVsync is currently measured work in the shared kernel. Its
-    # supported residual is an existing root and must block this fallback.
+    # ReceiveVsync is the frame boundary. Only smallWork marks business time.
     ctx = context(tmp_path, format, comparison, 500, platform='harmony')
     result, data = publish_html(ctx)
     try:
         card = next(f for f in data['frame']['items'] if f['target'].get('vsync_id') == 42)
         assert card['target']['frame_display_name'] == 'vsyncId:42'
         local = card['target'].get('frame_local_observation') or {}
-        assert local.get('root_cause_id') != 'unknown_cpu_execution'
-        visible = local.get('root_cause') or card['target']['analysis_results'][0]['root_cause']
-        assert 'ReceiveVsync' in visible
+        assert local['root_cause_id']=='unknown_cpu_execution'
+        assert local['covered_running_ns']==1_000_000
+        ledger=card['target']['frame_information']['frame_attribution']
+        assert ledger['unscaled_running_us']['main']==ledger['totals_us']['load']==100000
+        assert ledger['sparse_work']['main']['load_us']==99000
         roots = data['overview']['root_cause_distribution']
-        assert all(r['root_cause'] != TITLE for r in roots)
+        assert roots[0]['root_cause']==LOAD_TITLE
         assert sum(r['affected_frames'] for r in roots) == 1
     finally:
         result['findings'].close()

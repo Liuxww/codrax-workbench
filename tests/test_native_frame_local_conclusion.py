@@ -75,6 +75,58 @@ UNKNOWN_CPU='未知CPU执行耗时(函数覆盖不足)'
 
 
 @pytest.mark.parametrize('platform', ['harmony', 'guest', 'aosp'])
+def test_confirmed_function_visible_without_frequency_samples(tmp_path, platform, monkeypatch):
+    from test_native_frame_difference import pair
+    from perfsage.vnext.ledger_overview import project_heads
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
+    result, finding = pair(tmp_path, dict(platform=platform, duration=.080, work=[(1.005, 1.075, 'layout')]),
+                           dict(platform=platform, duration=.040, work=[(1.005, 1.015, 'layout')]))
+    ledger = finding['frame_attribution']
+    assert ledger['unscaled_running_us']=={'main':80000}
+    assert ledger['totals_us']['load']==80000 and ledger['totals_us']['unresolved']==0
+    card, = adapt(result)['frame']['items']
+    head = card['ledger_heads']['single']
+    assert head['label'].startswith('高负载·') and head['impact_us']==70000
+    assert '80.000 ms 缺少 CPU 频点' in head['evidence']
+    assert card['ledger_heads']['difference']['impact_us']==60000
+    baseline = dict(target=card['baseline'])
+    project_heads([baseline])
+    # The baseline has 10 ms of layout and 0.05 ms of SharedBusiness.
+    assert baseline['ledger_heads']['single']['impact_us']==29950
+    assert next(f for f in card['baseline']['frame_attribution']['functions']
+                if f['raw_name']=='layout')['load_us']==10000
+
+
+@pytest.mark.parametrize('platform', ['harmony', 'guest', 'aosp'])
+def test_unscaled_spans_exclude_waits_and_keep_function_ownership(tmp_path, platform, monkeypatch):
+    from test_native_frame_difference import pair
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
+    result, finding = pair(tmp_path, dict(platform=platform, duration=1.551, work=[(1.001, 2.550, 'layout')],
+        switches=[(1.700, 100, 0, 'S', 120), (1.855, 0, 100, 'R', 120)]),
+        dict(platform=platform, duration=.040, work=[(1.005, 1.015, 'layout')]))
+    ledger = finding['frame_attribution']
+    assert ledger['unscaled_running_us']['main']==ledger['totals_us']['load']==1396000
+    assert ledger['totals_us']['sleep']==155000
+    assert sum(ledger['totals_us'].values())==1551000
+    head=adapt(result)['frame']['items'][0]['ledger_heads']['single']
+    assert head['label'].startswith('高负载·') and head['impact_us']==1394000
+    assert '1396.000 ms 缺少 CPU 频点' in head['evidence']
+
+
+@pytest.mark.parametrize('platform', ['harmony', 'guest', 'aosp'])
+def test_partial_frequency_scales_only_the_covered_span(tmp_path, platform, monkeypatch):
+    from test_native_frame_difference import pair
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
+    _, finding=pair(tmp_path, dict(platform=platform, duration=.100, work=[(1.005, 1.095, 'layout')],
+        frequency=[(1.050, 1000), (1.105, 2000)]), dict(platform=platform, duration=.040))
+    ledger=finding['frame_attribution']
+    assert ledger['unscaled_running_us']=={'main':50000}
+    assert ledger['totals_us']['load']==75000 and ledger['totals_us']['supply']==25000
+    layout=next(f for f in ledger['functions'] if f['raw_name']=='layout')
+    assert layout['running_us']==90000 and layout['load_us']==67500
+
+
+@pytest.mark.parametrize('platform', ['harmony', 'guest', 'aosp'])
 @pytest.mark.parametrize('frequency,unscaled_us', [
     ([], 100_000), ([(1.070, 3_000_000)], 70_000), ([(.98, 3_000_000)], 0)])
 def test_frame_entry_does_not_mask_sparse_running(tmp_path, platform, frequency, unscaled_us):
@@ -94,18 +146,17 @@ def test_frame_entry_does_not_mask_sparse_running(tmp_path, platform, frequency,
     assert local['conclusion']['covered_running_ns'] == 50_000  # SharedBusiness only
     ledger = row['frame_attribution']
     assert sum(ledger['totals_us'].values()) == 100_000
-    assert ledger['breakdown_us']['unresolved'].get('running_unscaled', 0) == unscaled_us
+    assert ledger.get('unscaled_running_us',{}).get('main',0)==unscaled_us
+    assert ledger['totals_us']['load']==100000
     report = adapt(analysis)
     card = next(c for c in report['frame']['items'] if c['frame_key'] == row['observation_id'])
     problem = single_frame_problem(card)
     assert UNKNOWN_CPU in problem['label']
     assert '函数覆盖 0.05%' in problem['evidence']
-    if unscaled_us:
-        assert '运行算力未知' in problem['evidence']
-        assert problem['impact_ns'] is None
-        assert report['overview']['root_cause_distribution'][0]['root_cause'] == UNKNOWN_CPU
-    else:
-        assert ledger['sparse_work']['main']['load_us'] == 99_950
+    assert ('缺少 CPU 频点' in problem['evidence'])==bool(unscaled_us)
+    assert ledger['sparse_work']['main']['load_us'] == 99_950
+    assert problem['impact_ns']==99_950_000
+    assert report['overview']['root_cause_distribution'][0]['root_cause']==problem['label']
 
     from types import SimpleNamespace
     from perfsage.vnext.version_summary import _frame
@@ -147,9 +198,10 @@ def test_sparse_work_is_classified_only_as_unexplained_execution(tmp_path,work,c
     assert visible['covered_running_ns']==covered
     assert '函数覆盖' in visible['evidence']
     distribution=report['overview']['root_cause_distribution']
-    assert next(r for r in distribution if r['root_cause']==UNKNOWN_CPU)['affected_frames']==1
+    label='高负载·'+UNKNOWN_CPU
+    assert next(r for r in distribution if r['root_cause']==label)['affected_frames']==1
     assert sum(r['affected_frames'] for r in distribution)==report['overview']['version_comparison']['target_frame_count']
-    assert next(r for r in report['overview']['core_issues'] if r['root_cause']==UNKNOWN_CPU)['measured_impact_ms'] is None
+    assert next(r for r in report['overview']['core_issues'] if r['root_cause']==label)['measured_impact_ms']==(100_000_000-covered)/1e6
     assert analysis==before
 
 
@@ -168,7 +220,7 @@ def test_sparse_coverage_boundary_counts_all_distinct_work(tmp_path,covered,elig
     if eligible:assert local['conclusion']['covered_running_ns']==covered//1000*1000
     else:assert local['reason']=='function_coverage_not_sparse'
     summary = adapt(analysis)['overview']['root_cause_distribution']
-    assert any(item['root_cause'] == UNKNOWN_CPU for item in summary) is eligible
+    assert any(item['root_cause'] == '高负载·'+UNKNOWN_CPU for item in summary) is eligible
 
 
 @pytest.mark.parametrize('case',['partial','runnable','leaf','supply'])

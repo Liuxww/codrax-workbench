@@ -7,7 +7,7 @@ from perfsage import native_unit
 from perfsage.vnext.native_execution import _request
 from test_scheduler_only_frame_classification import external_context
 from test_sys_native_facts import capture, sw
-from test_unknown_cpu_production_flow import TITLE, publish_html
+from test_unknown_cpu_production_flow import LOAD_TITLE, TITLE, publish_html
 
 
 def context(tmp_path, format, paired, shape):
@@ -78,9 +78,9 @@ def test_relaxed_admission_full_flow(tmp_path, monkeypatch, format, paired, shap
         card = data['frame']['items'][0]
         assert card['target']['frame_local_observation']['root_cause'] == TITLE
         roots = data['overview']['root_cause_distribution']
-        assert next(r for r in roots if r['root_cause'] == TITLE)['affected_frames'] == 1
+        assert next(r for r in roots if r['root_cause'] == LOAD_TITLE)['affected_frames'] == 1
         assert sum(r['affected_frames'] for r in roots) == 1
         if paired:
-            assert next(r for r in roots if r['root_cause'] == TITLE)['baseline_count'] == 1
+            assert next(r for r in roots if r['root_cause'] == LOAD_TITLE)['baseline_count'] == 1
     finally:
         result['findings'].close()

@@ -3,6 +3,7 @@ const source=fs.readFileSync('static/report.js','utf8');
 const context={esc:v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'),
   displayNumber:v=>Number(v).toFixed(2),causeTitle:String,frameDisplayName:()=> 'frame',items:[]};
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('// BEGIN SHARED FRAME PROJECTION'),source.indexOf('// END SHARED FRAME PROJECTION')),context);
 vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=true;'+source.slice(
   source.indexOf('  function groupLockEvents('),source.indexOf('  function functionNameFromFrameKey(')),context);
 const rows=Array.from({length:9},(_,i)=>({root_cause:'cause '+i,evidence:'summary'}));

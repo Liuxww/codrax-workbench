@@ -206,8 +206,10 @@ def test_bilateral_dominant_but_partial_work_is_the_only_admitted_cause(tmp_path
     assert detail['root_cause'] == '布局高负载'
     assert '同阶段双侧实测' in detail['evidence']
     from perfsage.vnext.problem_overview import displayed_frame_problem
-    # Without comparable frequency data the ledger has only the first-level state.
-    assert displayed_frame_problem(frame) is None
+    # Both sides use their measured Running spans when neither has frequency data.
+    problem=displayed_frame_problem(frame)
+    assert problem['impact_ns']==30000000 and '布局' in problem['label']
+    assert '缺少 CPU 频点' in problem['evidence']
 
 
 def test_unconfirmed_saved_local_cause_is_not_an_overview_or_summary_mechanism():

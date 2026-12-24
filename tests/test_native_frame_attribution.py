@@ -17,10 +17,10 @@ def test_one_wall_clock(tmp_path, short, missing):
     for group, us in ledger["totals_us"].items():
         assert sum(ledger["breakdown_us"][group].values()) == us >= 0
     assert ledger["breakdown_us"]["load"]["main"] > 0
+    assert ledger["breakdown_us"]["load"]["render"] > 0
     if missing:
-        assert ledger["breakdown_us"]["unresolved"]["running_unscaled"] > 0
-    else:
-        assert ledger["breakdown_us"]["load"]["render"] > 0
+        assert ledger["unscaled_running_us"]["render"] > 0
+        assert "running_unscaled" not in ledger["breakdown_us"]["unresolved"]
     assert frame_information({}, finding=frame)["frame_attribution"] == ledger
 
 
@@ -263,8 +263,9 @@ const rankedLedger={
  breakdown_us:{load:{main:6000},unresolved:{missing:4000}},
  functions:[500,1000,1500,2000,1000].map((load_us,i)=>({role:'main',name:'fn'+i,load_us,calls:1}))};
 const ranked=context.frameAttributionRows({frame_attribution:rankedLedger});
-assert.equal(ranked.map(r=>r.impact_us).join(','),'4000,2000,1500,1000,1000');
-assert(ranked[0].state_supplement);
+assert.equal(ranked.map(r=>r.impact_us).join(','),'2000,1500,1000,1000,500');
+assert.equal(ranked.reduce((sum,row)=>sum+row.share,0),6000);
+assert.equal(context.frameAttributionRows({frame_attribution:rankedLedger},false,true).length,6);
 const tiny={...legacy,frame_attribution:{duration_us:21000,impact_threshold_us:1050,
  totals_us:{load:21000},breakdown_us:{load:{main:21000}},
  functions:Array.from({length:21},(_,i)=>({role:'main',name:'fn'+i,load_us:1000,calls:1}))}};
@@ -407,7 +408,8 @@ assert.equal(numberedDelta.impact_us,3500);
 assert.equal(context.frameTitleText('ART InternTable锁竞争，TP-CPUBound-2线程优先级反转'),
   'ART InternTable锁竞争，TP-CPUBound线程优先级反转');
 assert.equal(context.frameTitleText('GLES3高负载'),'GLES3高负载');
-assert.equal(residual[0].impact_us,6000);
+assert.deepEqual(Array.from(residual,r=>r.impact_us),[1000]);
+assert.match(residual[0].root_cause,/提频慢/);
 const first=context.frameAttributionRows({function_name:'FixedA',
   analysis_results:[{root_cause:'SlowTail高负载',root_cause_id:'function_load',evidence:'SlowTail：原证据'}],
   frame_attribution:{duration_us:8000,totals_us:{load:8000},breakdown_us:{load:{main:8000}},
@@ -628,7 +630,7 @@ const sparseFrame={frame_attribution:{revision:5,duration_us:10000,totals_us:{lo
  sparse_work:{main:{title:'未知CPU执行耗时(函数覆盖不足)',root_cause_id:'unknown_cpu_execution',
   thread_id:100,load_us:5000,evidence:'函数覆盖 37.50%，未解释 5.00 ms'}}}};
 const sparseRows=context.frameAttributionRows(sparseFrame);
-assert.equal(sparseRows[0].root_cause,'高负载·未知CPU执行耗时(函数覆盖不足)高负载');
+assert.equal(sparseRows[0].root_cause,'高负载·未知CPU执行耗时(函数覆盖不足)');
 assert.equal(sparseRows[0].impact_us,5000);
 assert.equal(sparseRows.reduce((sum,row)=>sum+row.impact_us,0),8000);
 assert(sparseRows[0].evidence.includes('函数覆盖 37.50%'));
@@ -711,8 +713,8 @@ for(const row of cap)assert(row.evidence.startsWith('影响时长 '+row.amount))
 const pendingFrame={revision:5,duration_us:10000,totals_us:{supply:6000,sleep:4000},
  breakdown_us:{supply:{frequency_unknown:3000,ready_unknown:2000,other_limit:1000},sleep:{unresolved:4000}}};
 const pendingRows=context.frameAttributionRows({frame_attribution:pendingFrame});
-assert.deepEqual(Array.from(pendingRows,r=>r.root_cause),['同步等待·原因待确认','供给不足·限频·限频来源待确认']);
-assert.equal(pendingRows[0].share,4000);
+assert.deepEqual(Array.from(pendingRows,r=>r.root_cause),['供给不足·限频·限频来源待确认']);
+assert.equal(pendingRows[0].share,1000);
 const withIO={...pendingFrame,totals_us:{...pendingFrame.totals_us,io:1000},
  duration_us:11000,breakdown_us:{...pendingFrame.breakdown_us,io:{long_io:1000}}};
 for(const rows of [context.frameAttributionRows({frame_attribution:withIO}),

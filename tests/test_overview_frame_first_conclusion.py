@@ -124,6 +124,26 @@ def test_three_platform_ledger_heads_exclude_stale_titles_and_missing_difference
         assert core==[single] and single['affected_frames']==2
 
 
+def test_pending_is_a_fallback_per_panel_after_threshold_and_before_ranking():
+    from perfsage.vnext.ledger_overview import project_heads
+    costs=dict(revision=5,duration_us=10000,totals_us=dict(load=9500,supply=500),
+               breakdown_us=dict(load=dict(main=9500),supply=dict(frequency_ramp=500)))
+    cards=[dict(baseline_match=dict(matched=status=='measured'),target=dict(
+        frame_attribution=costs,frame_attribution_difference=dict(costs,status=status,target_duration_us=10000)))
+        for status in ('measured','new_frame')]
+    delta=dict(costs,status='measured',target_duration_us=10001)
+    cards.append(dict(baseline_match=dict(matched=True),target=dict(
+        frame_attribution=costs,frame_attribution_difference=delta)))
+    project_heads(cards)
+    for card in cards:
+        single=card['ledger_heads']['single']
+        assert '提频慢' in single['label'] and single['impact_us']==500
+    for card in cards[:2]:
+        head=card['ledger_heads']['difference']
+        assert '提频慢' in head['label'] and head['impact_us']==500
+    assert cards[2]['ledger_heads']['difference']['label']=='高负载·耗时增加，原因待确认'
+
+
 def test_wait_without_worker_detail_cannot_outrank_visible_regression():
     from perfsage.vnext.ledger_overview import project_heads
     from perfsage.report_html_projection import project_frame_fields

@@ -938,6 +938,13 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     cluster_detail(get(ev.metadata,"constraint_context"),supply,frame_start,p.tid,role,
         get(supply,"cluster_saved_ns").integer()/1000,cluster_parts,occupants,ranges,&work,&processors);
     if(!expected)return;
+    // Frequency samples measure compute loss only. Integrate the actual
+    // Running spans as well when the samples cover only part of the frame.
+    I running=0;
+    for(auto [l,r]:p.running)running+=r-l;
+    FunctionCompute spans(0);
+    if(work.total.covered<running)
+        for(auto [l,r]:p.running)spans.append(l,r,1.);
     const auto& source=store.function_rows(p.tid);
     struct Cut {I stamp,index;bool begin;};
     std::vector<Cut> cuts;
@@ -961,7 +968,8 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     for(const auto& cut:cuts) {
         if(cut.stamp>cursor&&!active.empty()) {
             const auto left=work.before(cursor),right=work.before(cut.stamp);
-            const I raw=right.covered-left.covered;
+            const I raw=spans.slices.empty()?right.covered-left.covered:
+                spans.before(cut.stamp).covered-spans.before(cursor).covered;
             if(raw>0) {
                 if(control.cancelled&&*control.cancelled)throw std::runtime_error("execution attribution cancelled");
                 const I us=raw/1000-(I(right.saved/1000)-I(left.saved/1000));
@@ -1076,12 +1084,9 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
        get(get(ev.metadata,"fact_family_status"),"function_calls").text()!="queried")return;
     I covered=0;
     if(measured_running_coverage(ev,covered))return;
-    I running=0;
-    for(auto [l,r]:p.running)running+=r-l;
     // Render work can extend outside the same-frame handoff. In this case
     // only the clipped call sweep measures the ledger's actual Running.
     if(running!=ev.states_ns[0]) {
-        if(get(supply,"covered_running_ns").integer()!=running)return;
         covered=marked_running;
     }
     if(sparse_running_eligible(running,covered)) {
@@ -1094,16 +1099,17 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
 
 Value split_running(const analysis::CpuFrequencyDomains* domains,const ControlView& control,
         const std::vector<Span>& ranges,I tid,const std::string& role,Amounts& load,Amounts& supply,
-        Amounts& unknown,Array& marks,const Value* scenario=nullptr) {
+        Amounts& unscaled,Array& marks,const Value* scenario=nullptr) {
     const char* group=role=="load"?"worker_supply":"supply";
     if(ranges.empty())return {};
-    I duration=0;
-    for(auto [a,b]:ranges)duration+=b/1000-a/1000;
-    if(!domains){unknown["running_unscaled"]+=duration;return {};}
-    auto evidence=domains->supply(tid,ranges,control.cancelled);
-    const I covered=std::clamp<I>(get(evidence,"covered_running_ns").integer()/1000,0,duration);
-    unknown["running_unscaled"]+=duration-covered;
-    I remaining=covered;
+    I duration=0,running_ns=0;
+    for(auto [a,b]:ranges){duration+=b/1000-a/1000;running_ns+=b-a;}
+    auto evidence=domains?domains->supply(tid,ranges,control.cancelled):Value{};
+    // A missing sample contributes one unit of load per unit of Running.
+    // Record coverage separately, never as another share of frame time.
+    const I missing=(running_ns-get(evidence,"covered_running_ns").integer())/1000;
+    if(missing>0)unscaled[role=="load"?"blocker":role]+=missing;
+    I remaining=duration;
     auto take=[&](const char* key,I us){
         const I value=std::clamp<I>(us,0,remaining);
         supply[key]+=value;remaining-=value;
@@ -1270,13 +1276,13 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     });
     Array functions,processors,occupants;
     Object sparse_work;
-    Amounts stages,clusters,unexpanded_load;
+    Amounts stages,clusters,unexpanded_load,unscaled;
     for(auto& [tid,p]:owners) {
         const std::string role=tid==scope.tid?"main":"render";
         for(auto [a,b]:p.running)book.trace_ranges.emplace_back(Array{"load",role,tid,a/1000,b/1000});
         const auto initial=book.groups["load"][role];
         const auto supply=split_running(domains,control,p.running,tid,role,
-            book.groups["load"],book.groups["supply"],book.groups["unresolved"],book.trace_ranges,book.scenarios.at(tid));
+            book.groups["load"],book.groups["supply"],unscaled,book.trace_ranges,book.scenarios.at(tid));
         execution_detail(store,p,role,supply,scope.start_ns,book.groups["load"][role]-initial,
             functions,processors,stages,unexpanded_load,clusters,occupants,book.trace_ranges,control,allow_work_observation?&sparse_work:nullptr);
     }
@@ -1352,7 +1358,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     // Reuse the admitted exclusive Running fragments. Never expand the wait tree here.
     const auto split_worker=[&](I tid,const std::vector<Span>& running,Amounts& parts,Array& occupied) {
         if(running.empty())return;
-        const auto supply=split_running(domains,control,running,tid,"load",parts,parts,parts,book.trace_ranges);
+        const auto supply=split_running(domains,control,running,tid,"load",parts,parts,unscaled,book.trace_ranges);
         const auto cluster=parts.extract("cluster");
         if(!cluster||!cluster.mapped())return;
         if(!constraints||store.next_info.rows(tid).empty()) {
@@ -1659,6 +1665,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         {"io_details",std::move(io_details)},{"preemptors",std::move(switches)},{"priority_boundary_uncertain_us",book.crossing},
         {"truncated_segments",book.truncated},{"joint",joint.ready},{"observed_renderer",observed}};
     if(!unexpanded_load.empty())ledger["unexpanded_load_us"]=amounts(unexpanded_load);
+    if(!unscaled.empty())ledger["unscaled_running_us"]=amounts(unscaled);
     return ledger;
 }
 

@@ -162,7 +162,8 @@ assert.equal(JSON.stringify(measured),original);
 const pending={root_cause:'Sleep 耗时，原因待确认',state_supplement:true,evidence:'主线程 Sleep 558.00 ms'};
 const onlyLoad=ctx.targetFrameAnalysis({analysis_results:[...item.target.analysis_results,pending]},'目标帧根因',[]);
 assert.equal(onlyLoad.match(/class="analysis-result-group"/g).length,1);
-assert.equal(onlyLoad.match(/class="analysis-result-item"/g).length,2);
+assert.equal(onlyLoad.match(/class="analysis-result-item"/g).length,1);
+assert(!onlyLoad.includes('原因待确认'));
 assert(onlyLoad.includes('主线程 Sleep 558.00 ms')&&!onlyLoad.includes('主要耗时'));
 const tagged=ctx.frameCard({
   ...item,

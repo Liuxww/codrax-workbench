@@ -34,7 +34,7 @@ def _analysis_fingerprint(manifest,backend):
             frame_difference_admission='matched-or-new-frame/4',
             frame_delta_attribution='frame-delta-attribution/2',
             frame_supply_attribution='exclusive-supply/4',
-            frame_work_attribution='unified-specialties-and-waits/16',
+            frame_work_attribution='unified-specialties-and-waits/17',
             baseline_jank_analysis='shared-single-frame-supplements-and-card/1',
             matched_normal_analysis='shared-single-frame-supplements/1',
             function_load_grouping='ignore-numeric-values/1',

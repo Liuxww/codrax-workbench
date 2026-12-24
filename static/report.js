@@ -1792,7 +1792,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
           (levels[0]?.startsWith('GC完成等待被')||levels[0]?.startsWith('GC: Wait For Completion ')?'gc_completion_wait':null));
         const path=issue||[heading,...levels.map(level=>frameTitleText(level)||'已记录活动')];
         if(issue)details=[levels[0],details].filter(Boolean).join('，');
-        if(!issue&&group==='load'&&levels.length&&!/(?:高负载|原因待确认|根因待确认)$/.test(levels[0])){
+        if(!issue&&group==='load'&&levels.length&&extra?.root_cause_id!=='unknown_cpu_execution'&&!/(?:高负载|原因待确认|根因待确认)$/.test(levels[0])){
           path[1]=path[1].replace(/(?:占用关键帧|耗时)$/,'').trimEnd()+'高负载';
         }
         if(waiting)details=[category,details].filter(Boolean).join('，');
@@ -1936,7 +1936,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
             continue;
           }
           const saved=byId('thread_high_load')||(!data.sparse_work&&!delta&&byId('unknown_cpu_execution'));
-          add(time,[saved?.root_cause||'原因待确认'],partLabel(role)+'，'+(delta?'未对应负载变化':'未标记执行'),true,null,saved);
+          const fallback=!delta&&data.unscaled_running_us?.[role]?partLabel(role)+'高负载':'原因待确认';
+          add(time,[saved?.root_cause||fallback],partLabel(role)+'，'+(delta?'未对应负载变化':'未标记执行'),true,null,saved);
         }
         continue;
       }
@@ -2169,29 +2170,35 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     // A signed frame delta is never the denominator for a regression.
     const minimum=delta?Math.ceil((data.target_duration_us??frame.targetDurationUs??0)/20)
       :data.impact_threshold_us??Math.ceil((data.duration_us||0)/20);
-    // All wait states share one heading. A known limit with an unknown source
-    // is still a classified cause, unlike a pending cause at any depth.
-    const pending=row=>/(?:原因|根因)待确认$/.test(row.levels[row.levels.length-1]);
     // Keep the signed ledger through all parent/child reconciliation. Improvements
     // neither fill vacant TOP slots nor suppress unresolved regressions.
     const regression=delta||newFrame;
     const candidates=rows.filter(row=>!row.frame_entry&&!row.missingWaitDetail&&
       (!regression||(!stateOnlyDifference(row)&&row.impact_us>0&&row.impact_us>=minimum)));
-    const classified=new Set(candidates.filter(row=>!pending(row)).map(row=>row.levels[0]));
-    const eligible=candidates.filter(row=>(regression||row.impact_us>=minimum)&&!(classified.has(row.levels[0])&&pending(row)));
+    // A pending cause is a fallback for this panel, across all headings.
+    // A known limit with an unknown source remains classified.
+    const local=frame.frame_local_observation;
+    const unscaled=!regression&&candidates.find(row=>row.traceBinding.part==='running_unscaled'&&row.impact_us>=minimum);
+    const observed=unscaled&&local?.domain==='frame_local_absolute'&&local.root_cause_id==='unknown_cpu_execution';
+    const classified=candidates.filter(row=>row===unscaled||!/(?:原因|根因)待确认$/.test(row.levels[row.levels.length-1]));
+    let eligible=classified.filter(row=>row.impact_us>=minimum);
+    if(!eligible.length){
+      // Below-threshold single-frame work still explains its own category.
+      const covered=new Set(classified.map(row=>row.levels[0]));
+      eligible=candidates.filter(row=>row.impact_us>=minimum&&!covered.has(row.levels[0]));
+    }
     eligible.sort((a,b)=>b.impact_us-a.impact_us);
     // Rank on the exclusive ledger only. A broader finding supplies context once.
     const shown=new Set();
     const annotated=new Set();
-  return eligible.slice(0,5).map(({source,parent,...row})=>{
+    return eligible.slice(0,5).map(candidate=>{
+      let {source,parent,...row}=candidate;
       row.amount=duration(row.impact_us)+(row.share==null?'':' · '+(row.share/100).toFixed(2)+'%');
-      // Missing capacity prevents scaling, but does not invalidate the native
-      // frame-wide coverage observation. Keep the ledger share separate.
-      const local=frame.frame_local_observation;
-      if(!delta&&!newFrame&&row.attribution_group==='unresolved'&&row.traceBinding.part==='running_unscaled'&&
-          local?.domain==='frame_local_absolute'&&local.root_cause_id==='unknown_cpu_execution'){
-        return {...row,...local,levels:[local.root_cause],
-          evidence:local.evidence+' 本帧运行算力未知的时段占 '+row.amount+'，无法折算等效负载。'};
+      // Historical ledgers retain the unscaled total without a function split.
+      if(candidate===unscaled){
+        const title=observed?local.root_cause:'未分解执行';
+        return {...row,attribution_group:'load',levels:['高负载',title],root_cause:'高负载·'+title,
+          evidence:'影响时长 '+row.amount+'，缺少 CPU 频点，按 Running 原时长计入等效负载。'+(observed?local.evidence:'')};
       }
       row.evidence=row.details;
       if(source&&!shown.has(source)){
@@ -2207,10 +2214,18 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         if(parent.evidence)row.summary_evidence=parent.root_cause+'（汇总证据）：'+parent.evidence;
       }
       row.evidence=['影响时长 '+row.amount,row.evidence].filter(Boolean).join('，');
+      const role=row.traceBinding.fn?.role||row.traceBinding.role||
+        (row.traceBinding.part?.startsWith('blocker_')?'blocker':null);
+      if(role)for(const side of delta?['target','baseline']:['single']){
+        const ledger=side==='single'?data:side==='target'?frame.targetLedger:frame.baselineLedger;
+        const raw=ledger?.unscaled_running_us?.[role];
+        if(raw)row.evidence+='；'+(side==='target'?'目标帧':side==='baseline'?'基线帧':'本帧')+
+          (role==='blocker'?'阻塞线程':partLabel(role))+'共 '+measured(raw)+' 缺少 CPU 频点，按 Running 原时长计入等效负载。';
+      }
       for(const side of delta?['target_','baseline_']:['']){
         const prefix=side==='target_'?'目标帧':side==='baseline_'?'基线帧':'';
         const group=row.attribution_group;
-      if(!row.frame_entry&&!(classified.has(row.levels[0])&&pending(row))&&!annotated.has(side+group)){
+      if(!annotated.has(side+group)){
         annotated.add(side+group);
         const overlaps=group==='load'?data[side+'interrupt_overlap_us']:data[side+'wait_context_us']?.[group];
         // Vector overlaps describe the entire frame. Keep the old absolute
@@ -2256,7 +2271,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
 
   function stateOnlyDifference(row){
     const group=row.attribution_group,part=row.traceBinding?.part;
-    if(row.levels.length<2||group==='running'||group==='unresolved')return true;
+    if(row.levels.length<2||group==='running'||group==='unresolved'||part==='running_unscaled')return true;
     if(group==='sleep'||group==='d')return part==='common_parent'||row.state_supplement;
     return group==='supply'&&['ready','ready_unknown','unknown_priority','other_ready'].includes(part);
   }
@@ -2389,7 +2404,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
       (side?.frame_attribution||side?.frame_information?.frame_attribution)?.display_titles?.io).filter(Boolean));
     const ledger=side=>side?.frame_attribution||side?.frame_information?.frame_attribution;
     const rows=frameAttributionRows({frame_attribution_difference:difference,analysis_results:item.difference_results,
-      targetDurationUs:ledger(item.target)?.duration_us,
+      targetDurationUs:ledger(item.target)?.duration_us,targetLedger:ledger(item.target),
       baselineLedger:item.baseline?.frame_attribution||item.baseline?.frame_information?.frame_attribution,
       ioTitle:ioTitles.size===1?[...ioTitles][0]:null},true,fullLedger);
     if(fullLedger||!rows)return rows;
@@ -3071,9 +3086,18 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       return analysisResultList(attribution,title,evidence?.length?evidence:target.key_evidence||[],false);
     }
     const local=target?.frame_local_observation;
-    return local?.domain==='frame_local_absolute'
-      ? analysisResultList([local,...(target.analysis_results||[]).filter(row=>row.state_supplement)],"帧内执行观测（不表示版本劣化）",[],false)
-      : analysisResultList(target?.analysis_results||[],title,evidence||[],false);
+    const observed=local?.domain==='frame_local_absolute';
+    const saved=target?.analysis_results||[];
+    const rows=observed?[local,...saved.filter(r=>r.state_supplement)]:saved;
+    const pending=r=>r.state_supplement&&/(?:原因|根因)待确认$/.test(r.root_cause);
+    const owner=rows.find(r=>!r.state_supplement&&r.root_cause_id!=='unknown'&&r.root_cause&&
+      !/(?:原因|根因)待确认$/.test(r.root_cause)&&!['candidate','insufficient','unavailable'].includes(r.status));
+    let visible=rows;
+    if(owner&&rows.some(pending)){
+      const details=[owner.evidence_details,...rows.filter(pending).map(r=>r.evidence)].filter(Boolean).join('\n');
+      visible=rows.filter(r=>!pending(r)).map(r=>r===owner?{...r,evidence_details:details}:r);
+    }
+    return analysisResultList(visible,observed?"帧内执行观测（不表示版本劣化）":title,observed?[]:evidence||[],false);
   }
   function pairedFrameAnalysis(item){
     return `<div class="frame-analysis-columns">

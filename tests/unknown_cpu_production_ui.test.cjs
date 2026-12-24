@@ -28,11 +28,11 @@ if(process.argv.includes('--diagnostic')){
 }
 assert(context.targetFrameAnalysis(frame.target,'目标帧根因',[]).includes(title));
 const attribution=frame.baseline_match?.matched&&frame.difference_investigation?.attribution;
-const activeTitle=attribution&&!attribution.matched_rank?attribution.primary.label:title;
+const activeTitle='高负载·'+title;
 assert.equal(context.getFrameFirstConclusion(frame),activeTitle);
 assert(context.getFrameSearchText(frame).includes(activeTitle.toLowerCase()),'visible category must be searchable');
 assert.equal(context.frameCauseUnresolved(frame),Boolean(attribution&&!attribution.matched_rank));
-assert(data.overview.root_cause_distribution.some(row=>row.root_cause===title&&row.affected_frames>0));
+assert(data.overview.root_cause_distribution.some(row=>row.root_cause===activeTitle&&row.affected_frames>0));
 if(frame.baseline?.frame_local_observation?.root_cause===title){
   const baseline=context.pairedFrameAnalysis(frame).split('aria-label="基线帧分析"')[1];
   assert(baseline.includes(title),'paired baseline must render its native frame-local category');
@@ -42,6 +42,7 @@ const unresolved={target:{analysis_results:[{root_cause:'原因待确认'}]}};
 assert.equal(context.frameCauseUnresolved(unresolved),true);
 const difference={...frame,baseline_match:{matched:true},conclusion_mode:'difference',difference_investigation:{},
   difference_results:[{root_cause:'CPU调度延迟',status:'supported',causal_claim:true}]};
-assert.equal(context.getFrameFirstConclusion(difference),'CPU调度延迟');
+// A comparison has its own panel. The single-frame filter always uses this side's head.
+assert.equal(context.getFrameFirstConclusion(difference),activeTitle);
 assert.equal(context.frameCauseUnresolved(difference),false);
 console.log('Actual saved HTML: category rendering, baseline, search, ordering and difference priority passed');

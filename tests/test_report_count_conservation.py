@@ -57,11 +57,12 @@ def test_unavailable_count_projection_keeps_report_and_diagnostic(monkeypatch,ca
 
 
 def guard_saved_frame_projection(monkeypatch):
-    """Allow the existing index over saved causes, never Trace analysis or reduction."""
+    """Allow projections of saved causes and operation profiles, never Trace analysis or reduction."""
     from perfsage import native_unit
     execute=native_unit.execute
     def index_only(request,**kwargs):
-        assert request['schema']=='native-frame-problem-index-request/1'
+        assert request['schema'] in ('native-frame-problem-index-request/1','native-operation-screen-request/1')
+        assert 'input_assets' not in request
         return execute(request,**kwargs)
     def forbidden(*args,**kwargs):raise AssertionError('publication must not reanalyse Trace')
     monkeypatch.setattr(native_unit,'execute',index_only)

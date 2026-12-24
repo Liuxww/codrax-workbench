@@ -13,7 +13,8 @@ from perfsage.analysis_execution_policy import deterministic_configuration
 from perfsage.vnext.native_execution import _request
 from test_native_parallel_1_sources_scopes import _config, _source
 from test_sys_native_facts import capture, sw
-from test_unknown_cpu_production_flow import publish_html, TITLE
+from test_unknown_cpu_production_flow import publish_html, LOAD_TITLE, TITLE
+from test_report_count_conservation import guard_saved_frame_projection
 
 
 def scheduler_only(path, format, *, wakeups=True, tail_doframe=False, runnable_ns=1_000_000,
@@ -141,42 +142,37 @@ def test_scheduler_only_external_frame_classification(tmp_path, monkeypatch, for
         assert finding['unknown_ns'] == 0
         assert finding['states_ns'] == dict(running=84_000_000, runnable=4_000_000,
                                             sleep=4_000_000, d=4_000_000, io=4_000_000)
-        assert local['eligible'] is True
-        assert local['conclusion']['root_cause_id'] == 'unknown_cpu_execution'
-        assert local['conclusion']['covered_running_ns'] == 0
-        assert local['conclusion']['unexplained_running_ns'] == 84_000_000
-        assert local['conclusion']['coverage_ratio'] == 0
     else:
         assert finding['unknown_ns'] > 0
-        assert local['eligible'] is False and local['reason'] == 'scope_coverage_incomplete'
+    # Missing wakeups do not extend the measured Running spans.
+    ledger = finding['frame_attribution']
+    assert ledger['unscaled_running_us']['main'] == ledger['totals_us']['load'] == 84_000
+    assert ledger['totals_us']['unresolved'] == finding['unknown_ns'] // 1000
+    assert local['eligible'] is True
+    assert local['conclusion']['root_cause_id'] == 'unknown_cpu_execution'
+    assert local['conclusion']['covered_running_ns'] == 0
+    assert local['conclusion']['unexplained_running_ns'] == 84_000_000
+    assert local['conclusion']['coverage_ratio'] == 0
     result, data = publish_html(ctx)
     try:
         assert data['overview']['version_comparison']['target_frame_count'] == 1
         card = data['frame']['items'][0]
         saved = card['target'].get('frame_local_observation')
-        if wakeups:
-            assert saved['root_cause_id'] == 'unknown_cpu_execution'
-            assert saved['observed_work_ns'] == 84_000_000
-            assert saved['covered_running_ns'] == 0 and saved['coverage_ratio'] == 0
-            assert saved['unexplained_running_ns'] == 84_000_000
-            assert saved['impact_duration_ns'] is None and saved['causal_claim'] is False
-            roots = {r['root_cause']: r for r in data['overview']['root_cause_distribution']}
-            assert roots[TITLE]['affected_frames'] == 1
-            if paired:
-                assert roots[TITLE]['baseline_count'] == 1
-            ui = subprocess.run(['node', str(Path(__file__).with_name('unknown_cpu_production_ui.test.cjs')),
-                                 str(ctx.run / 'analysis.html')], capture_output=True, text=True)
-            assert ui.returncode == 0, ui.stdout + ui.stderr
-        else:
-            assert not saved
-            assert card['target']['analysis_results'][0]['root_cause'] == '原因待确认'
+        assert saved['root_cause_id'] == 'unknown_cpu_execution'
+        assert saved['observed_work_ns'] == 84_000_000
+        assert saved['covered_running_ns'] == 0 and saved['coverage_ratio'] == 0
+        assert saved['unexplained_running_ns'] == 84_000_000
+        assert saved['impact_duration_ns'] is None and saved['causal_claim'] is False
+        roots = {r['root_cause']: r for r in data['overview']['root_cause_distribution']}
+        assert roots[LOAD_TITLE]['affected_frames'] == 1
+        if paired:
+            assert roots[LOAD_TITLE]['baseline_count'] == 1
+        ui = subprocess.run(['node', str(Path(__file__).with_name('unknown_cpu_production_ui.test.cjs')),
+                             str(ctx.run / 'analysis.html')], capture_output=True, text=True)
+        assert ui.returncode == 0, ui.stdout + ui.stderr
     finally:
         result['findings'].close()
-    from perfsage import native_unit as boundary
-    def no_analysis(*a, **kw):
-        raise AssertionError('cache replay must not reanalyse Trace')
-    monkeypatch.setattr(boundary, 'execute', no_analysis)
-    monkeypatch.setattr(boundary, 'execute_owned', no_analysis)
+    guard_saved_frame_projection(monkeypatch)
     replay, saved_data = publish_html(ctx, resume=True)
     try:
         assert any(m.get('cache_hit') for m in replay['stage_metrics'])
@@ -234,16 +230,13 @@ def test_tiny_tail_doframe_with_otherwise_uninstrumented_running(tmp_path, monke
         assert card['target']['frame_duration_ms'] == 100
         assert card['target']['frame_local_observation']['root_cause'] == TITLE
         roots = data['overview']['root_cause_distribution']
-        assert next(r for r in roots if r['root_cause'] == TITLE)['affected_frames'] == 1
+        assert next(r for r in roots if r['root_cause'] == LOAD_TITLE)['affected_frames'] == 1
         ui = subprocess.run(['node', str(Path(__file__).with_name('unknown_cpu_production_ui.test.cjs')),
                              str(ctx.run / 'analysis.html')], capture_output=True, text=True)
         assert ui.returncode == 0, ui.stdout + ui.stderr
     finally:
         result['findings'].close()
-    def no_analysis(*a, **kw):
-        raise AssertionError('cache replay must not reanalyse Trace')
-    monkeypatch.setattr(native_unit, 'execute', no_analysis)
-    monkeypatch.setattr(native_unit, 'execute_owned', no_analysis)
+    guard_saved_frame_projection(monkeypatch)
     replay, saved = publish_html(ctx, resume=True)
     try:
         assert saved['overview']['root_cause_distribution'] == data['overview']['root_cause_distribution']
