@@ -142,6 +142,10 @@ Markdown 提示词可新增或修改。切换成功后，首次启动的任务�
 运行中和已绑定版本的续跑任务沿用原版本。删除或改名会触发兼容性检查，
 请先核对代码引用。若同时修改了调度器等共享代码，仍需完整更新。
 
+已有的 `release_probe.py`、`release_probe_service.py`、`acceptance-sys.json` 和
+`native_deployment.py` 可随候选版本热更新，新增、删除或改名仍会触发兼容性拦截。
+切换前必须用候选版本完成原生接口检查和全部验收场景，保留的服务沿用原版本的启动前检查。
+
 ```bash
 python3 update.py
 ```
@@ -254,6 +258,8 @@ cleanup 覆盖升级还会归档已删除的 Python 模块、JS 和模板；mast
 顶层编译产物不复制到新代次。部署 ZIP 包含发布脚本、全部 Boost 随附文件及运行文档。
 验收使用最终帧卡片，不再读取已删除的 `metrics`／旧比较契约；包含 SYS 二进制对比，
 在真实原生调用边界按当前默认策略检查窗口参数并输出 `Acceptance facts: ... native_window_margin_ms=200`。
+`large_window_inputs` 用超过 8 MiB 的合成文本 Trace 分别执行文件分块读取和压缩快照读取，
+核对两条路径的分析结果及 90 ms 目标帧。启动前还会检查窗口输入和快照接口是否齐全。
 若提示 `native request did not enable 500ms frame windows`，说明验收脚本仍写死旧值；
 更新配套的 `release_probe_service.py` 后重跑原更新命令，不能将生产窗口改回 500 或跳过验收。
 只有全部验收通过才进入旧服务停机和发布切换。若更新终端仍报 `release_probe_service`

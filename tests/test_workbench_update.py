@@ -313,6 +313,37 @@ def test_online_packaging_changes_at_both_checks(tmp_path, change, blocked):
         assert module.verify_release(candidate)['files']['pyproject.toml'] != before
 
 
+def test_online_probe_update_still_requires_candidate_acceptance(tmp_path):
+    import json
+    from test_release_runtime import commands, installation
+
+    project, *_ = installation(tmp_path)
+    for stage in ('old', 'new', 'failed'):
+        (tmp_path/stage).mkdir()
+    deploy = project/'deploy/workbench-linux'
+    (deploy/'acceptance-sys.json').write_text('{}')
+    anchor, _ = module.prepare_release(project, tmp_path/'old', commands([]))
+    for name in ('release_probe.py', 'release_probe_service.py', 'acceptance-sys.json', 'native_deployment.py'):
+        with (deploy/name).open('a') as stream:
+            stream.write('\n')
+    calls = []
+    runner = commands(calls)
+    candidate, _ = module.prepare_release(project, tmp_path/'new', runner, online_anchor=anchor)
+    assert module.incompatible(anchor, candidate) is None
+    assert any(str(candidate/'deploy/workbench-linux/release_probe.py') in args for args in calls)
+
+    def incomplete_probe(args, env):
+        runner(args, env)
+        if any(str(arg).endswith('release_probe.py') for arg in args):
+            receipt = Path(args[-1])/'acceptance.json'
+            report = json.loads(receipt.read_text())
+            report['scenarios'].pop()
+            receipt.write_text(json.dumps(report))
+
+    with pytest.raises(ValueError, match='scenario coverage'):
+        module.prepare_release(project, tmp_path/'failed', incomplete_probe, online_anchor=anchor)
+
+
 def test_online_markdown_keeps_prompts_with_the_worker_release(tmp_path):
     from perfsage.workbench.online_release import launch, worker_release
     from test_release_runtime import commands, installation

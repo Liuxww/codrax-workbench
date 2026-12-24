@@ -52,6 +52,18 @@ def test_markdown_addition_and_removal(releases, name, removable):
     assert incompatible(b,a) == (None if removable else name)
 
 
+@pytest.mark.parametrize('filename', [
+    'release_probe.py', 'release_probe_service.py', 'acceptance-sys.json', 'native_deployment.py',
+])
+def test_candidate_checks_can_change_but_must_remain_present(releases, filename):
+    a, b, empty, _ = releases
+    name = 'deploy/workbench-linux/' + filename
+    for root in (a, b):
+        (root/'release.json').write_text(json.dumps({'files': {name: root.name}}))
+    assert incompatible(a, b) is None
+    assert incompatible(a, empty) == incompatible(empty, b) == name
+
+
 def test_worker_identity_and_resume(releases):
     a,b,*_ = releases
     state = a.parent.parent/'config'/('online-'+a.name)

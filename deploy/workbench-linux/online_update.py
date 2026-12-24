@@ -48,8 +48,11 @@ def incompatible_file(old, new, anchor, candidate):
             continue
         if name not in old or name not in new:
             return name
-        # These helpers run in the updater, outside the retained dispatcher.
-        if name in ('deploy/workbench-linux/online_update.py', 'deploy/workbench-linux/release_runtime.py'):
+        # Candidate checks run before publication. The retained service keeps
+        # its own pinned ExecStartPre and never imports the candidate's probes.
+        if name in ('deploy/workbench-linux/online_update.py', 'deploy/workbench-linux/release_runtime.py',
+                    'deploy/workbench-linux/native_deployment.py', 'deploy/workbench-linux/release_probe.py',
+                    'deploy/workbench-linux/release_probe_service.py', 'deploy/workbench-linux/acceptance-sys.json'):
             continue
         if name == 'pyproject.toml' and _source_metadata(anchor) == _source_metadata(candidate):
             continue

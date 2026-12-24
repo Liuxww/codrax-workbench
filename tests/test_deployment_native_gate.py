@@ -29,6 +29,9 @@ class Library:
     'perfsage_sys_export_text','perfsage_ftrace_export_text',
     'perfsage_sys_text_export_error','perfsage_ftrace_text_export_error',
     'perfsage_native_outcome_checkpoint','perfsage_native_outcome_checkpoint64',
+    'perfsage_execute_analysis_unit_consume_sources','perfsage_execute_analysis_unit_read_files',
+    'perfsage_execute_analysis_unit_read_snapshots',
+    'perfsage_snapshot_create','perfsage_snapshot_append','perfsage_snapshot_free',
     'perfsage_execute_analysis_unit_stream64','perfsage_reduce_analysis_units_stream64'])
 def test_loadable_incompatible_candidate_keeps_old_library(tmp_path,monkeypatch,bad):
     target=tmp_path/'build/libperfsage_vnext.so'
@@ -53,3 +56,15 @@ def test_deployment_gate_accepts_actual_configured_native_library(tmp_path):
     assert library is not None
     repo=Path(__file__).resolve().parents[1]
     subprocess.run([sys.executable,'-c',deployment.NATIVE_CHECK,str(library),str(repo)],cwd=tmp_path,check=True)
+
+
+def test_release_requires_file_and_snapshot_window_inputs(tmp_path):
+    from release_probe import REQUIRED_SCENARIOS,probe_large_window_inputs
+    from perfsage.vnext.configuration import load_configuration
+    assert 'large_window_inputs' in REQUIRED_SCENARIOS
+    config=load_configuration()
+    config['jank_detection']['mode']='frame_duration'
+    evidence=probe_large_window_inputs(config,tmp_path)
+    assert evidence['bytes']>8*1024*1024
+    assert evidence['readers']==['BlockInput','Snapshot']
+    assert evidence['frame_duration_ms']==90.0

@@ -4,9 +4,13 @@ The real wheel build is a separate deployment check. This contract checks
 the builder's actual translation units and their transitive local includes
 against the distribution manifest without copying the full source tree.
 """
-import json
 from pathlib import Path
 import re
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11, provided by pytest's dependencies
+    import tomli as tomllib
 
 import pytest
 
@@ -17,11 +21,17 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCAL_INCLUDE = re.compile(r'^\s*#\s*include\s*"([^"\n]+)"', re.MULTILINE)
 
 
-def _native_distribution_patterns():
-    project = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
-    declaration = next(line for line in project.splitlines()
-                       if line.startswith('"share/perfsage/native" = '))
-    return json.loads(declaration.split(' = ', 1)[1])
+def _native_distribution_files(root):
+    with (ROOT / 'pyproject.toml').open('rb') as stream:
+        data_files = tomllib.load(stream)['tool']['setuptools']['data-files']
+    packaged = set()
+    for destination, patterns in data_files.items():
+        if destination == 'share/perfsage/native' or destination.startswith('share/perfsage/native/'):
+            for pattern in patterns:
+                for path in root.glob(pattern):
+                    assert destination == 'share/perfsage/' + path.parent.relative_to(root).as_posix()
+                    packaged.add(path.resolve())
+    return packaged
 
 
 def test_native_distribution_tracks_new_sources_without_shipping_build_outputs(tmp_path):
@@ -32,14 +42,18 @@ def test_native_distribution_tracks_new_sources_without_shipping_build_outputs(t
         path.write_text('', encoding='utf-8')
     (native / 'examples').mkdir()
     (native / 'examples' / 'test.cpp').write_text('', encoding='utf-8')
-    packaged = {path for pattern in _native_distribution_patterns()
-                for path in tmp_path.glob(pattern)}
+    codec = native / 'third_party' / 'lz4'
+    codec.mkdir(parents=True)
+    for name in ('lz4.c', 'lz4.h', 'LICENSE'):
+        (codec / name).touch()
+        expected.add(codec / name)
+    (codec / 'private.c').touch()
+    packaged = _native_distribution_files(tmp_path)
     assert packaged == expected
 
 
 def test_native_build_plan_has_complete_distribution_include_closure(tmp_path, monkeypatch):
-    packaged = {path.resolve() for pattern in _native_distribution_patterns()
-                for path in ROOT.glob(pattern)}
+    packaged = _native_distribution_files(ROOT)
     native = ROOT / 'native'
     monkeypatch.setattr(build_native, '_source_directory', lambda: native)
     monkeypatch.setattr(build_native, '_windows_build_environment', lambda env: env)
@@ -49,7 +63,7 @@ def test_native_build_plan_has_complete_distribution_include_closure(tmp_path, m
 
     def inspect(path):
         path = path.resolve()
-        assert path.parent == native.resolve(), 'include escapes native source tree: ' + str(path)
+        assert native.resolve() in path.parents, 'include escapes native source tree: ' + str(path)
         assert path in packaged, 'required native file is not packaged: ' + path.name
         assert path.is_file(), 'packaged native file does not exist: ' + path.name
         if path in visited:
@@ -81,3 +95,4 @@ def test_native_build_plan_has_complete_distribution_include_closure(tmp_path, m
     assert closed == [True]
     assert any(path.suffix == '.cpp' for path in visited)
     assert any(path.suffix == '.h' for path in visited)
+    assert (native / 'third_party/lz4/lz4.c').resolve() in visited

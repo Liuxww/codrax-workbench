@@ -2,7 +2,7 @@
 
 Only synthetic loopback transport, no external model calls or production data.
 """
-from contextlib import nullcontext
+from contextlib import ExitStack,nullcontext
 import hashlib
 import json
 import os
@@ -13,7 +13,7 @@ from unittest.mock import patch
 from release_probe_service import SERVICE_SCENARIOS,probe_service_scenarios,synthetic_agent
 
 
-REQUIRED_SCENARIOS=SERVICE_SCENARIOS+('cancel_resume','owned_empty','owned_nonempty')
+REQUIRED_SCENARIOS=SERVICE_SCENARIOS+('cancel_resume','owned_empty','owned_nonempty','large_window_inputs')
 
 
 def run_check(report,scratch,name,action):
@@ -125,6 +125,42 @@ def probe_owned_tools(unit,checkpoint,*,require_nonempty=True):
     return restored
 
 
+def probe_large_window_inputs(config,scratch):
+    """Read the same frame through both large-input paths without a warm facts cache."""
+    from perfsage import native_unit
+    from perfsage.analysis_execution_policy import deterministic_configuration
+    from perfsage.vnext.legacy_report_adapter import adapt
+    from perfsage.vnext.native_execution import _request
+    from perfsage.vnext.source_preparation import read_window_inputs
+
+    trace=scratch/'large.ftrace'
+    # Put all real events beyond the first 8 MiB of comment lines.
+    raw=(b'#'+b' '*8190+b'\n')*1024+ACCEPTANCE_TRACE
+    size=trace.write_bytes(raw)
+    source=dict(source_id='large',path=str(trace),side='target',format='text_ftrace',
+                status='observed',sha256=hashlib.sha256(raw).hexdigest())
+    manifest=dict(run_id='large',sources=[source],config=config,metrics=[],local_scopes=[])
+    unit=_request(manifest,'large','large-window',native_unit.implementation_identity(),output_profile='report')
+    unit.update(frame_fact_window_ms=deterministic_configuration({})['frame_fact_window_ms'],
+                final_frame_results=True,frame_cards_only=True)
+    results={}
+    for kind in (native_unit.BlockInput,native_unit.Snapshot):
+        unit['input_assets']=[dict(source,cache_directory=str(scratch/kind.__name__))]
+        with ExitStack() as lease:
+            prepared=read_window_inputs([source],unit['input_assets'],reservation=size,max_trace_bytes=size,
+                cancelled=lambda:False,shared_open=lambda asset:open(asset['path'],'rb',buffering=0),
+                stream_lease=lease if kind is native_unit.BlockInput else None)
+            assert isinstance(prepared[0],kind),(kind.__name__,unit['input_assets'])
+            inputs=native_unit.ConsumableInputs(prepared)
+            analysis=native_unit.execute(unit,window_inputs=inputs)['analysis']
+            assert not inputs and analysis['status']=='succeeded' and analysis['findings'],kind.__name__
+            results[kind.__name__]=analysis
+    assert_same_result(results['BlockInput'],results['Snapshot'])
+    card,=adapt(results['Snapshot'])['frame']['items']
+    assert card['target']['frame_duration_ms']==90.0,card['target']['frame_duration_ms']
+    return dict(bytes=size,readers=list(results),frame_duration_ms=card['target']['frame_duration_ms'])
+
+
 def probe(scratch):
     scratch=Path(scratch).resolve()
     # Synthetic comparisons must not learn into the installation's history,
@@ -178,6 +214,7 @@ def _probe(scratch):
     # exercising actual tool admission/application rather than an empty plan.
     def owned_nonempty():probe_owned_tools(tool_request(config,scratch),scratch/'tool-checkpoint')
     run('owned_nonempty',owned_nonempty)
+    run('large_window_inputs',lambda:probe_large_window_inputs(config,scratch))
     assert [row['name'] for row in report['scenarios']]==list(REQUIRED_SCENARIOS)
     report.update(status='passed',checks=['service_upload_prepare_execute_reduce_report',
         'cancel_explicit_resume_identity','owned_plan_apply','nonempty_owned_tools_transport_equivalence',

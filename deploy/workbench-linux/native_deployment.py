@@ -84,6 +84,9 @@ for name in ('perfsage_interval_abi','perfsage_analysis_unit_abi',
     actual=capability()
     if actual!=1:raise RuntimeError('native validation '+name+' expected=1 actual='+str(actual)+' in '+sys.argv[1])
 for name in ('perfsage_execute_analysis_unit','perfsage_reduce_analysis_units',
+             'perfsage_execute_analysis_unit_consume_sources','perfsage_execute_analysis_unit_read_files',
+             'perfsage_execute_analysis_unit_read_snapshots',
+             'perfsage_snapshot_create','perfsage_snapshot_append','perfsage_snapshot_free',
              'perfsage_analysis_unit_result_free','perfsage_execute_analysis_unit_stream',
              'perfsage_reduce_analysis_units_stream','perfsage_reduce_analysis_units_observed',
              'perfsage_execute_analysis_unit_stream64','perfsage_reduce_analysis_units_stream64',
