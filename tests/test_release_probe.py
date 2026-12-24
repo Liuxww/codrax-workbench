@@ -177,6 +177,10 @@ def test_synthetic_operation_answer_survives_saved_statistics_projection(tmp_pat
     with version_provider(ACCEPTANCE_TRACE) as (provider,calls):
         context.summary_model=dict(enabled=True,endpoints=[dict(id='console',
             url=provider['metadata_url'].rsplit('/',1)[0]+'/chat/completions',model='synthetic-summary',api_key='synthetic')])
+        if not has_baseline:
+            # This statistics-only fixture exercises the single_operation JSON protocol.
+            # version_target covers the default graph with real measure points.
+            context.summary_model['operation_harness']=None
         output=ops.add_summaries(context,result)
     if not has_baseline:
         from perfsage.vnext.single_version_summary import SCHEMA
@@ -345,6 +349,36 @@ def test_synthetic_model_rejects_bad_protocol_with_diagnostics_and_closes(payloa
             assert error['error']['message'] and error['model']==payload['model']
             assert calls==[]
         with pytest.raises((httpx.ConnectError,httpx.ConnectTimeout)):client.post(url,json=payload)
+
+
+@pytest.mark.parametrize('batch',[
+    ['first','select','write','first','select','write'],
+    ['first','first','select','select','write','write'],
+    ['first','select','first','write','select','write'],
+])
+def test_single_summary_probe_accepts_interleaved_operations(batch):
+    from release_probe_service import verify_single_summary_phases
+    first=['single-'+phase for phase in batch]
+    revised=[phase.replace('first','revised') for phase in first]
+    phases=(['followup']+first+['frame-decision']*2+revised+
+            ['version-plan','version-write','version-audit'])
+    verify_single_summary_phases(dict(summary_phases=phases),2)
+
+
+@pytest.mark.parametrize('fault',['missing','duplicate','single-select','single-write','frame-decision',
+                                  'single-revised','version-plan','version-audit'])
+def test_single_summary_probe_rejects_incomplete_or_out_of_order_calls(fault):
+    from release_probe_service import verify_single_summary_phases
+    phases=(['followup']+['single-first','single-select','single-write']*2+
+            ['frame-decision']*2+['single-revised','single-select','single-write']*2+
+            ['version-plan','version-write','version-audit'])
+    if fault=='missing':phases.remove('single-write')
+    elif fault=='duplicate':phases[phases.index('single-write')]='single-select'
+    else:
+        index=phases.index(fault)
+        phases[index-1],phases[index]=phases[index],phases[index-1]
+    with pytest.raises(AssertionError):
+        verify_single_summary_phases(dict(summary_phases=phases),2)
 
 
 def test_probe_imports_current_workbench_before_release_verification(tmp_path,monkeypatch):

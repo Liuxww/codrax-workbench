@@ -1,4 +1,5 @@
 """Small, real service scenarios against isolated synthetic inputs."""
+from collections import Counter
 from contextlib import contextmanager,redirect_stderr
 from copy import deepcopy
 import base64
@@ -204,6 +205,24 @@ def verify_trace_result(analysis,targets,baselines):
             baseline_results=card['baseline']['analysis_results']
             assert baseline_results and baseline_results[0]['status']=='supported' and baseline_results[0]['evidence'],dict(
                 step='baseline_own_root_causes',observed=baseline_results)
+
+
+def verify_single_summary_phases(evidence,operations):
+    phases=evidence['summary_phases']
+    assert phases[:1]==['followup'],evidence
+    phases=phases[1:]
+    for start in ('single-first','single-revised'):
+        if start=='single-revised':
+            assert phases[:operations]==['frame-decision']*operations,evidence
+            phases=phases[operations:]
+        # Operations can interleave, but each selection needs a draft and each write a selection.
+        batch,phases=phases[:3*operations],phases[3*operations:]
+        seen=Counter()
+        for phase in batch:
+            seen[phase]+=1
+            assert seen[start]>=seen['single-select']>=seen['single-write'],evidence
+        assert seen=={start:operations,'single-select':operations,'single-write':operations},evidence
+    assert phases==['version-plan','version-write','version-audit'],evidence
 
 
 def startup_discovery_trace():
@@ -843,11 +862,7 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                         assert row['target_count']==1 and operation_summary['phase']=='revised',operation_summary
                         assert attempt['investigation']['without_structured_evidence']==1,attempt
                     assert evidence['focus_phases']==['focus-plan','focus-review'],evidence
-                    assert evidence['summary_phases']==(['followup']+
-                        ['single-first','single-select','single-write']*2+
-                        ['frame-decision']*2+
-                        ['single-revised','single-select','single-write']*2+
-                        ['version-plan','version-write','version-audit']),evidence
+                    verify_single_summary_phases(evidence,len(operation_rows))
                     assert evidence['summary_tool_calls']==0,evidence
                     groups=analysis['overview']['trace_frame_analysis']['groups']
                     for group in groups:
