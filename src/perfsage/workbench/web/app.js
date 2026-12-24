@@ -1290,6 +1290,32 @@ for(const preview of [true,false]) {
 }
 let clusterCursor='',clusterNext=null,clusterPages=[],clusterPending=false,clusterPerformancePending=false;
 let storageReadAt=0,storageGeneration;
+// Scenery only. Choose a new destination at the end of a trip, never on each poll or frame.
+$('studio-cat').addEventListener('animationiteration',event=>{
+  if(event.animationName!=='cat-stroll' || document.hidden) return;
+  const style=event.currentTarget.style;
+  const from=parseInt(style.getPropertyValue('--to') || '231',10);
+  const to=from<240 ? 250+Math.floor(Math.random()*137) : 95+Math.floor(Math.random()*136);
+  style.setProperty('--from',from+'px');
+  style.setProperty('--to',to+'px');
+  style.setProperty('--facing',to>from?'1':'-1');
+});
+function routeCourier(event) {
+  if(event.animationName!=='trace-trip' || document.hidden) return;
+  const route=$('studio-route').getBoundingClientRect();
+  const desks=$('codrax-slots').children;
+  // Only the first row borders the delivery aisle.
+  const stops=[];
+  for(const desk of desks) {
+    const rect=desk.getBoundingClientRect();
+    if(desk.offsetTop!==desks[0].offsetTop) break;
+    if(!desk.matches(':is(.slot-idle,.slot-busy):not(.slot-dispatch-paused)')) continue;
+    stops.push(rect.left+rect.width/2-route.left);
+  }
+  event.currentTarget.style.setProperty('--dock',stops.length?stops[Math.floor(Math.random()*stops.length)]/route.width*100+'%':'100%');
+}
+$('studio-courier').addEventListener('animationstart',routeCourier);
+$('studio-courier').addEventListener('animationiteration',routeCourier);
 function studioLighting(hour) {
   const phase=hour<6 || hour>=20?'night':hour<8?'dawn':hour<17?'day':'dusk';
   $('studio').setAttribute('data-light',phase);

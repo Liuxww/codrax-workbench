@@ -119,7 +119,11 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 .hat{opacity:var(--hat,0)}.ears{opacity:var(--ears,0)}.antenna{opacity:var(--antenna,0)}.headset{opacity:var(--headset,0)}
 .bot-0{--hat:1}.bot-1{--headset:1}.bot-2{--antenna:1}.bot-3{--ears:1}
 #studio-office.absent{display:none}
-.studio-cat{animation:studio-bob 2s steps(2) infinite alternate}
+#studio-cat{transform:translateX(355px)}
+.cat-facing{transform:scaleX(-1)}
+.cat-body{transform:translateY(2px)}
+.cat-tail{transform-origin:-11px -6px}
+.cat-eyes{transform-origin:0 -8px}
 .studio-zzz{animation:studio-zzz 2.4s steps(6) infinite}
 .bot-head{animation:studio-bob 1.5s steps(2) infinite alternate;animation-play-state:var(--motion,paused)}
 .bot-hands{stroke:#203646;stroke-width:2;fill:var(--shell)}
@@ -130,13 +134,53 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 @keyframes studio-bob{to{transform:translateY(-2px)}}
 @keyframes studio-type{to{transform:translateY(3px)}}
 @keyframes studio-zzz{0%,100%{opacity:0}45%{opacity:1}to{transform:translateY(-8px)}}
-@media(prefers-reduced-motion:reduce){.studio-cat,.studio-zzz,.bot-head,.bot-hands rect{animation:none}}
+@media(prefers-reduced-motion:reduce){
+  .studio-zzz,.bot-head,.bot-hands rect{animation:none}
+  .studio-status label:has(#studio-motion){display:none}
+}
 .studio-status{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:8px 14px;gap:4px 10px;font-size:12px;background:#fff;color:#526072}
 .studio-status label{display:flex;align-items:center;gap:4px;margin:0;color:inherit;font-size:12px}
 .studio-status input{width:auto;margin:0;accent-color:#5d62c6}
 #studio-work,#studio-rest h3{margin:0 auto;width:fit-content;position:relative}
+#studio-work{width:100%;justify-content:center}
 #studio-work h3,#studio-rest h3{font-size:12px;letter-spacing:1px;background:var(--plate);border:2px solid var(--slate);box-shadow:0 2px #4e577433;color:#fff;line-height:20px;padding:1px 14px}
 #studio-work h3:before,#studio-rest h3:before{content:"◆";font-size:9px;margin-right:7px;color:#b9c8ff}
+#studio-route{display:none;pointer-events:none;overflow:hidden;position:relative;width:100%;height:52px}
+#studio-courier{width:100%;position:absolute;inset:0;transform:translateX(100%)}
+#studio-courier svg{display:block;shape-rendering:crispEdges}
+.delivery-spark{opacity:0}
+@media(prefers-reduced-motion:no-preference){
+  #studio:has(#studio-motion:checked){
+    #studio-cat{animation:cat-stroll 9s linear infinite}
+    .cat-facing{transform:scaleX(var(--facing,-1))}
+    .cat-paws{animation:cat-walk 9s steps(1) infinite}
+    .cat-paws path{animation:cat-step .38s steps(2) infinite alternate}
+    .cat-paws path+path{animation-direction:alternate-reverse}
+    .cat-body{animation:cat-rest 9s steps(3) infinite}
+    .cat-tail{animation:cat-flick 1.4s steps(4) infinite alternate}
+    .cat-eyes{animation:cat-blink 4s steps(1) infinite}
+    #studio-work:has(+ #codrax-slots :is(.slot-idle,.slot-busy):not(.slot-dispatch-paused)) #studio-route{display:block}
+    #studio-courier{animation:trace-trip 10s ease-in-out infinite}
+    .trace-crate{animation:trace-drop 10s ease-in-out infinite}
+    .delivery-spark{animation:trace-flash 10s steps(3) infinite}
+  }
+}
+@keyframes cat-stroll{
+  0%,8%{transform:translateX(var(--from,355px))}
+  54%,100%{transform:translateX(var(--to,231px))}
+}
+@keyframes cat-step{from{transform:translateX(-2px)}to{transform:translateX(2px)}}
+@keyframes cat-walk{0%,54%{opacity:0}8%{opacity:1}}
+@keyframes cat-rest{
+  0%,6%,58%,100%{transform:translateY(2px)}
+  10%,18%,26%,34%,42%,50%{transform:translateY(-1px)}
+  14%,22%,30%,38%,46%,54%{transform:translateY(0)}
+}
+@keyframes cat-flick{to{transform:rotate(32deg)}}
+@keyframes cat-blink{92%{transform:scaleY(.25)}96%{transform:none}}
+@keyframes trace-trip{0%,89%,100%{transform:translateX(100%)}36%,55%{transform:translateX(calc(var(--dock,50%) - 30px))}}
+@keyframes trace-drop{0%,37%{transform:none;opacity:1}44%{opacity:1}48%,100%{transform:translateY(24px);opacity:0}}
+@keyframes trace-flash{0%,44%,55%,100%{opacity:0}48%{opacity:1}}
 #studio-rest{margin:0 14px 13px;background:repeating-linear-gradient(90deg,#ffffff05 0 5px,#0000 5px 10px),#ccd1e7;border:3px solid var(--slate);box-shadow:inset 0 0 0 2px #f7f8fa,0 3px #45526d33;outline:2px dashed #fff;outline-offset:-8px}
 #studio-rest h3{margin-top:-14px}
 #studio-rest h3 a{margin-left:10px;color:#e5ebff;font-size:11px;letter-spacing:0;font-weight:400}

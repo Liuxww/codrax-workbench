@@ -25,6 +25,27 @@ assert.doesNotMatch(html,/整体分析效率|cluster-efficiency/);
 assert.match(html.match(/<aside class="studio-side">[\s\S]*?<\/aside>/)[0],/id="studio-jobs"[\s\S]*id="studio-completed"[\s\S]*id="cluster-performance"[\s\S]*id="studio-storage"/);
 vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf('function updateAssistantScrollButton')),context);
 (async()=>{
+  const style=new Map();
+  const scene={style:{getPropertyValue:key=>style.get(key),setProperty:(key,value)=>style.set(key,value)}};
+  const stroll=()=>$('studio-cat').handlers.animationiteration({animationName:'cat-stroll',currentTarget:scene});
+  stroll();
+  assert.equal(style.get('--from'),'231px');
+  const right=parseInt(style.get('--to'));
+  assert.ok(right>=250 && right<=386);
+  stroll();
+  assert.equal(style.get('--from'),right+'px');
+  assert.equal(style.get('--facing'),'-1');
+  assert.ok(parseInt(style.get('--to'))>=95 && parseInt(style.get('--to'))<=230);
+  const trip={animationName:'trace-trip',currentTarget:scene};
+  $('studio-route').getBoundingClientRect=()=>({left:100,width:600});
+  const deskAt=(left,offsetTop,enabled)=>({offsetTop,matches:()=>enabled,getBoundingClientRect:()=>({left,width:100})});
+  $('codrax-slots').children=[deskAt(100,10,false),deskAt(200,10,true),deskAt(100,160,true)];
+  $('studio-courier').handlers.animationstart(trip);
+  assert.equal(style.get('--dock'),'25%');
+  $('codrax-slots').children=[];
+  $('studio-courier').handlers.animationiteration(trip);
+  assert.equal(style.get('--dock'),'100%');
+  assert.deepEqual(paths,[]);
   await vm.runInContext('loadClusterNodes()',context);
   assert.match($('cluster-status').textContent,/尚未接入/);
   response={configured:true,checked_at:100,summary:{total:2,online:1,quarantined:0,workers_total:32},next_cursor:'node-a',items:[
