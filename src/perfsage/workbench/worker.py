@@ -746,7 +746,9 @@ def main():
         from .compute_pool import ComputeClient
         address,capacity=gate['compute_pool']
         options['compute_admission']=ComputeClient(address,token,capacity)
-    execute_job(store,job_id,attempt,summary_model=gate.get('summary_model'),**options)
+    from .agent_activity import observe_model_calls
+    with observe_model_calls(store.root,job_id,attempt,gate.get('summary_model')) as settings:
+        execute_job(store,job_id,attempt,summary_model=settings,**options)
 
 
 if __name__=='__main__':main()

@@ -106,15 +106,201 @@
         </section>
 
         <section id="tab-cluster" hidden aria-label="集群监控">
-          <h2>整体分析效率</h2><p id="cluster-performance-status" role="status">正在读取实测指标…</p><div id="cluster-performance" class="cluster-summary"></div>
+          <div class="workshop-bar">
+            <h2>资源工坊</h2>
+            <span id="studio-time"></span>
+            <a href="#studio-orders">在办任务</a><a href="#studio-work">工作区</a><a id="studio-rest-link" href="#studio-rest" hidden>休息区</a>
+            <a href="#cluster-efficiency">分析效率</a><a href="#cluster-machines">计算节点</a>
+          </div>
+          <div id="studio">
+            <div class="studio-head">
+              <div><strong>工作台 Agent</strong><span id="studio-assistant">正在读取…</span><small>仅查看</small></div>
+              <a href="#cluster-machines"><strong>计算节点</strong><span id="studio-servers">正在读取…</span></a>
+            </div>
+            <div class="studio-hall">
+            <svg class="studio-floor" aria-hidden="true" width="100%" height="100%">
+              <rect width="100%" height="100%" fill="url(#wood)"/>
+              <rect width="100%" height="100%" fill="var(--shade)"/>
+            </svg>
+            <aside class="studio-side">
+              <div id="studio-orders">
+                <h3>在办分析任务 <span id="studio-checked"></span></h3>
+                <div id="studio-jobs">正在读取…</div>
+              </div>
+              <div class="storage-wall">
+                <div class="storage-caption"><strong>存储柜</strong><span id="storage-stamp">正在采集…</span></div>
+                <div id="studio-storage"></div>
+                <small>同盘区域共享余量，不累加</small>
+              </div>
+            </aside>
+            <svg class="studio-room" viewBox="0 0 480 144" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <pattern id="wood" patternUnits="userSpaceOnUse" width="96" height="48">
+                  <path fill="#e3e6ee" d="M0 0h96v48H0z"/><path fill="#e6e8f0" d="M0 0h96v16H0z"/><path fill="#dbdfe8" d="M0 32h96v16H0z"/>
+                  <path stroke="#b0b7c5" d="M0 0h96M0 16h96M0 32h96M0 48h96M12 0v16m34 0v16m33 0v16"/>
+                  <path stroke="#eceef3" d="M0 1h96M0 17h96M0 33h96M27 6h15m14 2h7M7 27h24m4-3h9M58 40h12m-48 2h12"/>
+                  <path stroke="#d1d7e2" opacity=".66" d="M16 4h2m-2 7h2m32 10h2m-2 5h2m31 12h2m-2 6h2M21 11h16m31-5h17M59 26h19M35 37h17"/>
+                </pattern>
+                <pattern id="wall" patternUnits="userSpaceOnUse" width="100" height="10">
+                  <path fill="#c1c6d0" d="M0 0h100v10H0z"/><path fill="#f6f7fa" d="M0 1h100v8H0z"/>
+                </pattern>
+                <g id="studio-window">
+                  <path fill="#45526d" d="M0 0h84v53H0z"/><path fill="var(--sky)" d="M4 4h76v44H4z"/>
+                  <path fill="var(--cloud)" d="M14 10h12v3h7v3H8v-3h6zm45 8h8v-3h7v5H59z"/>
+                  <path fill="var(--leaves)" d="M4 30h6v-5h8v6h10v4h6v-6h7v-4h5v6h3v3h9v-5h6v-4h9v5h7v18H4z"/>
+                  <path fill="var(--trees)" d="M4 39h9v-4h5v4h16v3h6v-4h17v-3h4v5h12v-4h7v12H4z"/>
+                  <path fill="#fff7cf" opacity="var(--stars)" d="M9 7h2v2H9zm9 12h2v2h-2zM44 8h2v2h-2zm21 5h2v2h-2zm8-7h2v2h-2z"/>
+                  <path stroke="#94a0b9" stroke-width="4" d="M28 3v46M55 3v46M3 23h78"/>
+                  <path fill="#fcfaff" d="M-2 48h88v4H-2z"/>
+                  <path fill="#fffce0" opacity=".26" d="M5 30 20 4h5L5 40zm53-8L69 4h5L63 22z"/>
+                  <path stroke="#fcfaff" d="M26 4v44M53 4v44M4 21h76M-2 49h88"/>
+                </g>
+                <g id="studio-light">
+                  <path fill="var(--sun)" opacity="var(--beam)" d="M5 53h20l-34 64h-20zm26 0h19l-34 64H-3z"/>
+                </g>
+                <g id="studio-lamp">
+                  <path fill="#3d3139" d="M-1 0h3v24h4v4h4v4h3v4h-25v-4h3v-4h4v-4h4z"/>
+                  <path fill="#d87947" d="M-4 26h9v3h4v4H-8v-4h4z"/><path fill="#ffd272" d="M-3 27h6v4h-6z"/>
+                  <path fill="var(--bulb)" d="M-9 34h19v3H4v3h-7v-3h-6z"/>
+                  <path fill="#ffcc68" opacity="var(--glow)" d="M-9 37h19l23 57h-65z"/>
+                  <path fill="#ffe8a4" opacity="var(--glow)" d="M-7 37H8l12 33h-39z"/>
+                </g>
+                <g id="studio-books">
+                  <path fill="#45526d" d="M0 0h42v79H0z"/><path stroke="#94a0b9" stroke-width="4" d="M3 2v75h36V2zM4 18h35M4 35h35M4 52h35"/>
+                  <path stroke="#77aaa0" stroke-width="4" d="M8 6v10m5-12v12m10 5v12m8 5v12m-13-9v9"/>
+                  <path stroke="#e5b06c" stroke-width="4" d="M18 8v8m12-12v12M8 24v9m25-11v11M8 38v12m15-10v10"/>
+                  <path stroke="#cc6a58" stroke-width="4" d="M23 5v11m12-8v8M13 22v11m5-9v9m10-12v12M13 38v12m23-8v8"/>
+                  <path fill="#c1c6d0" d="M5 56h15v18H5zm17 0h15v18H22z"/><path fill="#ffd380" d="M15 62h3v3h-3zm9 0h3v3h-3z"/>
+                </g>
+                <g id="studio-pot">
+                  <path fill="#874a46" d="M-9-12H9v4H7v9H-7v-9h-2z"/><path fill="#f29054" d="M-8-11H8v3H-8zm3 4h7v6h-7z"/>
+                  <path fill="#296451" d="M-1-12h-6v-4h-5v-7h8v5h3v-12h4v11h3v-5h7v7H9v5z"/>
+                  <path fill="#88be61" d="M-11-22h6v4h-6zm8-8h6v7h-6zm10 7h5v4H7z"/>
+                </g>
+                <g id="studio-rack">
+                  <path fill="#263647" d="M0 0h33v56H0z"/><path fill="#b9d4d8" d="M1 1h31v5H1z"/>
+                  <path stroke="#587488" stroke-width="5" d="M4 12h25M4 19h25M4 26h25M4 33h25M4 40h25"/>
+                  <path stroke="currentColor" stroke-width="2" d="M24 12h3m-3 7h3m-3 7h3m-3 7h3m-3 7h3M5 50h23"/>
+                  <path fill="currentColor" d="M11-4h11v5H11z"/>
+                </g>
+                <g id="studio-bot">
+                  <path fill="#21384b" d="M-12 7h24v17h-24z"/><path fill="var(--shell)" d="M-9 11H9v12H-9z"/>
+                  <g class="bot-head">
+                    <path fill="#1d3144" d="M-13-12h26v3h3v5h3v11h-3v4h-3v2h-26v-2h-3V7h-3V-4h3v-5h3z"/>
+                    <rect x="-14" y="-10" width="28" height="21" rx="4" fill="var(--shell)"/>
+                    <path fill="#fff8e9" d="M-10-9H0v2h-10z"/><rect x="-12" y="-5" width="24" height="14" rx="3" fill="#192f42"/>
+                    <path class="bot-eyes" stroke="var(--eyes)" stroke-width="3" d="M-6-1v6M6-1v6"/>
+                    <path class="bot-asleep" stroke="#b3d1df" stroke-width="2" d="M-9 3h6m6 0h6"/>
+                    <path fill="var(--eyes)" d="M-2 5h4v1h-4z"/>
+                    <path class="hat" fill="#ffbf48" stroke="#253746" stroke-width="2" d="M-17-7v-4h4v-4h7v-3H6v3h7v4h4v4z"/>
+                    <path class="ears" fill="var(--shell)" stroke="#263349" stroke-width="2" d="M-14-9v-8l8 7m12 0 8-7v8"/>
+                    <path class="headset" stroke="#263349" stroke-width="3" fill="none" d="M-18 1v-11h5v-5h26v5h5V3l-4 6h-5"/>
+                    <path class="antenna" fill="none" stroke="#263349" stroke-width="2" d="M0-11v-6h7v-2h4v4H7v-3"/>
+                  </g>
+                  <g class="bot-hands"><rect x="-15" y="17" width="11" height="8" rx="2"/><rect class="other-hand" x="5" y="17" width="11" height="8" rx="2"/></g>
+                </g>
+                <g id="studio-desk">
+                  <path fill="#60434a" opacity=".2" d="M7 20h101v68H7z"/>
+                  <path fill="var(--rug)" stroke="#fcfaff" stroke-width="2" stroke-dasharray="5 3" d="M6 12h100v72H6z"/>
+                  <path fill="none" stroke="#fcfaff" stroke-width="2" d="M9 15h94v66H9z"/>
+                  <path fill="#41223c" opacity=".35" d="M9 40h93v37l-8 8H0V53z"/>
+                  <rect x="27" y="17" width="44" height="40" rx="5" fill="#45526d"/>
+                  <path fill="#45526d" d="M9 37h94v39H9z"/><path fill="#aebbd3" d="M12 59h88v14H12z"/>
+                  <path fill="#fcfaff" d="M10 39h92v17H10z"/><path stroke="#ffcf8c" stroke-width="2" d="M10 40h92M10 54h92"/>
+                  <path stroke="#fcfaff" d="M13 60h22v12H13zm64 0h22v12H77zM10 46h92"/>
+                  <path fill="#fff4cf" d="M17 42h9v2h3v5h-3v2h-9z"/><path fill="#98543a" d="M18 43h7v2h-7z"/>
+                  <path fill="#45526d" d="M16 64h14v4H16zm66 0h14v4H82zM37 60h36v12H37z"/>
+                  <path stroke="var(--signal)" stroke-width="3" d="M42 63v6m6-6v6m6-6v6m6-6v6"/>
+                  <path fill="#263b50" d="M33 47h32v6H33zM69 21h29v23H86v5h7v2H73v-2h8v-5H69zM12 14h11v16h-4v12h-3V30h-4z"/>
+                  <path stroke="#bdd0cf" stroke-width="3" stroke-dasharray="3 1" d="M35 50h28"/>
+                  <path fill="#35506a" d="M71 23h25v16H71z"/>
+                  <path fill="var(--signal)" d="M14 16h7v11h-7zm77 24h4v2h-4z"/>
+                  <g class="desk-screen"><path stroke="var(--signal)" stroke-width="2" d="M73 38v-4m4 4v-8m4 8v-5m4 5V26m4 12v-7m4 7v-9"/></g>
+                  <use href="#studio-bot" x="48" y="25"/>
+                </g>
+                <g id="studio-sofa">
+                  <path fill="#725045" opacity=".2" d="M7 54h99v26H7z"/>
+                  <rect x="14" y="24" width="84" height="50" rx="9" fill="#45526d"/>
+                  <rect x="17" y="26" width="78" height="41" rx="8" fill="#abb1db"/>
+                  <path fill="#d7deef" d="M20 28h72v5H20zm0 25h72v10H20z"/>
+                  <path fill="#45526d" d="M12 44h12v25H12zm76 0h12v25H88z"/>
+                  <use href="#studio-bot" x="54" y="32"/>
+                  <path fill="#684039" d="M73 57h35v7h-3v13h-4V64H80v13h-4V64h-3z"/><path fill="#f2b473" d="M73 56h35v5H73z"/>
+                  <path fill="#fff6dc" d="M82 48h10v2h4v6h-4v2H82z"/><path fill="#914d3d" d="M83 49h8v2h-8z"/>
+                  <path class="studio-zzz" d="M67 14h6l-6 6h6M75 5h8l-8 8h8" stroke="#fff9ee" stroke-width="2" fill="none"/>
+                </g>
+                <g id="studio-role-desk">
+                  <path fill="#abb1db" stroke="#fcfaff" stroke-width="2" d="M58 87h121v39H58z"/>
+                  <path fill="#45526d" d="M69 82h96v34H69z"/><path fill="#fcfaff" d="M71 84h92v12H71z"/>
+                  <path fill="#aebbd3" d="M72 99h27v14H72zm31 0h27v14h-27zm31 0h27v14h-27z"/>
+                  <path fill="#fcfaff" d="M81 103h9v2h-9zm31 0h9v2h-9zm31 0h9v2h-9z"/>
+                  <g class="desk-screen"><path fill="#362d40" d="M72 41h25v15h-5v5h-5v-5H72z"/><path fill="#fff6df" d="M74 43h21v11h-5v4h-2v-4H74z"/><path stroke="#392835" stroke-width="2" stroke-dasharray="2 3" d="M78 49h14"/></g>
+                  <use href="#studio-bot" x="111" y="66"/>
+                  <path fill="#314058" d="M133 68h25v19h-25z"/><path fill="#ffe8bf" d="M135 70h21v15h-21z"/>
+                  <path stroke="#9271b7" stroke-width="2" d="M138 74h14m-14 4h12m-12 4h9"/>
+                  <path fill="#57738c" d="M76 85h18v6H76z"/><path fill="#ce7144" d="M74 81h18v4H74z"/>
+                </g>
+              </defs>
+              <path fill="url(#wall)" d="M0 0h480v80H0z"/>
+              <path stroke="#45526d" stroke-width="10" d="M0 75h480M172 0v80M307 0v80"/>
+              <path stroke="#94a0b9" stroke-width="6" d="M0 74h480M172 0v78M307 0v78"/>
+              <path stroke="#fcfaff" d="M0 71h480M170 0v76M305 0v76"/>
+              <path fill="#39426336" d="M0 80h480v6H0z"/>
+              <use href="#studio-window" x="74" y="14"/><use href="#studio-window" x="198" y="14"/><use href="#studio-window" x="323" y="14"/>
+              <use href="#studio-books" x="20" y="14"/><use href="#studio-books" x="417" y="14"/>
+              <use href="#studio-light" x="74" y="14"/><use href="#studio-light" x="198" y="14"/><use href="#studio-light" x="323" y="14"/>
+              <path fill="#45526d" d="M0 0h480v8H0z"/><path fill="#94a0b9" d="M0 2h480v4H0z"/>
+              <use href="#studio-lamp" x="181"/><use href="#studio-lamp" x="298"/>
+              <use href="#studio-pot" x="29" y="120"/><use href="#studio-pot" x="191" y="93"/>
+              <use href="#studio-pot" x="286" y="93"/><use href="#studio-pot" x="452" y="122"/>
+              <g id="studio-racks" transform="translate(152 36) scale(.68)"></g>
+              <g class="studio-cat" transform="translate(118 -37)">
+                <path fill="#93523d" d="M215 113v-9h4v-4h6v-3h13v3h5v-4l7 4h6l6-4v17z"/>
+                <path fill="#efa24a" d="M217 111v-6h5v-4h5v-2h12v4h9v-1h12v9z"/>
+                <path fill="#f9dc9d" d="M217 109h26v4h-26z"/><path stroke="#53313c" stroke-width="2" d="M245 107h5m4 0h4"/>
+              </g>
+              <path class="studio-zzz" transform="translate(118 -37)" stroke="#fff7e5" stroke-width="1.5" fill="none" d="M262 94h5l-5 5h5m2-10h7l-7 7h7"/>
+              <g transform="translate(-39 33) scale(.82)">
+                <use id="studio-office" href="#studio-role-desk"/>
+                <use id="studio-main" href="#studio-role-desk" x="107"/>
+                <use id="studio-operation" href="#studio-role-desk" x="214"/>
+                <use id="studio-version" href="#studio-role-desk" x="321"/>
+              </g>
+              <path fill="var(--shade)" d="M0 0h480v80H0z"/>
+            </svg>
+            <div class="studio-roles">
+              <div><strong>对话助手</strong><div id="role-office"></div></div>
+              <div><strong>主 Agent</strong><div id="role-main"></div></div>
+              <div><strong>操作 Agent</strong><div id="role-operation"></div></div>
+              <div><strong>版本 Agent</strong><div id="role-version"></div></div>
+            </div>
+            <div id="studio-work">
+              <h3>工作区 <span id="studio-count"></span></h3>
+            </div>
+            <div id="codrax-slots" class="slot-grid"></div>
+            <div id="studio-rest" hidden>
+              <h3>休息区 <span id="studio-rest-count"></span><a href="#studio-work">回到工作区 ↑</a></h3>
+              <div id="rest-slots" class="slot-grid"></div>
+            </div>
+            <div class="studio-rail" aria-hidden="true">
+              <svg viewBox="0 0 32 36"><use href="#studio-pot" x="16" y="34"/></svg>
+              <svg viewBox="0 0 32 36"><use href="#studio-pot" x="16" y="34"/></svg>
+            </div>
+            </div>
+            <div class="studio-status">
+              <span id="codrax-summary" role="status">正在读取槽位状态…</span>
+              <label><input type="checkbox" id="studio-details">展开全部指标</label>
+            </div>
+          </div>
+          <p class="speed-help">关闭后停止接收新调查，进行中的调查结束后移入休息区。开启后可继续接收待执行的调查。分析速度按实际调用统计，最近一次的速度不计作当前集群吞吐量。</p>
+          <h2 id="cluster-efficiency">整体分析效率</h2><p id="cluster-performance-status" role="status">正在读取实测指标…</p><div id="cluster-performance" class="cluster-summary"></div>
           <p class="muted">任务大小不同，任务数和工作单元数不能直接换算 Trace 处理速度。未接入完整 Trace 计数时不估算 Trace/h。</p>
-          <h2>计算节点</h2>
+          <h2 id="cluster-machines">计算节点</h2>
           <p id="cluster-status" role="status">正在读取集群状态…</p>
           <div id="cluster-summary" class="cluster-summary"></div>
           <p class="muted">Worker 为调度额度占用，不等同于 CPU 使用率。网络收发为整机实测吞吐，包含该机器其他流量；失联节点仍可能保留资源，不能当作空闲。</p>
           <div id="cluster-nodes" class="cluster-nodes"></div>
           <div class="row"><button id="cluster-prev" type="button" disabled>上一页</button><button id="cluster-next" type="button" disabled>下一页</button></div>
-          <h2>Agent 状态</h2><p id="codrax-summary" role="status">正在读取槽位状态…</p><p class="speed-help">关闭后，已分发的调查继续执行。打开后，进行中的分析任务可以继续向该 Agent 分发待执行的调查。</p><p class="speed-help">分析速度为实际调用统计；没有实测数据时显示未采集。最近一次调用速度不作为当前集群吞吐量。</p><div id="codrax-slots" class="slot-grid"></div>
         </section>
         <section id="tab-datasets" hidden>
           <div class="panel">

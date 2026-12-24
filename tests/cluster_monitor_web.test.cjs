@@ -1,12 +1,13 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 class Element {
-  constructor(tag){this.tag=tag;this.children=[];this.disabled=false;this.handlers={};}
+  constructor(tag){this.tag=tag;this.children=[];this.disabled=false;this.handlers={};this.attrs={};}
   append(...rows){this.children.push(...rows);} replaceChildren(...rows){this.children=rows;}
-  setAttribute(){} addEventListener(name,callback){this.handlers[name]=callback;}
+  setAttribute(k,v){this.attrs[k]=v;} getAttribute(k){return this.attrs[k];} addEventListener(name,callback){this.handlers[name]=callback;}
 }
 const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
 let response={configured:false,items:[]};const paths=[],opened=[];
 const context=vm.createContext({console,Date,Number,Map,Set,Math,encodeURIComponent,state:{generation:0},stageLabels:{},$,
+  document:{createElementNS:(_,tag)=>new Element(tag)},stageLabel:s=>s,jobStatus:j=>j.status,
   openAssistantJob:id=>opened.push(id),
   node:(tag,text,cls)=>Object.assign(new Element(tag),{textContent:text,className:cls}),
   button:(text,action)=>Object.assign(new Element('button'),{textContent:text,action}),
@@ -47,6 +48,32 @@ vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf
   const quiet=texts($('cluster-performance')).join(' ');
   assert.match(quiet,/等待中分析 0.*近一小时完成 0 任务\/h.*最近完成任务耗时 85.0 秒/);
   assert.match($('cluster-performance-status').textContent,/近一小时暂无执行耗时样本/);
+  for(const [hour,phase] of [[0,'night'],[6,'dawn'],[8,'day'],[17,'dusk'],[20,'night']]) {
+    context.studioLighting(hour);assert.equal($('studio').attrs['data-light'],phase);
+  }
+  context.showStudioJobs({running:1,waiting:2,active_jobs:[{id:'job-7',status:'running',phase:'parse',finished:3,total:5}]},
+                         {enabled:true,installed:true,running_calls:1,capacity:2});
+  assert.match($('studio-assistant').textContent,/1 \/ 2/);
+  assert.equal($('studio-office').attrs.class,'working');
+  assert.match(texts($('studio-jobs')).join(' '),/job-7.*parse 3\/5/);
+  assert.match(texts($('role-main')).join(' '),/未采集/);
+  context.showStudioJobs({running:2,waiting:0,active_jobs:[
+    {id:'job-8',display_name:'相机',status:'running',phase:'summarizing',agent_calls:{main:0,operation:3,version:0}},
+    {id:'job-9',status:'running',phase:'summarizing',agent_calls:{main:1,operation:0,version:0}}],
+    replay_calls:[{role:'version',job_id:'job-10'}]},
+    {enabled:true,installed:true,running_calls:1,capacity:2,tasks:[{activity:'report',job_ids:['job-7']}]});
+  assert.match(texts($('role-office')).join(' '),/调用 1 \/ 2.*报告追问.*job-7/);
+  assert.match(texts($('role-operation')).join(' '),/运行 × 3.*相机/);
+  assert.match(texts($('role-main')).join(' '),/运行 × 1.*job-9/);
+  assert.match(texts($('role-version')).join(' '),/运行 × 1.*回放.*job-10/);
+  assert.match(texts($('studio-jobs')).join(' '),/操作调查 × 3.*规划复核 × 1/);
+  $('role-operation').children[1].action();assert.equal(opened.pop(),'job-8');
+  context.showStudioJobs({running:0,waiting:0,active_jobs:[]},{enabled:false});
+  assert.equal(texts($('role-main')).join(' '),'空闲');
+  assert.equal($('studio-office').attrs.class,'absent');
+  response={checked_at:100,filesystems:{workspace:{total_bytes:2**40,free_bytes:2**30},'shared_traces_roots:2':{unavailable:true}}};
+  await context.loadStudioStorage(0);
+  assert.match(texts($('studio-storage')).join(' '),/剩余 1.0 GiB.*共 1.00 TiB.*共享 Trace 分片 2.*容量不可读/);
   const html=fs.readFileSync('src/perfsage/workbench/web/index.html','utf8');
   assert.equal((html.match(/data-tab="cluster"/g)||[]).length,1);assert.doesNotMatch(html,/data-tab="codrax"/);
   assert.match(html.slice(html.indexOf('id="tab-cluster"'),html.indexOf('id="tab-datasets"')),/id="codrax-slots"/);
@@ -55,19 +82,22 @@ vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf
     {id:'slot 2',name:'codrax 2',status:'idle',running_calls:0,dispatch_enabled:false},
     {id:'discovered',name:'discovered',status:'discovered'}]};
   const slotRows=()=> $('codrax-slots').children;
-  const dispatchButton=()=>slotRows()[0].children.find(child=>child.tag==='button');
+  const restRows=()=>$('rest-slots').children;
+  const dispatchButton=(row=slotRows()[0])=>row.children.find(child=>child.className==='slot-dispatch');
   await vm.runInContext('loadCodraxSlots()',context);
   assert.equal(dispatchButton().textContent,'关闭');
+  assert.match(dispatchButton().attrs['aria-label'],/关闭 codrax 1，停止接单/);
   slotRows()[0].children.find(child=>child.textContent==='查看任务 56abcdef').action();
   assert.deepEqual(opened,['job-20261209_120000_123456abcdef']);
-  assert.match(texts(slotRows()[0]).join(' '),/运行调用 1 · 逐帧深查并发 1/);
-  assert.equal(slotRows()[1].className,'slot-item slot-closed slot-dispatch-paused');
-  assert.match(texts(slotRows()[1]).join(' '),/已关闭.*打开/);
-  assert.equal(slotRows()[2].children.some(child=>child.tag==='button'),false);
+  assert.match(texts(slotRows()[0]).join(' '),/运行调用 1.*逐帧深查并发 1/);
+  assert.equal(restRows()[0].className,'slot-item slot-closed slot-dispatch-paused');
+  assert.match(texts(restRows()[0]).join(' '),/已关闭.*开启/);
+  assert.equal(dispatchButton(slotRows()[1]),undefined);
   await dispatchButton().action();
-  assert.equal(dispatchButton().textContent,'打开');
+  assert.equal(dispatchButton().textContent,'开启');
+  assert.match(dispatchButton().attrs['aria-label'],/开启 codrax 1，恢复接单/);
   assert.equal(slotRows()[0].className,'slot-item slot-busy slot-dispatch-paused');
-  assert.match(texts(slotRows()[0]).join(' '),/正在运行.*已停止接收新调查/);
+  assert.match(texts(slotRows()[0]).join(' '),/收尾中.*已停止接收新调查/);
   assert.ok(paths.includes('/codrax/slots/slot%201/dispatch'));
   await dispatchButton().action();
   assert.equal(dispatchButton().textContent,'关闭');
@@ -75,9 +105,25 @@ vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf
   response.items[0].status='idle';
   await vm.runInContext('loadCodraxSlots()',context);
   await dispatchButton().action();
-  assert.equal(slotRows()[0].className,'slot-item slot-closed slot-dispatch-paused');
-  assert.match(texts(slotRows()[0]).join(' '),/已关闭/);
-  await dispatchButton().action();
+  assert.equal(restRows()[0].className,'slot-item slot-closed slot-dispatch-paused');
+  assert.match(texts(restRows()[0]).join(' '),/已关闭/);
+  await dispatchButton(restRows()[0]).action();
   assert.equal(slotRows()[0].className,'slot-item slot-idle');
+  response.items=Array.from({length:48},(_,i)=>({id:String(i),name:'Agent '+i,status:i<12?'busy':'idle',dispatch_enabled:i%2===0}));
+  await context.loadCodraxSlots();
+  assert.equal(slotRows().length,30);assert.equal(restRows().length,18);
+  const stable=slotRows()[0];
+  await context.loadCodraxSlots();assert.equal(slotRows()[0],stable);
+  response.items[1].status='idle';await context.loadCodraxSlots();
+  assert.equal(restRows().length,19);
+  const desk=row=>row.children.find(child=>child.className==='slot-desk');
+  desk(slotRows()[0]).handlers.click();
+  response.items[0].running_calls=2;
+  response.items.reverse();
+  await context.loadCodraxSlots();
+  assert.equal(desk(slotRows().at(-1)).getAttribute('aria-expanded'),'true');
+  assert.equal(desk(slotRows()[0]).getAttribute('aria-expanded'),'false');
+  response.items=[];await context.loadCodraxSlots();
+  assert.equal(slotRows().length,0);assert.equal($('studio-rest').hidden,true);
   console.log('cluster monitor UI behavior passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

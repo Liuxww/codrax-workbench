@@ -670,6 +670,35 @@ def test_report_query_preserves_integrity_authorization_and_io_budget(service,mo
     with pytest.raises(WorkbenchError):read_report(store,authorize,job_id,'ShaderCompile')
 
 
+def test_agent_monitor_shows_authorized_task_without_conversation(service,monkeypatch):
+    from fastapi.testclient import TestClient
+    from perfsage.workbench.app import create_app
+    app,_,_,project,_=service
+    job='job-'+'1'*32
+    with app.state.store.db(write=True) as db:
+        db.execute("INSERT INTO jobs(id,project_id,kind,request_key,request_digest,request,status,created,updated) "
+                   "VALUES(?,?,?,?,?,?,?,?,?)",(job,project['id'],'analysis','synthetic','x','{}','completed',0,0))
+    enabled=create_app(app.state.store.root,hosts=('testserver',),origins=('http://testserver',),
+                       assistant_model=MODEL,agent_chat={'enabled':True})
+    client,other=TestClient(enabled),TestClient(enabled)
+    headers={'Origin':'http://testserver'}
+    for session,name in [(other,'outsider'),(client,'analyst')]:
+        login=session.post('/api/workbench/v1/login',json=dict(username=name,password='synthetic-password-1234'),headers=headers)
+    seen=[]
+    async def reply(config,model,message,history,mode,handlers,check):
+        await handlers['list_resources']()
+        for session in (client,other):
+            result=await asyncio.to_thread(session.get,'/api/workbench/v1/cluster/performance')
+            seen.append(result.json()['workbench_agent']['tasks'])
+        yield {'type':'result','result':{'provider':'langchain','reply':'ok'}}
+    monkeypatch.setattr(agent_chat,'reply',reply)
+    headers['X-CSRF-Token']=login.json()['csrf']
+    response=client.post('/api/workbench/v1/agent/chat?stream=false',json=dict(message='hello',selected_job_id=job),headers=headers)
+    assert response.status_code==200,response.text
+    assert seen==[[dict(activity='inquiry',job_ids=[job])],[dict(activity='inquiry',job_ids=[])]]
+    assert client.get('/api/workbench/v1/cluster/performance').json()['workbench_agent']['tasks']==[]
+
+
 def test_stopping_response_headers_does_not_leak_agent_slots(service,monkeypatch):
     from fastapi.testclient import TestClient
     from starlette.requests import Request
@@ -698,6 +727,7 @@ def test_stopping_response_headers_does_not_leak_agent_slots(service,monkeypatch
         try:await response(scope,receive,send)
         except asyncio.CancelledError:pass
     for _ in range(3):asyncio.run(disconnect())
+    assert client.get('/api/workbench/v1/cluster/performance').json()['workbench_agent']['running_calls']==0
     assert client.post('/api/workbench/v1/agent/chat?stream=false',json={'message':'hello'},headers=headers).status_code==200
 
 
@@ -729,7 +759,11 @@ def test_busy_chats_reject_excess_without_blocking_control_plane(service,monkeyp
             assert len(entered)==2
             assert send().status_code==429
             assert client.get('/health').status_code==200
+            calls=client.get('/api/workbench/v1/cluster/performance').json()['workbench_agent']
+            assert calls==dict(enabled=True,installed=True,running_calls=2,capacity=2,
+                               tasks=[dict(activity='inquiry',job_ids=[])]*2)
             with enabled.state.store.db() as db:
                 assert db.execute('SELECT count(*) FROM jobs').fetchone()[0]==0
         finally:release.set()
         assert all(f.result().status_code==200 for f in futures)
+    assert client.get('/api/workbench/v1/cluster/performance').json()['workbench_agent']['running_calls']==0

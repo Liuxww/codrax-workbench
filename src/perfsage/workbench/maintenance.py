@@ -159,10 +159,16 @@ def _tree_size(roots):
     return _size(paths())
 
 
-def inventory(store, archives):
+def filesystem_usage(store, archives):
+    """Only filesystem counters. No inventory, directory walks or publication gates."""
+    from ..runtime_storage import ROOTS,SHARDS
     result = {}
-    roots = dict(workspace=store.root,**{k:v for k,v in store.runtime_storage().items()
-                                       if k in ('results','checkpoints','traces','shared_traces') and v})
+    storage=store.runtime_storage()
+    roots=dict(workspace=store.root)
+    roots.update((role,storage[role]) for role in ROOTS if role in storage)
+    for role in SHARDS.values():
+        for index,path in enumerate(storage.get(role,()),1):
+            roots[f'{role}:{index}']=path
     if archives and archives.root:roots['archive']=archives.root
     for name,path in roots.items():
         try:
@@ -170,6 +176,11 @@ def inventory(store, archives):
             result[name] = dict(total_bytes=usage.total,used_bytes=usage.used,free_bytes=usage.free)
         except OSError:
             result[name] = dict(unavailable=True)
+    return result
+
+
+def inventory(store, archives):
+    result=filesystem_usage(store,archives)
     counts = {}
     with store.db() as db:
         for name,sql in [('registered_inputs','SELECT DISTINCT storage_path FROM assets WHERE available=1'),

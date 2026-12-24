@@ -47,3 +47,58 @@ def test_console_efficiency_counts_final_attempt_once_and_includes_retry_time(tm
     quiet=snapshot(store,now=5000)
     assert quiet['jobs_per_hour']==0 and quiet['average_execution_seconds'] is None
     assert quiet['last_completed_execution']=={'finished_at':990,'execution_seconds':20}
+
+
+def test_only_active_analysis_reads_attempt_telemetry(tmp_path,monkeypatch):
+    from perfsage.workbench import analysis_performance
+    store=Store(tmp_path).initialize()
+    statuses=['preparing','running','stopping','queued','accepted','ready','failed','completed']
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO users(id,username,password_hash) VALUES('u','u','unused')")
+        db.execute("INSERT INTO projects(id,name,created) VALUES('p','p',0)")
+        for i,status in enumerate(statuses+['running']):
+            db.execute('INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,attempt,created,updated) '
+                       'VALUES(?,?,?,?,?,?,?,?,?,?,?)',(str(i),'p','u','analysis' if i<len(statuses) else 'prepare',
+                       str(i),'digest','{"private":"secret"}',status,2,i,1000))
+    reads=[]
+    def read(root,job,attempt):
+        reads.append((job,attempt))
+        return dict(execution_progress=dict(stage='parse',finished=3,total=10,current_file='secret'),
+                    resources=dict(elapsed_seconds=23,rss_bytes=128),input_errors=['secret'])
+    monkeypatch.setattr(analysis_performance,'read_progress',read)
+    data=snapshot(store)
+    assert data['running']==data['waiting']==3
+    assert reads==[('0',2),('1',2),('2',2)]
+    assert data['active_jobs'][1]['finished']==3 and data['active_jobs'][1]['rss_bytes']==128
+    assert 'secret' not in str(data)
+    from perfsage.workbench.agent_activity import observe_model_calls
+    from perfsage.model_pool import role_activity
+    with observe_model_calls(store.root,'1',2,dict(enabled=True)) as settings:
+        with role_activity(settings,'operation'),role_activity(settings,'operation'),role_activity(settings,'version'):
+            rows=snapshot(store)['active_jobs']
+            assert rows[0]['agent_calls'] is None
+            assert rows[1]['agent_calls']==dict(main=0,operation=2,version=1)
+        assert snapshot(store)['active_jobs'][1]['agent_calls']==dict(main=0,operation=0,version=0)
+
+
+def test_agent_activity_across_processes_and_cancel(tmp_path):
+    import asyncio
+    import subprocess
+    import sys
+    import pytest
+    from perfsage.workbench.agent_activity import observe_model_calls, read_model_calls
+    from perfsage.model_pool import role_activity
+    with observe_model_calls(tmp_path,'job',3,dict(enabled=True)) as settings:
+        with pytest.raises(asyncio.CancelledError),role_activity(settings,'main'):
+            code=("import sys;from perfsage.workbench.agent_activity import read_model_calls;"
+                  "assert read_model_calls(sys.argv[1],'job',3)==dict(main=1,operation=0,version=0)")
+            subprocess.run([sys.executable,'-B','-c',code,str(tmp_path)],check=True)
+            assert read_model_calls(tmp_path,'job',2) is None
+            raise asyncio.CancelledError
+        assert read_model_calls(tmp_path,'job',3)==dict(main=0,operation=0,version=0)
+    # Unavailable telemetry must not prevent an admitted call.
+    unavailable=tmp_path/'file'
+    unavailable.touch()
+    with observe_model_calls(unavailable,'job',1,dict(enabled=True)) as settings:
+        with role_activity(settings,'main'):
+            assert read_model_calls(unavailable,'job',1) is None

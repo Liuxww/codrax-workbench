@@ -11,7 +11,7 @@ import asyncio
 import anyio
 import logging
 from threading import Event
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from pathlib import Path
 from contextlib import asynccontextmanager,nullcontext
 
@@ -87,7 +87,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     assistant_capacity=BoundedSemaphore(2)
     from . import agent_chat as agent_runtime
     agent_config=agent_runtime.validate_config(agent_chat)
-    agent_capacity=BoundedSemaphore(2)
+    agent_limit=2
+    agent_capacity=BoundedSemaphore(agent_limit)
+    active_agent_calls={}
     from .codrax_dispatch import CodraxDispatch
     codrax_dispatch=CodraxDispatch(store.root/'codrax-capacity')
     app.state.codrax_dispatch=codrax_dispatch
@@ -407,11 +409,35 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         try:return cluster_monitor.snapshot(after,limit)
         except Exception:raise WorkbenchError('cluster_unavailable',503,'集群状态暂时无法读取，请稍后刷新。') from None
 
+    storage_probe=Lock()
+    storage_sample=None
+    @app.get(API+'/cluster/storage')
+    def cluster_storage(request:Request):
+        nonlocal storage_sample
+        user(request)
+        from .maintenance import filesystem_usage
+        # A slow mount must not accumulate probes from other viewers.
+        if storage_sample and time.time()-storage_sample['checked_at']<60:return storage_sample
+        if not storage_probe.acquire(blocking=False):
+            if storage_sample:return dict(storage_sample,refreshing=True)
+            raise WorkbenchError('storage_sampling',503,'正在采集存储容量。')
+        try:
+            filesystems=filesystem_usage(store,result_archives)
+            storage_sample=dict(filesystems=filesystems,checked_at=time.time())
+            return storage_sample
+        finally:storage_probe.release()
+
     @app.get(API+'/cluster/performance')
     def cluster_performance(request:Request):
-        user(request)
+        actor=user(request)
         from .analysis_performance import snapshot
-        result=dict(console=snapshot(store),cluster=None,cluster_available=cluster_monitor is not None)
+        console=snapshot(store)
+        console['replay_calls']=operation_replays.running_calls(actor['id'])+version_replays.running_calls(actor['id'])
+        calls=[dict(activity=call['activity'],job_ids=call['job_ids'] if call['owner']==actor['id'] else [])
+               for call in active_agent_calls.copy().values()]
+        result=dict(console=console,cluster=None,cluster_available=cluster_monitor is not None,
+                    workbench_agent=dict(enabled=agent_config['enabled'],installed=agent_runtime.available(),
+                                         running_calls=len(calls),capacity=agent_limit,tasks=calls))
         if cluster_monitor is not None:
             try:result['cluster']=cluster_monitor.performance()
             except Exception:result['cluster_available']=False
@@ -1037,6 +1063,14 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         pinned_filters=None
         if not agent_capacity.acquire(blocking=False):
             raise WorkbenchError('agent_busy',429,message='调查并发已满，请稍后重试。')
+        # Never project prompts, attachment names or model responses into telemetry.
+        admission=object()
+        activity='report' if report_targets or pinned else 'task' if workspace_turn or mode=='task' else 'inquiry'
+        current_call=dict(owner=owner,activity=activity,job_ids=[])
+        active_agent_calls[admission]=current_call
+        def release():
+            if active_agent_calls.pop(admission,None) is not None:
+                agent_capacity.release()
         from .agent_queries import resources as query_resources
         from .report_query_session import ReportQuerySession
         inquiry_context=value.get('inquiry_context')
@@ -1081,7 +1115,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         def scoped_job(job_id,capability):
             if job_id not in job_scope:
                 raise WorkbenchError('invalid_agent_query',message='只能查询本轮明确选定或已列出的任务。')
-            return resource(request,'jobs',job_id,capability)[1]
+            job=resource(request,'jobs',job_id,capability)[1]
+            current_call['job_ids']=[job_id]
+            return job
 
         async def get_job(job_id):
             job=scoped_job(job_id,'task.read')
@@ -1123,6 +1159,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 context['inquiry_context']=inquiry_context
             if lightweight:resource_snapshot=context
             if report_targets:context['jobs']=[row for row in context.get('jobs',[]) if row['id'] in report_targets]
+            if report_targets or selected_job:
+                current_call['job_ids']=[row['id'] for row in context.get('jobs',[])
+                                         if row['id'] in report_targets or row['id']==selected_job]
             if discover and not selected_job:
                 job_scope.update(job['id'] for job in context['jobs'])
             return context
@@ -1177,6 +1216,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 report=await run_in_threadpool(report_session(job_id).read,job_id,question,excerpt_id,filters,
                                                **({'ranking':True} if ranking else {'analysis':analysis} if analysis else
                                                   {'document':document} if document is not None else {}))
+                if report.get('status')=='ready':
+                    current_call['job_ids']=[job_id]
                 if pinned and excerpt_id==value['frame_excerpt']:
                     pinned_filters=report.get('frame_filters')
                     if value.get('preview_vsync') is not None:
@@ -1321,7 +1362,6 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             request.state.agent_value=dict(value,mode='inquiry',selected_job_id=investigation_scope.target_job_id,
                 attachment_ids=attachment_ids if investigation_scope.intent in ('performance','mcp') else [])
             return await agent_chat_reply(request,stream=stream)
-        released=False
         from .agent_mcp import transport as mcp_transport
         trace_handlers={}
         granted_sources={}
@@ -1343,11 +1383,8 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     with anyio.CancelScope(shield=True):await asyncio.gather(worker,return_exceptions=True)
             trace_handlers=dict(list_trace_files=list_trace_files,get_trace_source=get_trace_source)
         if mode=='inquiry' and not lightweight and attachment_ids and not trace_handlers:
-            agent_capacity.release()
+            release()
             raise WorkbenchError('agent_mcp_unavailable',503,message='Trace 附件分析需要配置可读取源文件的同机 stdio MCP；不会提交 codrax 分析任务。')
-        def release():
-            nonlocal released
-            if not released:released=True;agent_capacity.release()
         async def events():
             nonlocal report_queries
             try:
@@ -1378,6 +1415,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     from .agent_limits import MODEL_TIMEOUT_MAX
                     job_id,scope=(related[previous_frame][0],previous_scopes[previous_frame]) if previous_frame else (selected_job,trace_scope)
                     _,job=resource(request,'jobs',job_id,'report.read')
+                    current_call['job_ids']=[job_id]
                     if pinned and action=='verify_trace_sources':
                         # Only cards reauthorized in this turn share a content namespace.
                         arguments['card_contents']=card_contents

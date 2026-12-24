@@ -505,8 +505,11 @@ async def _operation_json(endpoint, settings, prompt, evidence, check, max_token
     # Unlike report generation, a planning turn has no outer model retry loop.
     # Retry transient transport failures inside this turn's existing deadline.
     planning = isinstance(evidence,dict) and evidence.get('scope')=='workbench_focus' and evidence.get('policy') in ('version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14')
+    from ..model_pool import role_activity
+    scope = evidence.get('scope') if isinstance(evidence, dict) else None
+    role = {'workbench_focus':'main', 'version':'version'}.get(scope, settings.get('_editor_role','operation'))
     with (endpoint_slot(dict(capacity_key='llm:'+url+'|'+endpoint['model']), capacity, check)
-          if capacity is not None else nullcontext()):
+          if capacity is not None else nullcontext()), role_activity(settings, role):
         async with httpx.AsyncClient(trust_env=openai_api, timeout=httpx.Timeout(request_seconds)) as client:
             model = ChatOpenAI(model=endpoint['model'], base_url=url[:-len('/chat/completions')],
                 api_key=key, timeout=request_seconds, max_retries=MODEL_RETRIES if planning and len(settings['endpoints']) == 1 else 0,
@@ -541,7 +544,6 @@ async def _operation_json(endpoint, settings, prompt, evidence, check, max_token
                             task.cancel()
                             await asyncio.gather(task, return_exceptions=True)
 
-                scope = evidence.get('scope') if isinstance(evidence, dict) else None
                 if scope=='workbench_focus':
                     from langchain.agents import create_agent
                     from ..main_agent import build_agent
@@ -1138,15 +1140,16 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
             model_calls.append(call)
             started=monotonic()
             try:
-                from ..model_pool import dispatch
+                from ..model_pool import dispatch, role_activity
                 async def invoke(item):
                     call.update(endpoint_id=item['id'], model=item['model'])
                     LOG.info('stage=summary_model_call status=running call=%d phase=%s endpoint=%s',
                         call['call'],call['phase'],call['endpoint_id'])
-                    if item is endpoint:
-                        return await handler(request)
-                    async with client_for(item) as alternate:
-                        return await handler(request.override(model=model_for(item, alternate)))
+                    with role_activity(settings, 'version' if version else 'operation'):
+                        if item is endpoint:
+                            return await handler(request)
+                        async with client_for(item) as alternate:
+                            return await handler(request.override(model=model_for(item, alternate)))
                 response=await retry_model_call(lambda:dispatch(settings,invoke,check),check,deadline,call)
                 call['status']='succeeded'
                 return response

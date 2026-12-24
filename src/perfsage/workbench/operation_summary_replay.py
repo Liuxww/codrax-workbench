@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+from contextlib import contextmanager
 from threading import BoundedSemaphore, Lock
 from uuid import uuid4
 
@@ -54,6 +55,7 @@ class SummaryReplayRecords:
         self.root = store.root/directory
         self.settings = settings if settings and settings.get('enabled') else None
         self.slots = BoundedSemaphore(2)
+        self.active_calls = {}
         self.receipts_lock = Lock()
         self.error_prefix = error_prefix
         # The service owns the workspace. A previous instance cannot finish these requests.
@@ -61,6 +63,21 @@ class SummaryReplayRecords:
             record = json.loads(path.read_bytes())
             if record['status'] in ('queued', 'running'):
                 self.write_receipt(path, dict(record, status='failed', error_code=error_prefix+'_interrupted'))
+
+    def model_settings(self, record):
+        @contextmanager
+        def observe(role):
+            token = object()
+            self.active_calls[token] = (role, record['job_id'], record['owner'])
+            try:
+                yield
+            finally:
+                del self.active_calls[token]
+        return dict(self.settings, _observe_role=observe)
+
+    def running_calls(self, owner):
+        return [dict(role=role, job_id=job if creator==owner else None)
+                for role,job,creator in self.active_calls.copy().values()]
 
     def write_receipt(self, path, record):
         # Windows can deny a reader that opens the receipt during replacement.
@@ -143,7 +160,7 @@ class OperationSummaryReplays(SummaryReplayRecords):
                 else:
                     record.update(status='succeeded', request=evidence)
                 return
-            updated = compose_operation_summary(row, self.settings, lambda:None,
+            updated = compose_operation_summary(row, self.model_settings(record), lambda:None,
                 execution_coverage=overview.get('operation_execution_coverage'),
                 has_baseline=layout.get('has_baseline', False), investigation=investigation,
                 force=True, request_observer=lambda request:record.update(request=request))

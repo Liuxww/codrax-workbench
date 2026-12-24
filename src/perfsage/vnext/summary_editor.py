@@ -316,6 +316,8 @@ def edit(settings, html, check, *, guide='', prompt_prefix='', operation_compari
 
     try:
         prompt = _PROMPT if public_deepseek else '\n\n'.join(part for part in (prompt_prefix, _PROMPT, guide) if part)
+        if 'version' in units:
+            settings=dict(settings, _editor_role='version')
         result=asyncio.run(request_report_json(settings,prompt,payload,check,max_tokens=3200,temperature=0,
                                              validate=validate))
         if result is not None:

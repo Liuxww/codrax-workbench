@@ -7579,6 +7579,35 @@ runtime_unit_timing 与 claim／commit 同事务登记，成功提交仅产生�
 
 Trace 处理速率尚未接入完整可信计数，trace_per_hour=null，前端在效率说明中标明未采集；单元可能包含多份 Trace，任务规模不同，不允许以任务数、工作单元数或 Agent 调用数换算 Trace/h、预计版本完成时间或实际加速比。已知差异不影响确定性分析结果、统计口径或缓存版本。
 
+### 资源工坊
+
+鸿蒙、卓易通和安卓共用这套运行监控。工坊不参与 Trace 分析、任务派发决策或运行结果认定。
+
+- 登录后读取 `GET /cluster/performance`。新增的 `console.active_jobs` 取自
+  `kind=analysis` 且处于 preparing、running、stopping 的任务，数量与 running 一致。
+  释放数据库连接后读取当前尝试的 worker、monitor 快照和角色计数。返回任务标识、
+  已保存名称、状态、取消标志、阶段、进度、耗时、RSS、已分配 Worker 和 agent_calls。
+- `agent_calls` 为 main（规划复核）、operation（操作调查）、version（版本汇总）在途调用数。
+  统计获得模型名额后到该次调用或工具循环退出的区间，不按任务阶段猜测，不累计已结束的调用。
+  工作进程用运行时模型设置传递观察器，按尝试在进度目录映射 `agent-calls.bin`，
+  三个小端 uint32 按上述顺序存放。无需逐次打开文件、刷新磁盘、写数据库或新增心跳。
+  映射不可用或老工作进程无数据时返回 null，显示未采集或已知下限，不改变模型准入和分析结果。
+- `console.replay_calls` 单列本服务汇总回放中的调用，按 role 和 job_id 关联原任务，
+  不增加分析任务数。回放和对话只对本人返回关联任务标识，不返回提示词、对话或附件。
+- `workbench_agent` 只读展示当前 HTTP 服务的 enabled、installed、running_calls、capacity
+  和 tasks（activity 及已授权关联的 job_ids）。
+  running_calls 统计持有工作台对话并发名额的请求，按实际交接、完成、失败和断开释放。
+  它不统计已转交的外部调查，不代表整个部署的进程数。分析槽位的调用数、逐帧并发、
+  实测速率和任务关联仍由 `GET /codrax/slots` 提供。仅已停接且确认空闲的槽位进入休息区。
+- 登录后读取 `GET /cluster/storage`。filesystems 用逻辑角色和从 1 开始的分片序号作键，
+  值为所在文件系统的 total_bytes、used_bytes 和 free_bytes 或 unavailable。
+  覆盖工作区、配置的运行存储、共享 Trace 与已完成帧分片和结果归档。路径不出服务，
+  容量不跨角色求和。每个 HTTP 服务按需缓存 60 秒，checked_at 为采样完成时间。
+  慢盘采样时其他读取返回带 refreshing 的上次结果，首次采样尚未完成则返回 503 storage_sampling。
+  不进入管理员清理预览、遍历目录或触发后台定时任务。
+- 工坊光照按浏览器本地小时和现有页面刷新周期更新，与任务时间统计独立。
+  前后端一起更新并重启服务，回退到上一套完整服务与页面，无数据库迁移。
+
 ## 集群只读观测（2026-10-15）
 
 ClusterMonitorPort.snapshot(after,limit) 返回有界节点分页、注册／在线／隔离数量、节点 Worker 额度与未释放 grant、最多八条当前工作身份，以及心跳和整机遥测。只读查询不解析 Trace，不创建任务，不裁决工作单元或释放容量。多语句投影是运行观测而非冻结统计快照，不能用于业务预算或结果发布。

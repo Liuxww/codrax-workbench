@@ -62,7 +62,7 @@ class VersionSummaryReplays(SummaryReplayRecords):
                 return
             context = AnalysisContext(run=directory,manifest=manifest,config=manifest.get('config',{}),
                 workers=1,backend='cpp',analysis_fingerprint=result['analysis_fingerprint'],catalog=None,
-                started=monotonic(),summary_model=self.settings)
+                started=monotonic(),summary_model=self.model_settings(record))
             (directory/'operation-summaries').mkdir()
             updated = _retry_saved_summary(context,result,proof,lambda:False,lambda _:None)
             overview = updated['overview']

@@ -459,9 +459,11 @@ def validate_result(value, phase, evidence):
 
 async def langchain_phase(phase, settings, evidence, context, directory):
     """A phase retains the same model for its tool calls and terminal submission."""
-    from ..model_pool import dispatch
-    return await dispatch(settings, lambda endpoint: _langchain_phase(
-        phase, endpoint, evidence, context, directory), evidence.budget.check)
+    from ..model_pool import dispatch, role_activity
+    async def invoke(endpoint):
+        with role_activity(settings, 'operation'):
+            return await _langchain_phase(phase, endpoint, evidence, context, directory)
+    return await dispatch(settings, invoke, evidence.budget.check)
 
 
 async def _langchain_phase(phase, endpoint, evidence, context, directory):

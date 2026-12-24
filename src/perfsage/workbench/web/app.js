@@ -467,7 +467,7 @@ function tab(name,userInitiated=false) {
   $('page-title').textContent = {jobs:'任务管理',issues:'问题管理',datasets:'数据接入',analysis:'新建分析',codrax:'Agent监控',cluster:'集群监控',assistant:'workbench 对话',customize:'插件'}[name];
   $('new-analysis').hidden = ['analysis','assistant','customize','issues'].includes(name);
   for (const item of ['datasets','analysis','jobs','cluster','assistant','customize','issues']) $('tab-' + item).hidden = item !== name;
-  if(name==='cluster') {loadClusterNodes();loadClusterPerformance();loadCodraxSlots();}
+  if(name==='cluster') refreshCluster();
   if(name==='analysis' && state.datasetCursor) guarded(completeDatasetPages);
 }
 function merge(old, incoming) {const seen = new Set(); return [...incoming,...old].filter(x => {if(seen.has(x.id)) return false; seen.add(x.id); return true;}).sort((a,b) => b.created-a.created || b.id.localeCompare(a.id));}
@@ -1289,12 +1289,118 @@ for(const preview of [true,false]) {
   }));
 }
 let clusterCursor='',clusterNext=null,clusterPages=[],clusterPending=false,clusterPerformancePending=false;
+let storageReadAt=0,storageGeneration;
+function studioLighting(hour) {
+  const phase=hour<6 || hour>=20?'night':hour<8?'dawn':hour<17?'day':'dusk';
+  $('studio').setAttribute('data-light',phase);
+  $('studio-time').textContent=({night:'夜间',dawn:'清晨',day:'白天',dusk:'黄昏'})[phase]+' · 本地时间';
+}
+function refreshCluster(generation=state.generation,poll=false) {
+  studioLighting(new Date().getHours());
+  if(!poll || storageGeneration!==generation || Date.now()-storageReadAt>=60000) loadStudioStorage(generation);
+  return Promise.all([loadClusterNodes(generation,poll),loadClusterPerformance(generation,poll),loadCodraxSlots(generation,poll)]);
+}
+async function loadStudioStorage(generation) {
+  if(storageGeneration!==generation) $('studio-storage').replaceChildren();
+  storageGeneration=generation;
+  storageReadAt=Date.now();
+  try {
+    const sample=await request('/cluster/storage');
+    if(generation!==state.generation) return;
+    const names={workspace:'工作区',results:'分析结果',checkpoints:'检查点',traces:'Trace 原件',shared_traces:'共享 Trace',
+      archive:'结果归档',shared_traces_roots:'共享 Trace 分片',completed_frames_roots:'已完成帧分片'};
+    const cabinets=[];
+    for(const [key,disk] of Object.entries(sample.filesystems)) {
+      const [role,part]=key.split(':');
+      const name=(names[role] || role)+(part?' '+part:'');
+      const cabinet=node('div',undefined,'studio-cabinet');
+      cabinet.append(node('strong',name));
+      if(disk.unavailable) cabinet.append(node('span','容量不可读'));
+      else {
+        const bar=node('meter');
+        bar.max=disk.total_bytes;bar.value=disk.free_bytes;
+        bar.setAttribute('aria-label',name+'剩余容量');
+        cabinet.append(node('span','剩余 '+clusterBytes(disk.free_bytes)),bar,node('small','共 '+clusterBytes(disk.total_bytes)));
+      }
+      cabinets.push(cabinet);
+    }
+    $('studio-storage').replaceChildren(...cabinets);
+    $('storage-stamp').textContent=new Date(sample.checked_at*1000).toLocaleTimeString('zh-CN')+(sample.refreshing?' · 正在更新':' · 每分钟采集');
+  } catch(error) {
+    if(generation===state.generation) {
+      $('storage-stamp').textContent='容量读取失败，已有数据可能过期';
+      if(error.code==='storage_sampling') storageReadAt=0;
+    }
+  }
+}
+function workshopSvg(tag,attributes) {
+  const item=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [key,value] of Object.entries(attributes)) item.setAttribute(key,String(value));
+  return item;
+}
+function showStudioRoles(local,agent) {
+  const office=$('studio-office');
+  office.setAttribute('class',!agent?.enabled || !agent.installed?'absent':agent.running_calls?'working':'available');
+  $('studio-assistant').textContent=!agent?'状态未采集':!agent.enabled?'未启用':!agent.installed?'未安装':
+    '对话调用 '+agent.running_calls+' / '+agent.capacity;
+  const assistant=$('role-office');
+  const link=(id,label)=>{
+    const action=button(label,()=>openAssistantJob(id));
+    action.title=label+' · '+id;
+    return action;
+  };
+  assistant.replaceChildren(node('span',agent?.enabled && agent.installed?
+    '调用 '+agent.running_calls+' / '+agent.capacity:$('studio-assistant').textContent));
+  for(const task of agent?.tasks || []) {
+    const activity=({report:'报告追问',task:'任务助手',inquiry:'深入调查'})[task.activity];
+    if(!task.job_ids.length) assistant.append(node('small',activity));
+    for(const id of task.job_ids) assistant.append(link(id,activity+' · '+id.slice(-8)));
+  }
+  const jobs=local?.active_jobs || [];
+  const incomplete=!local || jobs.length!==local.running || jobs.some(job=>!job.agent_calls);
+  for(const role of ['main','operation','version']) {
+    const target=$('role-'+role);
+    const current=jobs.filter(job=>job.agent_calls?.[role]>0);
+    const replays=(local?.replay_calls || []).filter(call=>call.role===role);
+    const count=current.reduce((n,job)=>n+job.agent_calls[role],replays.length);
+    const label=incomplete?(count?'至少 '+count+' 个调用':'未采集'):count?'运行 × '+count:'空闲';
+    $('studio-'+role).setAttribute('class',count?'working':'available');
+    target.replaceChildren(node('span',label));
+    for(const job of current) target.append(link(job.id,(job.display_name || job.id.slice(-8))+(count>job.agent_calls[role]?' × '+job.agent_calls[role]:'')));
+    for(const call of replays) target.append(call.job_id?link(call.job_id,'回放 · '+call.job_id.slice(-8)):node('small','总结回放'));
+  }
+}
+function showStudioJobs(local,agent) {
+  showStudioRoles(local,agent);
+  $('studio-checked').textContent=local.running+' 个运行中 · '+local.waiting+' 个等待中';
+  const rows=[];
+  for(const job of local.active_jobs || []) {
+    const row=node('div',undefined,'studio-order');
+    const link=button(job.display_name || job.id,()=>openAssistantJob(job.id));
+    link.title=job.id;
+    const stage=job.cancel_requested || job.status==='stopping'?'正在停止':
+      ['summarizing','summary_finalization'].includes(job.phase)?'总结中':stageLabel(job.phase,jobStatus(job));
+    const details=[stage+(Number.isFinite(job.finished) && job.total>0?' '+job.finished+'/'+job.total:'')];
+    if(Number.isFinite(job.elapsed_seconds)) details.push('已用 '+durationText(job.elapsed_seconds));
+    if(Number.isFinite(job.workers)) details.push(job.workers+' Worker');
+    if(Number.isFinite(job.rss_bytes)) details.push('RSS '+clusterBytes(job.rss_bytes));
+    for(const [role,name] of [['main','规划复核'],['operation','操作调查'],['version','版本汇总']]) {
+      if(job.agent_calls?.[role]) details.push(name+' × '+job.agent_calls[role]);
+    }
+    row.append(link,node('span',details.join(' · ')));
+    if(job.display_name) row.append(node('small',job.id));
+    rows.push(row);
+  }
+  $('studio-jobs').replaceChildren(...rows);
+  if(!rows.length) $('studio-jobs').textContent=local.running?'任务明细未采集':'当前没有正在分析的任务';
+}
 async function loadClusterPerformance(generation=state.generation,poll=false) {
   if(clusterPerformancePending) return;clusterPerformancePending=true;
   try {
     const value=poll?(await pollRead('/cluster/performance')).body:await request('/cluster/performance');
     if(generation!==state.generation) return;
     const box=$('cluster-performance');box.replaceChildren();const local=value.console;
+    showStudioJobs(local,value.workbench_agent);
     const seconds=local.average_execution_seconds;
     const last=local.last_completed_execution;
     const rows=[['运行中分析',local.running],['等待中分析',local.waiting],['近一小时完成',`${local.jobs_per_hour} 任务/h`]];
@@ -1308,11 +1414,16 @@ async function loadClusterPerformance(generation=state.generation,poll=false) {
     for(const [title,text] of rows) {const card=node('div',undefined,'cluster-stat');card.append(node('span',title),node('strong',String(text)));box.append(card);}
     const timing=typeof seconds==='number'?'':last?`近一小时暂无执行耗时样本。最近一次已完成任务于 ${new Date(last.finished_at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})} 完成。`:'暂无已完成任务的执行耗时记录。';
     $('cluster-performance-status').textContent=`控制台分析任务：近一小时失败 ${local.failed}、取消 ${local.cancelled}。${timing}执行耗时含重试、不含排队。${typeof local.trace_per_hour==='number'?'':'Trace 处理速度未采集。'}${value.cluster?`集群单元速度采用最近五分钟固定窗口。旧提交中 ${value.cluster.unrecorded_commits||0} 份缺少时间记录，未纳入速度统计。`:value.cluster_available===false?'集群效率指标尚未接入或暂不可读。':'集群效率指标暂不可读。'}`;
-  } catch(error) {if(generation===state.generation) $('cluster-performance-status').textContent='效率指标读取失败，已有展示可能已过期。';}
+  } catch(error) {if(generation===state.generation) {
+    showStudioRoles(null,null);
+    $('studio-checked').textContent='读取失败，已有数据可能过期';
+    $('cluster-performance-status').textContent='效率指标读取失败，已有展示可能已过期。';
+  }}
   finally {clusterPerformancePending=false;}
 }
 function clusterBytes(value) {
   if(typeof value!=='number'||!Number.isFinite(value)||value<0) return '未采集';
+  if(value>=1099511627776) return (value/1099511627776).toFixed(2)+' TiB';
   return value>=1073741824?`${(value/1073741824).toFixed(1)} GiB`:value>=1048576?`${(value/1048576).toFixed(1)} MiB`:`${(value/1024).toFixed(1)} KiB`;
 }
 async function loadClusterNodes(generation=state.generation,poll=false) {
@@ -1324,8 +1435,23 @@ async function loadClusterNodes(generation=state.generation,poll=false) {
     const box=$('cluster-nodes');box.replaceChildren();$('cluster-summary').replaceChildren();
     clusterNext=result.next_cursor;
     $('cluster-prev').disabled=!clusterPages.length;$('cluster-next').disabled=!clusterNext;
-    if(!result.configured) {$('cluster-status').textContent='尚未接入集群控制面。接入后将在这里显示真实节点，不以本机 Agent 槽位替代。';return;}
+    const racks=$('studio-racks');
+    racks.replaceChildren();
+    if(!result.configured) {
+      $('studio-servers').textContent='尚未接入';
+      $('cluster-status').textContent='尚未接入集群控制面。接入后将在这里显示真实节点，不以本机 Agent 槽位替代。';return;
+    }
     const summary=result.summary;
+    $('studio-servers').textContent=summary.online+' / '+summary.total+' 在线 · '+summary.quarantined+' 隔离 · 本页 '+result.items.length+' 台';
+    const count=result.items.length,columns=Math.max(1,Math.min(count,Math.ceil(Math.sqrt(count*2.6))));
+    const scale=Math.min(1,126/(columns*38),72/(Math.ceil(count/columns)*64));
+    result.items.forEach((item,index)=>{
+      const x=369+(index%columns-columns/2)*38*scale;
+      const y=106-(Math.ceil(count/columns)-Math.floor(index/columns))*64*scale;
+      const rack=workshopSvg('use',{href:'#studio-rack',transform:'translate('+x+' '+y+') scale('+scale+')',
+        color:({busy:'#64fac0',idle:'#9dd8ff',offline:'#ff7563',quarantined:'#ffd360'})[item.status] || '#c6c6c6'});
+      const title=workshopSvg('title',{});title.textContent=item.node_id;rack.append(title);racks.append(rack);
+    });
     $('cluster-status').textContent=`状态自动刷新 · 节点约 10 秒上报一次 · 更新于 ${new Date(result.checked_at*1000).toLocaleTimeString('zh-CN')}`;
     for(const [title,value] of [['已注册节点',summary.total],['在线节点',summary.online],['已隔离节点',summary.quarantined],['注册 Worker 总额',summary.workers_total]]) {
       const card=node('div',undefined,'cluster-stat');card.append(node('span',title),node('strong',String(value)));$('cluster-summary').append(card);
@@ -1347,78 +1473,102 @@ async function loadClusterNodes(generation=state.generation,poll=false) {
       box.append(card);
     }
     if(!result.items.length) box.append(node('p','暂无已注册计算节点。'));
-  } catch(error) {if(generation===state.generation) $('cluster-status').textContent='集群状态读取失败，当前展示可能已过期。';}
+  } catch(error) {if(generation===state.generation) {
+    $('studio-racks').replaceChildren();$('studio-servers').textContent='读取失败';
+    $('cluster-status').textContent='集群状态读取失败，当前展示可能已过期。';
+  }}
   finally {clusterPending=false;}
 }
 $('cluster-next').addEventListener('click',()=>{if(clusterNext&&!clusterPending){clusterPages.push(clusterCursor);clusterCursor=clusterNext;loadClusterNodes();}});
 $('cluster-prev').addEventListener('click',()=>{if(clusterPages.length&&!clusterPending){clusterCursor=clusterPages.pop();loadClusterNodes();}});
-async function loadCodraxSlots(generation = state.generation,poll=false) {
+function studioSlot(slot,generation,expanded) {
+  const independent=slot.status==='discovered';
+  const visual=independent?({running:'busy',idle:'idle'}[slot.runtime_status] || 'unknown'):slot.status;
+  const paused=slot.dispatch_enabled===false;
+  const display=paused && visual==='idle'?'closed':visual;
+  const label={busy:paused?'收尾中 · 停接':'正在运行',idle:'空闲',closed:'已关闭',disabled:'未启用',unavailable:'不可用'}[display] || '状态未知';
+  const status=independent?'已发现，未接入分析 · '+label:visual==='busy'?'分析运行占用':label;
+  const row=node('div',undefined,'slot-item slot-'+display+(paused?' slot-dispatch-paused':''));
+  row.title=slot.name+'：'+status+(paused?' · 已停止接收新调查':'')+' · 点击查看详情';
+  row.setAttribute('aria-label',row.title);
+  const desk=node('button',undefined,'slot-desk');
+  desk.type='button';
+  desk.setAttribute('aria-label','查看 '+slot.name+' 的详细指标');
+  row.slotExpanded=expanded;
+  desk.setAttribute('aria-expanded',String(expanded));
+  desk.addEventListener('click',()=>{
+    row.slotExpanded=!row.slotExpanded;
+    desk.setAttribute('aria-expanded',String(row.slotExpanded));
+  });
+  const svg=workshopSvg('svg',{viewBox:'0 0 112 88','aria-hidden':'true',class:'bot-'+agentIconVariant(slot)%5});
+  svg.append(workshopSvg('use',{href:display==='closed'?'#studio-sofa':'#studio-desk'}));
+  desk.append(svg);
+  row.append(node('strong',slot.name),desk,node('p',label,'slot-state'));
+  const load=independent?'未接入':display==='busy'?(paused?'收尾':'运行')+' × '+(slot.running_calls ?? '?'):label;
+  row.append(node('p',load,'slot-load'));
+  if(!independent) row.append(node('p','运行调用 '+(slot.running_calls ?? '未知'),'slot-calls'));
+  const performance=slot.performance;
+  row.append(node('p',speedLabel(performance?.throughput_per_minute)+(performance?.source==='last_run'?'（最近一次）':''),'slot-speed'));
+  if(slot.concurrency_per_run) row.append(node('p','逐帧深查并发 '+slot.concurrency_per_run,'slot-count'));
+  if(performance) row.append(node('p',(performance.source==='last_run'?'最近一次完成 ':'本轮完成 ')+performance.successful+' 次 · 失败 '+performance.failed+' 次','slot-count'));
+  if(!independent && typeof slot.dispatch_enabled==='boolean') {
+    row.append(node('p',paused?'已停止接收新调查':'接收新调查','slot-count'));
+    const action=button(paused?'开启':'关闭',async()=>{
+      await request('/codrax/slots/'+encodeURIComponent(slot.id)+'/dispatch',{method:'PUT',body:{enabled:paused}});
+      if(generation===state.generation) await loadCodraxSlots(generation);
+    });
+    action.className='slot-dispatch';
+    action.title=action.textContent+' '+slot.name+(paused?'，恢复接单':'，停止接单，已接的调查继续执行');
+    action.setAttribute('aria-label',action.title);
+    row.append(action);
+  }
+  for(const id of slot.job_ids || []) {
+    const action=button('查看任务 '+id.slice(-8),()=>openAssistantJob(id));
+    action.className='slot-job';action.title=id;row.append(action);
+  }
+  return row;
+}
+async function loadCodraxSlots(generation=state.generation,poll=false) {
+  const work=$('codrax-slots'),rest=$('rest-slots');
   try {
     const result=poll?(await pollRead('/codrax/slots')).body:await request('/codrax/slots');
-    if(generation !== state.generation) return;
-    const slots = result.items || [], statuses = {busy:'分析运行占用',idle:'工作台空闲',unknown:'占用状态未知',disabled:'未启用',unavailable:'不可用'};
-    $('codrax-slots').replaceChildren();
-    $('codrax-summary').textContent = !result.configuration_complete ? '部分配置无法读取，槽位信息可能不完整。' : !slots.length ? '当前未发现或配置 Codrax 槽位。' : `${slots.length} 个槽位 · ${slots.filter(x => x.status === 'busy').length} 个由分析任务占用 · 更新于 ${new Date(result.checked_at*1000).toLocaleTimeString('zh-CN')}`;
+    if(generation!==state.generation) return;
+    const slots=result.items || [];
+    const busy=slots.filter(slot=>slot.status==='busy').length;
+    const count=slots.length?slots.length+' 个槽位 · 分析占用 '+busy:'当前未发现或配置 Codrax 槽位。';
+    $('codrax-summary').textContent=(!result.configuration_complete?'部分配置无法读取，槽位信息可能不完整。':'')+count+' · '+new Date(result.checked_at*1000).toLocaleTimeString('zh-CN');
+    const active=[],sleeping=[];
     for(const slot of slots) {
-      const status = slot.status === 'discovered' ? `已发现，未接入分析 · ${{running:'正在独立运行',idle:'当前无运行进程',unknown:'运行状态未知'}[slot.runtime_status] || '运行状态未知'}` : statuses[slot.status] || '占用状态未知';
-      const visual = slot.status === 'discovered' ? (slot.runtime_status === 'running' ? 'busy' : slot.runtime_status === 'idle' ? 'idle' : 'unknown') : Object.hasOwnProperty.call(statuses,slot.status) ? slot.status : 'unknown';
-      const row = node('div'); row.tabIndex = 0;
-      const meter = node('span',undefined,'slot-meter'); meter.setAttribute('aria-hidden','true');
-      meter.append(node('span',undefined,'slot-block'));
-        row.append(node('strong',slot.name),meter);
-        const variant = agentIconVariant(slot);
-        const icon = node('span',undefined,`codrax-icon robot-color-${variant % 5} robot-expression-${variant % 5} robot-detail-${Math.floor(variant / 5)}`); icon.setAttribute('aria-hidden','true');
-        const head = node('span',undefined,'robot-head'), face = node('span',undefined,'robot-face');
-        face.append(node('span',undefined,'robot-smile')); head.append(face);
-        const body = node('span',undefined,'robot-body'); body.append(node('span',undefined,'robot-core'));
-        icon.append(head,body); row.append(icon);
-        const stateLabel = node('p',undefined,'slot-state');
-        row.append(stateLabel);
-        function renderState() {
-          const closed = slot.dispatch_enabled === false;
-          const display = closed && visual === 'idle' ? 'closed' : visual;
-          row.className = `slot-item slot-${display}${closed ? ' slot-dispatch-paused' : ''}`;
-          stateLabel.textContent = {busy:'正在运行',idle:'空闲',closed:'已关闭',unknown:'状态未知',disabled:'未启用',unavailable:'不可用'}[display];
-          row.title = `${slot.name}：${display === 'closed' ? '已关闭' : status}${closed && display !== 'closed' ? ' · 已停止接收新调查' : ''}`;
-          row.setAttribute('aria-label',row.title);
-        }
-        renderState();
-        if(slot.concurrency_per_run) row.append(node('p',`运行调用 ${slot.running_calls ?? '未知'} · 逐帧深查并发 ${slot.concurrency_per_run}`,'slot-count'));
-        const performance = slot.performance;
-        const rate = performance?.throughput_per_minute;
-        row.append(node('p',speedLabel(rate)+(performance?.source === 'last_run' ? '（最近一次）' : ''),'slot-speed'));
-        if(performance) row.append(node('p',`本轮完成 ${performance.successful} 次 · 失败 ${performance.failed} 次`,'slot-count'));
-      if(typeof slot.dispatch_enabled === 'boolean') {
-        const dispatchStatus=node('p',undefined,'slot-count');
-        const action=button('',async()=>{
-          const updated=await request('/codrax/slots/'+encodeURIComponent(slot.id)+'/dispatch',{
-            method:'PUT',body:{enabled:!slot.dispatch_enabled}
-          });
-          slot.dispatch_enabled=updated.dispatch_enabled;
-          renderState();
-          renderDispatch();
-          if(generation===state.generation) await loadCodraxSlots(generation);
-        });
-        function renderDispatch() {
-          dispatchStatus.textContent=slot.dispatch_enabled?'接收新调查':'已停止接收新调查';
-          action.textContent=slot.dispatch_enabled?'关闭':'打开';
-          action.setAttribute('aria-label',action.textContent+' '+slot.name+' 的调查分发');
-        }
-        renderDispatch();
-        row.append(dispatchStatus,action);
-      }
-      for(const id of slot.job_ids || []) {
-        const action=button(`查看任务 ${id.slice(-8)}`,()=>openAssistantJob(id));
-        action.title=id;row.append(action);
-      }
-      $('codrax-slots').append(row);
+      // Only a confirmed idle observation completes a pause. Unknown or failed slots stay visible.
+      (slot.dispatch_enabled===false && slot.status==='idle'?sleeping:active).push(slot);
+    }
+    $('studio-count').textContent=String(active.length);
+    $('studio-rest-count').textContent=String(sleeping.length);
+    $('studio-rest').hidden=$('studio-rest-link').hidden=!sleeping.length;
+    $('studio-rest-link').textContent='休息区 '+sleeping.length;
+    $('studio').setAttribute('data-density',slots.length>8?'compact':'normal');
+    for(const [grid,items] of [[work,active],[rest,sleeping]]) {
+      const prior=grid.children;
+      const byId=new Map(Array.from(prior,row=>[row.slotId,row]));
+      const rendered=items.map(slot=>{
+        const previous=slot.id && byId.get(slot.id);
+        const signature=JSON.stringify([generation,slot],(key,value)=>key==='sample_seconds'?undefined:value);
+        if(previous?.slotSignature===signature) return previous;
+        const row=studioSlot(slot,generation,previous?.slotExpanded===true);
+        row.slotId=slot.id;
+        row.slotSignature=signature;
+        return row;
+      });
+      if(prior.length!==items.length || rendered.some((row,i)=>prior[i]!==row)) grid.replaceChildren(...rendered);
     }
     return result;
-  } catch(error) {if(generation === state.generation) {
-      const message = '槽位状态读取失败，无法确认是否占用。';$('codrax-summary').textContent = message;
-      const row = node('div',undefined,'slot-item slot-unknown');row.title = message;row.tabIndex = 0;row.setAttribute('aria-label',message);
-      const meter = node('span',undefined,'slot-meter');meter.setAttribute('aria-hidden','true');meter.append(node('span',undefined,'slot-block'));row.append(meter);$('codrax-slots').replaceChildren(row);
-      row.append(node('p','状态未知','slot-state'),node('p','分析速度 暂无数据','slot-speed'));
+  } catch(error) {if(generation===state.generation) {
+    const message='槽位状态读取失败，无法确认是否占用。';
+    $('codrax-summary').textContent=message;$('studio-count').textContent='—';
+    rest.replaceChildren();$('studio-rest').hidden=$('studio-rest-link').hidden=true;
+    const row=node('div',undefined,'slot-item slot-unknown');
+    row.append(node('p','状态未知','slot-state'),node('p','分析速度 暂无数据','slot-speed'));
+    work.replaceChildren(row);
   }}
 }
 function agentIconVariant(slot) {
@@ -3161,7 +3311,7 @@ async function refreshCurrentPage() {
       case 'jobs': await loadJobs(); break;
       case 'issues': await openIssues(); break;
       case 'datasets': await loadDatasets(); await loadVersionDatasets(); break;
-      case 'cluster': await Promise.all([loadClusterNodes(),loadClusterPerformance(),loadCodraxSlots()]); break;
+      case 'cluster': await refreshCluster(); break;
       case 'analysis': await loadDatasets(); break;
       case 'customize': await openCustomizeSection(customizeSection); break;
     }
@@ -3586,7 +3736,7 @@ async function poll() {
           case 'datasets':
             await readBatch([loadDatasets(false,generation,true),loadVersionDatasets(generation,true)]);break;
           case 'cluster':
-            await Promise.all([loadClusterNodes(generation,true),loadClusterPerformance(generation,true),loadCodraxSlots(generation,true)]);break;
+            if(!document.hidden) await refreshCluster(generation,true);break;
           case 'assistant':
             await continuePreparedInvestigation(generation);
             if(state.assistantJobNodes?.some(({box})=>box.isConnected && !['completed','partial','failed','cancelled'].includes(box.dataset.status))) {

@@ -295,7 +295,7 @@ def _group_issues(issues,statistics):
     return sorted(grouped.values(),key=lambda issue:priority[issue['priority']])
 
 
-async def _request(endpoint,messages,deadline,cancelled,*,pool=None):
+async def _request(endpoint,messages,deadline,cancelled,*,pool=None,role='version'):
     """Stream one direct summary with the shared model request policy."""
     import httpx
     def check():
@@ -303,8 +303,11 @@ async def _request(endpoint,messages,deadline,cancelled,*,pool=None):
     async def receive():
         if pool is None:
             return await send(endpoint)
-        from ..model_pool import dispatch
-        return await dispatch(pool,send,check)
+        from ..model_pool import dispatch, role_activity
+        async def admitted(item):
+            with role_activity(pool, role):
+                return await send(item)
+        return await dispatch(pool,admitted,check)
 
     async def send(endpoint):
         body=dict(model=endpoint['model'],messages=messages,stream=True,response_format={'type':'json_object'})
@@ -499,7 +502,8 @@ REPORT=Template('''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta
 
 def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
     check_cancelled(cancelled);started=monotonic();deadline=float('inf') if timeout is None else started+timeout
-    issue_limit=10 if packet.get('analysis_task') in ('operation_degradation_comparison','operation_jank_summary') else 3
+    role='operation' if packet.get('analysis_task') in ('operation_degradation_comparison','operation_jank_summary') else 'version'
+    issue_limit=10 if role=='operation' else 3
     has_baseline=packet.get('has_baseline',(packet.get('operation') or {}).get('has_baseline',True))
     prompt=operation_prompt(has_baseline=has_baseline) if issue_limit==10 else PROMPT
     rollup=packet.get('summary_from_operations_only') is True
@@ -589,9 +593,10 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             return False
         def send(messages):
             if len(settings['endpoints'])>1:
-                return asyncio.run(_request(None,messages,deadline,cancelled,pool=settings))
+                return asyncio.run(_request(None,messages,deadline,cancelled,pool=settings,role=role))
             from perfsage.codrax_capacity import endpoint_slot
-            with endpoint_slot(dict(capacity_key='llm:'+endpoint['url']+'|'+endpoint['model']),2,check):
+            from ..model_pool import role_activity
+            with endpoint_slot(dict(capacity_key='llm:'+endpoint['url']+'|'+endpoint['model']),2,check), role_activity(settings, role):
                 return asyncio.run(_request(endpoint,messages,deadline,cancelled))
         try:
             value,usage=send([dict(role='system',content=prompt),dict(role='user',content=_json(payload))])

@@ -106,12 +106,14 @@ def test_rejection_cools_one_endpoint_without_replaying_other_errors(tmp_path, c
     assert all(b'synthetic' not in f.read_bytes() for f in tmp_path.rglob('*') if f.is_file())
 
 
-def test_real_planning_and_summary_clients_rotate_after_429(monkeypatch):
+def test_real_planning_and_summary_clients_rotate_after_429(monkeypatch,tmp_path):
     pytest.importorskip('langchain_openai')
+    from perfsage.workbench.agent_activity import observe_model_calls, read_model_calls
     settings = pool(3)
     seen = []
     def handle(request):
         seen.append(request.headers['authorization'])
+        assert read_model_calls(tmp_path,'job',1)==dict(main=int(len(seen)<3),operation=int(len(seen)==3),version=0)
         data = json.loads(request.content)
         assert data['model'] == 'deepseek-flash'
         if len(seen) == 1:
@@ -125,10 +127,12 @@ def test_real_planning_and_summary_clients_rotate_after_429(monkeypatch):
     monkeypatch.setattr(httpx, 'AsyncClient', LocalClient)
     def check():
         pass
-    for evidence in [dict(scope='workbench_focus', policy='version-goal/11'), dict(scope='operation')]:
-        result = asyncio.run(summary_agent.request_operation_json(
-            settings, 'return JSON', evidence, check, max_tokens=1024, request_seconds=20))
-        assert result == {'accepted':True}
+    with observe_model_calls(tmp_path,'job',1,settings) as runtime:
+        for evidence in [dict(scope='workbench_focus', policy='version-goal/11'), dict(scope='operation')]:
+            result = asyncio.run(summary_agent.request_operation_json(
+                runtime, 'return JSON', evidence, check, max_tokens=1024, request_seconds=20))
+            assert result == {'accepted':True}
+            assert not any(read_model_calls(tmp_path,'job',1).values())
     assert seen == ['Bearer synthetic-0', 'Bearer synthetic-1', 'Bearer synthetic-2']
 
 
@@ -180,18 +184,20 @@ def test_chat_releases_slot_during_tool_and_routes_next_call(monkeypatch):
     assert events[-1]['result']['reply'] == '读取完成'
 
 
-def test_direct_summary_stream_records_actual_endpoint(monkeypatch):
+def test_direct_summary_stream_records_actual_endpoint(monkeypatch,tmp_path):
+    from perfsage.workbench.agent_activity import observe_model_calls, read_model_calls
     import time
     settings = pool(2)
     def handle(request):
         assert request.headers['authorization'] == 'Bearer synthetic-1'
+        assert read_model_calls(tmp_path,'job',1)==dict(main=0,operation=0,version=1)
         answer = {'choices':[dict(delta=dict(content='{"result":true}'),finish_reason='stop')]}
         return httpx.Response(200, text='data: '+json.dumps(answer)+'\n\ndata: [DONE]\n')
     class Client(httpx.AsyncClient):
         def __init__(self, **kwargs):
             super().__init__(**kwargs, transport=httpx.MockTransport(handle))
     monkeypatch.setattr(httpx, 'AsyncClient', Client)
-    with reserve(settings):
+    with reserve(settings), observe_model_calls(tmp_path,'job',1,settings) as runtime:
         value, usage = asyncio.run(summary_llm._request(None, [], time.monotonic()+5,
-                                                       lambda:False, pool=settings))
+                                                       lambda:False, pool=runtime))
     assert value == {'result':True} and usage['endpoint_id'] == 'endpoint-1'

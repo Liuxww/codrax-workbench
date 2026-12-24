@@ -1,6 +1,6 @@
 """Runtime admission for independent workbench model APIs, shared by workers."""
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import logging
 import os
 from pathlib import Path
@@ -11,6 +11,12 @@ from .codrax_capacity import endpoint_key, endpoint_pool_slot
 
 
 LOG = logging.getLogger(__name__)
+
+
+def role_activity(settings, role):
+    """Count admitted callbacks only, excluding waits for model capacity."""
+    observe = settings.get('_observe_role')
+    return observe(role) if observe else nullcontext()
 
 
 @contextmanager

@@ -8,6 +8,19 @@ from perfsage.vnext import summary_agent
 from perfsage.workbench.app import create_app
 
 
+def test_replay_monitor_only_reports_live_calls_and_redacts_other_owners(tmp_path):
+    from perfsage.model_pool import role_activity
+    from perfsage.workbench.storage import Store
+    from perfsage.workbench.version_summary_replay import VersionSummaryReplays
+    replays=VersionSummaryReplays(Store(tmp_path).initialize(),dict(enabled=True))
+    settings=replays.model_settings(dict(owner='reader',job_id='job-7'))
+    with pytest.raises(ValueError),role_activity(settings,'version'):
+        assert replays.running_calls('reader')==[dict(role='version',job_id='job-7')]
+        assert replays.running_calls('other')==[dict(role='version',job_id=None)]
+        raise ValueError('interrupted')
+    assert not replays.running_calls('reader')
+
+
 @pytest.mark.parametrize('platform', ['default', 'harmony', 'guest'])
 def test_single_operation_replay_inspects_generates_and_publishes_separate_preview(tmp_path, monkeypatch, platform):
     settings = dict(enabled=True, endpoints=[dict(id='fixture', url='https://offline.invalid',
