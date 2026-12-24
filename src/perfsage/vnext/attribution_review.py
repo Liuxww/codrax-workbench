@@ -139,7 +139,7 @@ def depth(fact):
     return None
 
 
-def preserve(summary, facts):
+def preserve(summary, facts, *, single=False):
     """Bind a stronger fact only on the very same operation and pair, keeping original claim order."""
     paired={(f.get('operation'),f['target_frame'],f['baseline_frame']):ref for ref,f in facts.items()
             if f.get('source')=='native_frame_difference' and f.get('explanation')
@@ -240,6 +240,22 @@ def preserve(summary, facts):
             summary['items'].append(dict(**operation_issue(fact['profile']),refs=[ref],claim='measurement',
                                          attribution=dict(level=depth(fact),ref=ref,scope=fact['scope'])))
 
+    if single and supply:
+        # Component estimates overlap. Only the same operation's measured
+        # supply group can provide the total, never a sum of its components.
+        roots={f.get('operation'):r for r,f in facts.items() if f.get('kind')=='preanalysis_root'
+               and f.get('category')=='cpu_supply' and (visited is None or r in visited)}
+        for item in summary['items']:
+            refs=item['refs']
+            if not refs or facts[refs[0]].get('source')!='supply_breakdown':
+                continue
+            item.setdefault('priority','P3')
+            for r in list(refs):
+                fact=facts[r]
+                root=roots.get(fact.get('operation'))
+                if (fact.get('source')=='supply_breakdown' and root and root not in refs
+                        and facts[root]['target']['affected']==fact['affected']):
+                    refs.append(root)
 
     if 'version_agent' not in summary:
         for item in summary['items']:
@@ -393,12 +409,15 @@ def impact_headlines(items, groups, *, single):
             continue
         members={f.get('operation'):f for f in roots}
         totals=[f['target'] for f in members.values()]
-        if not all(t.get('affected') and t.get('recorded_impact') for t in totals):
+        if not all(t.get('affected') for t in totals):
             continue
         count=sum(int(t['affected'].split()[0]) for t in totals)
         if count:
-            total=sum(int(Decimal(t['recorded_impact'].split()[0])*1000) for t in totals)
-            metrics[i]=dict(positive_frames=count,delta_us=total,target_us=total,category=roots[0].get('category'))
+            measured=[int(Decimal(t['recorded_impact'].split()[0])*1000) for t in totals if t.get('recorded_impact')]
+            complete=len(measured)==len(totals) and not any(t.get('partial_impact') for t in totals)
+            total=sum(measured) if measured else None
+            metrics[i]=dict(positive_frames=count,delta_us=total if complete else 0,
+                            target_us=total,complete=complete,category=roots[0].get('category'))
 
     order=sorted(metrics,key=lambda i:issue_impact_order(metrics[i]))
     grades=sorted(items[i].get('priority','P3') for i in order)
@@ -407,14 +426,22 @@ def impact_headlines(items, groups, *, single):
         fact=metrics[i]
         values=fact.get('increased_only',fact)
         count=fact['positive_frames']
-        total=values['target_us']-values.get('baseline_us',0)
-        mean=mean_impact(total,count)[1:]
         fields=dict(priority=grade)
         estimated=single and fact['category']=='cpu_supply'
         if single:
-            title=re.sub(r'[（(][^（）()]*\d+\s*(?:帧|次丢帧|ms|毫秒)[^（）()]*[）)]$','',items[i].get('title','')).strip()
-            fields.update(title=title,impact_comparison=(
-                f"{count} 帧累计{'估算' if estimated else ''}影响 {total/1000:.3f} ms，帧均 {mean} ms"))
+            fields['title']=re.sub(r'(?:[（(][^（）()]*\d+\s*(?:帧|次丢帧|ms|毫秒)[^（）()]*[）)]|'
+                                   r'[，, ]*(?:涉及|影响)\s*\d+\s*帧)$','',items[i].get('title','')).strip()
+            if not fact['complete']:
+                known=values['target_us']
+                label='影响时长未量化' if known is None else (
+                    f"已知{'估算' if estimated else ''}影响{known/1000:.3f}ms，部分时长未量化")
+                display[i]=dict(fields,impact_scope=f'，{label}，{count}次丢帧')
+                continue
+        total=values['target_us']-values.get('baseline_us',0)
+        mean=mean_impact(total,count)[1:]
+        if single:
+            fields['impact_comparison']=(
+                f"{count} 帧累计{'估算' if estimated else ''}影响 {total/1000:.3f} ms，帧均 {mean} ms")
         else:
             fields['new_issue']=is_new_issue(fact)
         fields['impact_scope']=(f"{'，估算' if estimated else '，'}影响{mean}ms，{count}次丢帧"

@@ -9,6 +9,51 @@ from perfsage.vnext.finding_evidence import bind_findings, operation_key, resolv
 from perfsage.vnext.version_pages import scoped_catalog
 
 
+def test_auto_top_operations_reach_model_even_when_frame_plan_displaces_them(tmp_path, monkeypatch):
+    from perfsage.vnext import run_publication, summary_publication
+    from perfsage.vnext.frame_card_records import SCHEMA
+    from perfsage.vnext.operation_count_projection import operation_comparison
+    from perfsage.vnext.run_pipeline import AnalysisContext
+    from test_operation_agent_summary import Records
+
+    config=dict(frame_platform='auto',report_summary_scope='version',analysis_intensity='medium',
+                workbench_agent_policy='version-goal/14')
+    model=dict(enabled=True,endpoints=[dict(id='fixture',model='test',url='https://offline.invalid')])
+    context=AnalysisContext(tmp_path,dict(run_id='run',config=config,sources=[]),config,1,'native','fp',None,0,
+                            summary_model=model)
+    reports={}
+    rows=[]
+    for platform in ('harmony','guest'):
+        records=[r for r in Records(list(range(10,0,-1))).rows if r['side']=='target']
+        for row in records:
+            row['observation_id']=platform+row['observation_id']
+            row['scope'].update(report_platform=platform,application=platform)
+        total=sum(r['count'] for r in records)
+        reports[platform]=dict(overview=dict(operation_comparison=operation_comparison(records,total,0),
+                                             version_comparison=dict(target_frame_count=total)))
+        rows.extend(records)
+    result=dict(frame_card_schema=SCHEMA,report_layout=dict(has_baseline=False),platform_reports=reports,
+                analysis_fingerprint='fp')
+    async def respond(settings,prompt,packet,check,**kwargs):
+        if isinstance(packet,dict) and packet.get('scope')=='workbench_focus':
+            return dict(priorities=[dict(index=i,check='bottleneck') for i in range(6,11)])
+        if isinstance(packet,dict) and packet.get('scope')=='single_operation':
+            return dict(overview=dict(text='本操作尚缺少量测。',refs=['F1']),items=[])
+    monkeypatch.setattr(summary_agent,'request_operation_json',respond)
+    monkeypatch.setattr(summary_publication.SummaryPublication,'refresh',lambda *a,**k:None)
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda context,validated,**kwargs:validated.result)
+    published=run_publication._publish_platform_reports(context,result,rows,lambda:False)
+    for platform,report in published['platform_reports'].items():
+        overview=report['overview']
+        operations=overview['operation_comparison']['rows']
+        assert overview['main_agent']['selected']==[operation_key(r) for r in operations[5:]]
+        assert all(r['app_name']==platform for r in operations)
+        for row in operations[:5]:
+            revision=row['operation_evidence']['operation_summary']
+            assert revision['last_attempt']['status']=='succeeded',revision
+            assert revision['phase']=='first'
+
+
 @pytest.mark.parametrize('version',[False,True])
 def test_cited_vsync_is_not_an_affected_frame_count(version):
     facts=[dict(kind='preanalysis',observation='代表帧 Vsync ID 1689 · 界面测量')]
@@ -38,6 +83,44 @@ def test_common_impact_order_and_baseline_badge():
     paired=impact_headlines(items,pairs,single=False)
     assert list(paired)==[0,2,1] and paired[0]['new_issue']
     assert not impact_headlines(items,[roots,[dict(kind='representative_frame')]],single=True)
+
+
+def test_single_impact_keeps_counts_without_turning_partial_duration_into_a_mean():
+    from perfsage.vnext.attribution_review import impact_headlines
+    root=dict(kind='preanalysis_root',root_group_ref='layout',operation='首页',
+              target=dict(affected='2 帧',recorded_impact='12 ms',partial_impact=True))
+    other=dict(root,operation='详情',target=dict(affected='1 帧'))
+    display=impact_headlines([dict(title='布局，涉及 2 帧'),dict(title='详情布局')],
+                             [[root,other],[other]],single=True)
+    assert display[0]['title']=='布局'
+    assert display[0]['impact_scope']=='，已知影响12.000ms，部分时长未量化，3次丢帧'
+    assert display[1]['impact_scope']=='，影响时长未量化，1次丢帧'
+    assert all('impact_comparison' not in fields for fields in display.values())
+
+
+def test_single_supply_keeps_reviewed_draft_and_uses_group_impact(monkeypatch):
+    from perfsage.vnext import report
+    from perfsage.reporting import ReportRenderer
+    from perfsage.vnext.supply_breakdown import operation_fact
+
+    def unexpected(*args,**kwargs):
+        pytest.fail('single-version findings already have a graph review')
+    monkeypatch.setattr(operation_summary,'_edit_grouped_findings',unexpected)
+    profile=dict(frames=2,affected={},estimated_ns={},related={})
+    facts=dict(F1=operation_fact(profile),F2=dict(kind='preanalysis_root',name='供给不足',
+               category='cpu_supply',root_group_ref='supply',target=dict(affected='2 帧',recorded_impact='19.088 ms')))
+    draft=dict(overview=dict(text='供给不足。',refs=['F1']),operation_story=dict(mode='single',layout='core'),
+               items=[dict(title='供给不足',text='估算损失。',priority='P1',refs=['F1'],claim='measurement')])
+    row=operation_summary._finish_operation(dict(target_count=2),{},draft,facts,'first','new',{},None,
+                                            settings={'model':'fixture'},check=lambda:None,has_baseline=False)
+    revision=row['operation_evidence']['operation_summary']
+    assert revision['last_attempt']['status']=='succeeded' and revision['items'][0]['refs']==['F1','F2']
+    monkeypatch.setattr(ReportRenderer,'chunks',lambda self,data,**kwargs:iter([data]))
+    data=dict(report_layout=dict(has_baseline=False),overview=dict(operation_comparison=dict(rows=[row])))
+    projected,=report._render_projected(data,{},None)
+    shown=projected['overview']['operation_comparison']['rows'][0]['operation_evidence']['operation_summary']
+    assert shown['items'][0]['impact_scope']=='，估算影响9.544ms，2次丢帧'
+    assert 'impact_scope' not in revision['items'][0]
 
 
 @pytest.mark.parametrize('platform',['openharmony','aosp','guest','host'])
@@ -141,8 +224,8 @@ def test_single_version_fallback_publishes_only_bound_operation_findings(tmp_pat
     result=ops.add_summaries(context,result)
     rows=result['overview']['operation_comparison']['rows']
     for index,row in enumerate(rows[:2]):
-        fact=dict(kind='preanalysis_root',name='布局负载',target=dict(affected='2 帧'))
-        item=dict(text=f'布局负载涉及 2 帧，样本 {index}。',claim='mechanism',priority='P2',refs=['F1'])
+        fact=dict(kind='preanalysis_root',name='布局负载',target=dict(affected='2 帧',recorded_impact='30 ms'))
+        item=dict(title='布局负载',text=f'布局负载涉及 2 帧，样本 {index}。',claim='mechanism',priority='P2',refs=['F1'])
         revision=dict(input_id=str(index),overview=dict(text='布局负载',refs=['F1']),items=[item])
         revision['finding_ir']=bind_findings(revision,{'F1':fact},str(index),operation_id=operation_key(row))
         row['operation_evidence']=dict(operation_summary=revision)
@@ -151,5 +234,6 @@ def test_single_version_fallback_publishes_only_bound_operation_findings(tmp_pat
     assert version['generation_mode']=='deterministic_published_operation_findings'
     assert version['synthesis_status']=='partial' and version['editor_receipt']['status']=='deterministic_fallback'
     assert '版本归纳未完成' in version['html'] and '样本 0' in version['html'] and '样本 1' not in version['html']
+    assert '布局负载，影响15.000ms，2次丢帧' in version['html']
     assert '基线' not in version['html'] and 'single-version-themes' not in version['html']
     assert [source['input_id'] for source in version['operation_citations']]==['0']

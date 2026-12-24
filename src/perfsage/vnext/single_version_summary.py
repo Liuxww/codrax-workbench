@@ -1,6 +1,6 @@
 """Single-version report composition from saved decisions and bounded native observations."""
 from .run_pipeline import summary_directory
-from collections import defaultdict
+from collections import Counter, defaultdict
 from html import escape
 import json
 import logging
@@ -709,10 +709,17 @@ def add_summary(context, result, check, *, facts=None):
     directory.mkdir(parents=True, exist_ok=True)
     atomic_json(directory / 'single-version-evidence.json',
         dict(schema=SCHEMA, version=version, operations=list(selected_packets.values())), ensure_ascii=False, allow_nan=False)
+    # The frame plan can prioritize other operations. Keep the report's top
+    # five in the first draft without spending any additional Trace budget.
+    summarize = set(selected)
+    if not config.get('analysis_parent') and len(selected)<len(packets):
+        for row in sorted(comparison['rows'], key=lambda r: -r['target_count'])[:5]:
+            if row['target_count']:
+                summarize.add(tuple(row[field] for field in OPERATION_FIELDS))
     rows = []
     for row in comparison['rows']:
         key = tuple(row[name] for name in OPERATION_FIELDS)
-        if key in selected:
+        if key in summarize:
             row = dict(row, operation_evidence=dict(schema=SCHEMA, summary_html=_render(packets[key]),
                 generation_mode='deterministic', editor_receipt=dict(status='deterministic')))
             if receipt:
@@ -824,8 +831,7 @@ def _operation_settings(context):
 
 
 def edit_summaries(context, result, check, *, on_progress=None):
-    from .operation_agent_summary import select
-    from .operation_summary import compose_operation_summary, unavailable_operation_summary
+    from .operation_summary import compose_operation_summary
 
     if context.manifest['config'].get('analysis_intensity') == 'low':
         return result
@@ -844,19 +850,17 @@ def edit_summaries(context, result, check, *, on_progress=None):
     if settings and context.manifest['config'].get('workbench_agent_policy') in ('version-goal/13','version-goal/14'):
         options['source_inputs']=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
             compute_admission=getattr(context,'compute_admission',None))
-    top_five = set()
-    if overview.get('main_agent') and not context.manifest['config'].get('analysis_parent'):
-        top_five = {tuple(op[field] for field in OPERATION_FIELDS)
-                    for op in select(overview,has_baseline=False)[:5]}
     rows = []
+    outcomes = Counter()
     for row in comparison['rows']:
         row = compose_operation_summary(row, settings, check, has_baseline=False,
                                         execution_coverage=overview.get('operation_execution_coverage'), **options)
-        if (top_five and tuple(row[field] for field in OPERATION_FIELDS) in top_five
-                and not (row.get('operation_evidence') or {}).get('operation_summary')):
-            row = unavailable_operation_summary(row,dict(phase='first',status='unavailable',
-                reason_code='summary_not_selected'),has_baseline=False)
+        revision = (row.get('operation_evidence') or {}).get('operation_summary') or {}
+        if attempt := revision.get('last_attempt'):
+            outcomes[attempt.get('reason_code') or attempt['status']] += 1
         rows.append(row)
+    LOG.info('stage=single_version_operation_summaries platform=%s operations=%d outcomes=%s',
+             getattr(context,'report_platform',None),len(rows),dict(outcomes))
     version = overview['agent_version_summary']
     result = dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows),
         agent_version_summary=version))

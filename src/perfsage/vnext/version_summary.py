@@ -531,14 +531,21 @@ def published_operation_findings_html(operations, counts, *, citations=None, sin
             excerpts.append((index,source,support))
     if not excerpts:
         return ''
+    display={}
+    if single:
+        from .attribution_review import impact_headlines
+        display=impact_headlines([source for _,source,_ in excerpts],
+                                 (support for _,_,support in excerpts),single=True)
     groups={}
     supporting={}
-    for index,source,support in excerpts:
+    for position in [*display,*(i for i in range(len(excerpts)) if i not in display)]:
+        index,source,support=excerpts[position]
+        fields=display.get(position,{})
         text=escape(source['text'])
         if source.get('comparison_limit'):
             text+=f'<span class="comparison-limit">{escape(source["comparison_limit"])}</span>'
-        if source.get('title'):
-            text=f'<strong>{escape(source["title"])}</strong>　'+text
+        if title:=fields.get('title',source.get('title')):
+            text=f'<strong>{escape(title+fields.get("impact_scope",""))}</strong>　'+text
         groups.setdefault(index,[]).append(text)
         if citations is not None:
             citations.append(source)

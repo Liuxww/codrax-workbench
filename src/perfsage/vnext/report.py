@@ -54,7 +54,7 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
                 continue
             bindings=revision['finding_ir']['bindings']
             items=revision['items']
-            display=impact_headlines(items,([bindings[item['refs'][0]].get('fact',{})]
+            display=impact_headlines(items,([bindings[ref].get('fact',{}) for ref in item['refs']]
                                             for item in items),single=True)
             if not display:
                 continue

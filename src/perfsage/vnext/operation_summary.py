@@ -1894,6 +1894,8 @@ def _preanalysis_roots(row, comparisons=None):
                     root[side]['representative_io_file'] = detail
             if values.get('target_ns') is not None:
                 root[side]['recorded_impact'] = f'{values["target_ns"]/1e6:.3f} ms'
+                if values.get('unquantified_roots') and evidence.get('schema')=='single-version-summary/1':
+                    root[side]['partial_impact'] = True
         measured = [root.get(side, {}).get('recorded_impact') for side in ('target', 'baseline')]
         if all(measured) and (root.get('root_group_ref') or root.get('category')):
             difference = Decimal(measured[0].split()[0]) - Decimal(measured[1].split()[0])
@@ -3302,7 +3304,8 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
     draft_warning=summary.pop('draft_warning', None)
     retained=summary.pop('retained_warnings', ())
     original_count=len(summary['items'])
-    preserve(summary,facts)
+    single_story=not has_baseline and (summary.get('operation_story') or {}).get('mode')=='single'
+    preserve(summary,facts,single=single_story)
     regression = (balance or {}).get('regression_by_status')
     changed=apply_comparisons(summary,facts,frame_priority=bool(regression)) or len(summary['items'])!=original_count
     items=summary['items']
@@ -3310,7 +3313,10 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
     order=comparison_order(items,ranks) if ranks else []
     if order and ranks.get(order[0],(0,))[0]>0:
         review |= items[order[0]]['refs'][0] not in summary['overview']['refs']
-    if settings and items:
+    # The single-version graph has already reviewed and graded the findings.
+    # The comparison editor requires a baseline and can discard that valid
+    # draft merely because a supply breakdown was available.
+    if settings and items and not single_story:
         # Reuse an already complete Agent decision. Added measurements must
         # compete for priority alongside the original findings before binding.
         incomplete=any(not i.get('priority') for i in items)
@@ -3926,7 +3932,7 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
         return dict(html='', reason='invalid_response', validation_warning=error, delivery=delivery,
                     error=dict(stage='version_summary_composition', type='InvalidSummaryResponse', message=error))
     from .attribution_review import preserve
-    preserve(summary,facts)
+    preserve(summary,facts,single=single)
     from .attribution_review import apply_version_priorities
     apply_version_priorities(summary,facts,sources=None if single else sources)
     from .blocking_evidence import attach_wait_evidence, present_wait_evidence
