@@ -116,13 +116,18 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 #studio-office.absent{display:none}
 .studio-hall{overflow:clip}
 .studio-rear{position:relative}
-#studio-cat{position:absolute;pointer-events:none;z-index:1;top:0;left:74%;margin-top:12.9167%;translate:-50% -92%;width:clamp(44px,4.6cqw,60px);shape-rendering:crispEdges}
+.studio-pet{position:absolute;pointer-events:none;z-index:1;translate:-50% -92%;shape-rendering:crispEdges}
+#studio-cat{top:0;left:74%;margin-top:12.9167%;width:clamp(44px,4.6cqw,60px)}
+#studio-dog{top:100%;left:16%;width:clamp(49px,5cqw,64px)}
+.dog-tail{transform-origin:-10px -10px}
+.dog-head{transform-origin:6px -11px}
 .studio-side,.studio-roles>div,.slot-item>:not(.slot-desk),#studio-work h3,#studio-rest h3{z-index:2}
 .studio-side,.studio-roles>div,#studio-work h3{position:relative}
-.cat-facing{transform:scaleX(-1)}
+.pet-vertical,.pet-front,.pet-back{display:none}
+#studio-cat .pet-facing{transform:scaleX(-1)}
 .cat-body{transform:translateY(2px)}
 .cat-tail{transform-origin:-11px -6px}
-.cat-eyes{transform-origin:0 -8px}
+.cat-eyes{transform-origin:0 -12px}
 .studio-zzz{animation:studio-zzz 2.4s steps(6) infinite}
 .bot-head{animation:studio-bob 1.5s steps(2) infinite alternate;animation-play-state:var(--motion,paused)}
 .bot-hands{stroke:#203646;stroke-width:2;fill:var(--shell)}
@@ -150,18 +155,34 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 .delivery-spark{opacity:0}
 @media(prefers-reduced-motion:no-preference){
   #studio:has(#studio-motion:checked){
-    --aisle-gap:16px;
-    #studio-cat{left:0;margin:0;animation:cat-stroll 12s linear infinite}
-    .slot-grid{row-gap:32px}
-    #rest-slots{padding-top:30px}
-    .cat-facing{animation:cat-turn 12s steps(1) infinite}
-    .cat-paws{animation:cat-walk 12s steps(1) infinite}
-    .cat-paws path{animation:cat-step .38s steps(2) infinite alternate}
-    .cat-paws path+path{animation-direction:alternate-reverse}
-    .cat-body{animation:cat-rest .32s steps(2) infinite alternate}
+    --walkway:clamp(61px,5cqw + 12px,76px);
+    --aisle-gap:22px;
+    .studio-pet{top:0;left:0;margin:0}
+    .studio-rear{padding-left:var(--walkway)}
+    .studio-room{margin-left:calc(-1 * var(--walkway));width:calc(100% + var(--walkway))}
+    .aisle-books{transform-origin:0 14px;transform:scaleY(.2)}
+    .aisle-pot{display:none}
+    .aisle-sill{display:inline}
+    #codrax-slots,#rest-slots{padding-left:var(--walkway);padding-top:44px;row-gap:44px}
+    #codrax-slots:empty{min-height:68px}
+    [data-direction=left] .pet-facing{transform:scaleX(-1)}
+    [data-direction=right] .pet-facing{transform:none}
+    :is([data-direction=up],[data-direction=down]) .pet-facing{display:none}
+    :is([data-direction=up],[data-direction=down]) .pet-vertical,
+    [data-direction=down] .pet-front,[data-direction=up] .pet-back{display:inline}
+    .pet-swish{transform-origin:0 -4px;animation:pet-swish .42s steps(4) infinite alternate}
+    .studio-pet:not(.walking) .pet-paws{opacity:0}
+    .walking .pet-paws path{animation:pet-step .46s steps(2) infinite alternate}
+    .walking .pet-vertical .pet-paws path{animation-name:pet-lift}
+    .pet-paws path+path{animation-direction:alternate-reverse}
+    .dog-tail{animation:dog-wag .32s steps(3) infinite alternate}
+    #studio-dog .pet-swish{animation:dog-wag .32s steps(3) infinite alternate}
+    #studio-dog:not(.walking) .dog-head{animation:dog-sniff 2.4s steps(4)}
+    .walking .cat-body{animation:cat-rest .46s steps(2) infinite alternate}
     .cat-tail{animation:cat-flick 1.4s steps(4) infinite alternate}
     .cat-eyes{animation:cat-blink 4s steps(1) infinite}
-    #studio-work:has(+ #codrax-slots :is(.slot-idle,.slot-busy):not(.slot-dispatch-paused)) #studio-route{display:block}
+    #studio-work:has(+ #codrax-slots :is(.slot-idle,.slot-busy,.slot-vacant)) #studio-route{display:block}
+    #studio-work:not(:has(+ #codrax-slots :is(.slot-idle,.slot-busy):not(.slot-dispatch-paused))) #studio-courier{display:none}
     #studio-courier{animation:trace-trip 10s ease-in-out infinite}
     #studio-courier svg{animation:courier-turn 10s steps(1) infinite}
     .courier-foot{animation:courier-step .32s steps(3) infinite alternate}
@@ -171,15 +192,11 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
     .delivery-spark{animation:trace-flash 10s steps(3) infinite}
   }
 }
-@keyframes cat-stroll{
-  0%,4%{transform:translate(var(--x),var(--y))}
-  26%{transform:translate(var(--aisle),var(--y))}
-  56%{transform:translate(var(--aisle),var(--next-y))}
-  82%,100%{transform:translate(var(--next-x),var(--next-y))}
-}
-@keyframes cat-turn{0%{transform:scaleX(var(--dir))}56%,100%{transform:scaleX(calc(-1 * var(--dir)))}}
-@keyframes cat-step{from{transform:translateX(-2px)}to{transform:translateX(2px)}}
-@keyframes cat-walk{0%,82%,100%{opacity:0}4%{opacity:1}}
+@keyframes pet-step{from{transform:translateX(-2px)}to{transform:translateX(2px)}}
+@keyframes pet-lift{to{transform:translateY(-3px)}}
+@keyframes pet-swish{from{transform:rotate(-24deg)}to{transform:rotate(23deg)}}
+@keyframes dog-wag{from{transform:rotate(-10deg)}to{transform:rotate(13deg)}}
+@keyframes dog-sniff{0%,100%{transform:none}25%,70%{transform:rotate(16deg)}45%{transform:rotate(8deg)}}
 @keyframes cat-rest{from{transform:translateY(1px)}to{transform:translateY(-1px)}}
 @keyframes cat-flick{to{transform:rotate(32deg)}}
 @keyframes cat-blink{92%{transform:scaleY(.25)}96%{transform:none}}
@@ -228,6 +245,8 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 .slot-dispatch-paused{--signal:#ffbe48;--bubble:#fff1ce;--caption:#784708;--stripe:#ce9847}
 .slot-unavailable,.slot-unknown{--signal:#ff9987;--bubble:#ffeae6;--caption:#aa282b;--stripe:#d75657;--eyes:#ff8168}
 .slot-disabled,.slot-closed{--awake:0;--asleep:1}
+.slot-vacant{--signal:#77849a;--rug:#c6ccda}
+.slot-vacant .slot-desk svg{opacity:.72}
 .bot-0{--shell:#ffb751}.bot-1{--shell:#62dec3}
 .bot-2{--shell:#93bbff}.bot-3{--shell:#ff98a5}.bot-4{--shell:#c8a6fe}
 .slot-dispatch-paused .slot-dispatch{background:#ffda86;color:#492932}
@@ -262,7 +281,7 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 /* Inline workstations flow around the cabinet and reclaim the full floor below it. */
 @container(width > 820px){
   #studio[data-density=compact] .studio-hall{display:flow-root}
-  #studio[data-density=compact] .studio-side{float:right;width:var(--side);margin-bottom:20px}
+  #studio[data-density=compact] .studio-side{float:right;width:var(--side);margin-bottom:calc(2 * var(--aisle-gap,10px))}
   #studio[data-density=compact] .studio-rear{width:calc(100% - var(--side))}
   #studio[data-density=compact] #studio-work{width:calc(100% - var(--side));margin:0}
   #studio-work h3{width:fit-content;margin:auto}

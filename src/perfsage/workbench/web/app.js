@@ -1290,35 +1290,69 @@ for(const preview of [true,false]) {
 }
 let clusterPerformancePending=false;
 let storageReadAt=0,storageGeneration;
-// Scenery only. Choose a new destination at the end of a trip, never on each poll or frame.
-function routeCat(event) {
-  if(event.animationName!=='cat-stroll' || document.hidden) return;
-  const cat=event.currentTarget,style=cat.style;
-  const room=cat.parentElement.getBoundingClientRect();
-  const sill=room.width*62/480;
-  const start=event.type==='animationstart' || !style.getPropertyValue('--next-x');
-  const x=start?room.width*.74:parseFloat(style.getPropertyValue('--next-x'));
-  const y=start?sill:parseFloat(style.getPropertyValue('--next-y'));
-  const work=$('codrax-slots').children,rest=$('rest-slots').children;
-  // A row's top edge is the clear strip above the desks, even with details expanded.
-  const lane=$('studio-work'),zones=[lane];
-  if(work.length) zones.push(work[Math.floor(Math.random()*work.length)]);
-  if(rest.length) zones.push(rest[Math.floor(Math.random()*rest.length)]);
-  if(y!==sill) zones.push(null);
-  const target=zones[Math.floor(Math.random()*zones.length)];
-  const rect=target?.getBoundingClientRect();
-  const nextX=target && target!==lane?rect.left-room.left+rect.width/2:room.width*(.22+Math.random()*.56);
-  const nextY=target?rect.top-room.top+(target===lane?rect.height-2:0):sill;
-  const right=x<room.width/2 && nextX<room.width-32;
-  style.setProperty('--dir',right?'1':'-1');
-  style.setProperty('--aisle',(right?room.width-30:30)+'px');
-  style.setProperty('--x',x+'px');
-  style.setProperty('--y',y+'px');
-  style.setProperty('--next-x',nextX+'px');
-  style.setProperty('--next-y',nextY+'px');
+// The left aisle is continuous even where desks wrap below the storage wall.
+function petRoute(from,to,aisle,speed) {
+  const points=from.y===to.y ? [to] : [{x:aisle,y:from.y},{x:aisle,y:to.y},to];
+  const legs=[];
+  for(const point of points) {
+    const distance=Math.hypot(point.x-from.x,point.y-from.y);
+    if(distance) legs.push({from,to:point,duration:1000*distance/speed});
+    from=point;
+  }
+  return legs;
 }
-$('studio-cat').addEventListener('animationstart',routeCat);
-$('studio-cat').addEventListener('animationiteration',routeCat);
+
+function walkPet(pet,from) {
+  const dog=pet.id==='studio-dog';
+  const room=pet.parentElement.getBoundingClientRect();
+  const home={x:room.width*(dog ? .16 : .74),y:dog ? room.height+36 : room.width*62/480};
+  from=from || home;
+  const work=$('codrax-slots').children,rest=$('rest-slots').children;
+  const zones=[];
+  if(work.length) zones.push(work);
+  if(rest.length) zones.push(rest);
+  if(from.y!==home.y) zones.push(null);
+  const zone=zones[Math.floor(Math.random()*zones.length)];
+  let to=home;
+  if(zone) {
+    const desk=zone[Math.floor(Math.random()*zone.length)].getBoundingClientRect();
+    // Stop on opposite sides of the desk, inside the clear strip above its load label.
+    to={x:desk.left-room.left+desk.width*(dog ? .23 : .77),y:desk.top-room.top-6};
+  } else if(!zones.length) {
+    to={x:room.width*(from.x<room.width/2 ? .74 : .26),y:home.y};
+  }
+  const legs=petRoute(from,to,pet.clientWidth/2+6,dog ? 48 : 40);
+  const position=p=>'translate('+p.x+'px,'+p.y+'px)';
+  function advance() {
+    const leg=legs.shift();
+    pet.classList.toggle('walking',!!leg);
+    if(leg) pet.dataset.direction=leg.to.x===leg.from.x
+      ? (leg.to.y>leg.from.y?'down':'up') : (leg.to.x>leg.from.x?'right':'left');
+    const frames=leg ? [position(leg.from),position(leg.to)] : [position(to),position(to)];
+    const motion=pet.animate({transform:frames},{duration:leg ? leg.duration : 3000+Math.random()*3000,fill:'forwards'});
+    motion.onfinish=()=>{
+      motion.cancel();
+      if(leg) advance();
+      else walkPet(pet,to);
+    };
+  }
+  advance();
+}
+
+if(typeof ResizeObserver!=='undefined') {
+  const pets=[$('studio-cat'),$('studio-dog')];
+  // Discard old coordinates when a row wraps, details expand or a zone disappears.
+  function resetPetRoutes() {
+    for(const pet of pets) {
+      for(const motion of pet.getAnimations()) motion.cancel();
+      pet.classList.remove('walking');
+      if(!document.hidden && pet.clientWidth && getComputedStyle(pet).getPropertyValue('--walkway')) walkPet(pet);
+    }
+  }
+  const layout=new ResizeObserver(resetPetRoutes);
+  for(const area of [pets[0].parentElement,$('studio-orders').parentElement,$('studio-work'),$('codrax-slots'),$('rest-slots')]) layout.observe(area);
+  document.addEventListener('visibilitychange',resetPetRoutes);
+}
 function routeCourier(event) {
   if(event.animationName!=='trace-trip' || document.hidden) return;
   const route=$('studio-route').getBoundingClientRect();
@@ -1331,7 +1365,7 @@ function routeCourier(event) {
     if(!desk.matches(':is(.slot-idle,.slot-busy):not(.slot-dispatch-paused)')) continue;
     stops.push(rect.left+rect.width/2-route.left);
   }
-  event.currentTarget.style.setProperty('--dock',stops.length?stops[Math.floor(Math.random()*stops.length)]/route.width*100+'%':'100%');
+  event.currentTarget.style.setProperty('--dock',stops.length?stops[Math.floor(Math.random()*stops.length)]/route.width*100+'%':'calc(100% + 56px)');
 }
 $('studio-courier').addEventListener('animationstart',routeCourier);
 $('studio-courier').addEventListener('animationiteration',routeCourier);
@@ -1473,12 +1507,12 @@ function clusterBytes(value) {
   if(value>=1099511627776) return (value/1099511627776).toFixed(2)+' TiB';
   return value>=1073741824?`${(value/1073741824).toFixed(1)} GiB`:value>=1048576?`${(value/1048576).toFixed(1)} MiB`:`${(value/1024).toFixed(1)} KiB`;
 }
-function studioSlot(slot,generation,expanded) {
+function studioSlot(slot,generation,expanded,inRest) {
   const independent=slot.status==='discovered';
   const visual=independent?({running:'busy',idle:'idle'}[slot.runtime_status] || 'unknown'):slot.status;
   const paused=slot.dispatch_enabled===false;
-  const display=paused && visual==='idle'?'closed':visual;
-  const label={busy:paused?'收尾中 · 停接':'正在运行',idle:'空闲',closed:'已关闭',disabled:'未启用',unavailable:'不可用'}[display] || '状态未知';
+  const display=inRest?'closed':paused && slot.status==='idle'?'vacant':visual;
+  const label={busy:paused?'收尾中 · 停接':'正在运行',idle:'空闲',vacant:'休息中',closed:'已关闭',disabled:'未启用',unavailable:'不可用'}[display] || '状态未知';
   const status=independent?'已发现，未接入分析 · '+label:visual==='busy'?'分析运行占用':label;
   const row=node('div',undefined,'slot-item slot-'+display+(paused?' slot-dispatch-paused':''));
   row.title=slot.name+'：'+status+(paused?' · 已停止接收新调查':'')+' · 点击查看详情';
@@ -1493,7 +1527,7 @@ function studioSlot(slot,generation,expanded) {
     desk.setAttribute('aria-expanded',String(row.slotExpanded));
   });
   const svg=workshopSvg('svg',{viewBox:'0 0 112 88','aria-hidden':'true',class:'bot-'+agentIconVariant(slot)%5});
-  svg.append(workshopSvg('use',{href:display==='closed'?'#studio-sofa':'#studio-desk'}));
+  svg.append(workshopSvg('use',{href:inRest?'#studio-sofa':display==='vacant'?'#studio-empty-desk':'#studio-desk'}));
   desk.append(svg);
   row.append(node('strong',slot.name),desk,node('p',label,'slot-state'));
   const load=independent?'未接入':display==='busy'?(paused?'收尾':'运行')+' × '+(slot.running_calls ?? '?'):label;
@@ -1529,24 +1563,21 @@ async function loadCodraxSlots(generation=state.generation,poll=false) {
     const busy=slots.filter(slot=>slot.status==='busy').length;
     const count=slots.length?slots.length+' 个槽位 · 分析占用 '+busy:'当前未发现或配置 Codrax 槽位。';
     $('codrax-summary').textContent=(!result.configuration_complete?'部分配置无法读取，槽位信息可能不完整。':'')+count+' · '+new Date(result.checked_at*1000).toLocaleTimeString('zh-CN');
-    const active=[],sleeping=[];
-    for(const slot of slots) {
-      // Only a confirmed idle observation completes a pause. Unknown or failed slots stay visible.
-      (slot.dispatch_enabled===false && slot.status==='idle'?sleeping:active).push(slot);
-    }
-    $('studio-count').textContent=String(active.length);
+    // Keep the full desk order. Only agents confirmed idle after pausing leave their seats.
+    const sleeping=slots.filter(slot=>slot.dispatch_enabled===false && slot.status==='idle');
+    $('studio-count').textContent=slots.length+' 个工位'+(sleeping.length?' · '+sleeping.length+' 个空位':'');
     $('studio-rest-count').textContent=String(sleeping.length);
     $('studio-rest').hidden=$('studio-rest-link').hidden=!sleeping.length;
     $('studio-rest-link').textContent='休息区 '+sleeping.length;
     $('studio').setAttribute('data-density',slots.length>8?'compact':'normal');
-    for(const [grid,items] of [[work,active],[rest,sleeping]]) {
+    for(const [grid,items] of [[work,slots],[rest,sleeping]]) {
       const prior=grid.children;
       const byId=new Map(Array.from(prior,row=>[row.slotId,row]));
       const rendered=items.map(slot=>{
         const previous=slot.id && byId.get(slot.id);
         const signature=JSON.stringify([generation,slot],(key,value)=>key==='sample_seconds'?undefined:value);
         if(previous?.slotSignature===signature) return previous;
-        const row=studioSlot(slot,generation,previous?.slotExpanded===true);
+        const row=studioSlot(slot,generation,previous?.slotExpanded===true,grid===rest);
         row.slotId=slot.id;
         row.slotSignature=signature;
         return row;

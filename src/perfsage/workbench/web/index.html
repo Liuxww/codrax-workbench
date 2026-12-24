@@ -196,7 +196,7 @@
                   </g>
                   <g class="bot-hands"><rect x="-15" y="17" width="11" height="8" rx="2"/><rect class="other-hand" x="5" y="17" width="11" height="8" rx="2"/></g>
                 </g>
-                <g id="studio-desk">
+                <g id="studio-empty-desk">
                   <path fill="#60434a" opacity=".2" d="M7 20h101v68H7z"/>
                   <path fill="var(--rug)" stroke="#fcfaff" stroke-width="2" stroke-dasharray="5 3" d="M6 12h100v72H6z"/>
                   <path fill="none" stroke="#fcfaff" stroke-width="2" d="M9 15h94v66H9z"/>
@@ -213,6 +213,9 @@
                   <path fill="#35506a" d="M71 23h25v16H71z"/>
                   <path fill="var(--signal)" d="M14 16h7v11h-7zm77 24h4v2h-4z"/>
                   <g class="desk-screen"><path stroke="var(--signal)" stroke-width="2" d="M73 38v-4m4 4v-8m4 8v-5m4 5V26m4 12v-7m4 7v-9"/></g>
+                </g>
+                <g id="studio-desk">
+                  <use href="#studio-empty-desk"/>
                   <use href="#studio-bot" x="48" y="25"/>
                 </g>
                 <g id="studio-sofa">
@@ -244,34 +247,74 @@
               <path stroke="#fcfaff" d="M0 71h480M170 0v76M305 0v76"/>
               <path fill="#39426336" d="M0 80h480v6H0z"/>
               <use href="#studio-window" x="74" y="14"/><use href="#studio-window" x="198" y="14"/><use href="#studio-window" x="323" y="14"/>
-              <use href="#studio-books" x="20" y="14"/><use href="#studio-books" x="417" y="14"/>
+              <use class="aisle-books" href="#studio-books" x="20" y="14"/><use href="#studio-books" x="417" y="14"/>
               <use href="#studio-light" x="74" y="14"/><use href="#studio-light" x="198" y="14"/><use href="#studio-light" x="323" y="14"/>
               <path fill="#45526d" d="M0 0h480v8H0z"/><path fill="#94a0b9" d="M0 2h480v4H0z"/>
               <use href="#studio-lamp" x="181"/><use href="#studio-lamp" x="298"/>
-              <use href="#studio-pot" x="29" y="120"/><use href="#studio-pot" x="452" y="122"/>
+              <use class="aisle-pot" href="#studio-pot" x="29" y="120"/><use href="#studio-pot" x="452" y="122"/>
               <g class="rear-planters"><use href="#studio-pot" x="191" y="93"/><use href="#studio-pot" x="286" y="93"/></g>
               <path fill="#64718c" d="M69 63h342v4H69z"/><path fill="#faf8f1" d="M69 62h342v2H69z"/>
+              <g class="aisle-sill" display="none">
+                <path fill="#64718c" d="M5 63h64v4H5z"/><path fill="#faf8f1" d="M5 62h64v2H5z"/>
+              </g>
               <path fill="var(--shade)" d="M0 0h480v80H0z"/>
             </svg>
-            <svg id="studio-cat" aria-hidden="true" viewBox="0 0 48 24">
-                <g transform="translate(24 22)">
-                  <path fill="#29324c44" d="M-17 0h35v2h-35z"/>
-                  <g class="cat-facing">
-                    <g class="cat-paws" fill="#743f35">
-                      <path d="M-11-6h4v6h-4zM4-6h4v6H4z"/>
-                      <path d="M-5-6h4v6h-4zM10-6h4v6h-4z"/>
-                    </g>
-                    <g class="cat-body">
-                      <path class="cat-tail" fill="#c97036" d="M-10-5h-9v-3h-3v-8h3v6h3v2h6z"/>
-                      <path fill="#713e38" d="M-14-2v-9h4v-2H4v-6l6 4h4l5-4v14h-3v3z"/>
-                      <path fill="#f2a24b" d="M-12-4v-6h3v-1H6v-4l3 2h6l2-2v9h-3v2z"/>
-                      <path fill="#bb5a32" d="M-8-11h3v4h-3zM-2-11h3v4h-3zM10-13h3v3h-3z"/>
-                      <path fill="#ffedc9" d="M-10-5H5v-2h9v3H-10z"/>
-                      <path class="cat-eyes" fill="#382939" d="M7-10h2v3H7zM14-10h2v3h-2z"/>
-                      <path fill="#8c483b" d="M10-7h3v1h-3z"/>
-                    </g>
+            <svg id="studio-cat" class="studio-pet" aria-hidden="true" viewBox="0 0 48 24">
+              <defs>
+                <g id="blue-golden-face">
+                  <path fill="#45506a" d="M-11-10v-4h2v-7h3l3 3h6l3-3h3v7h2v4H9v2H7v2H4v1H-4v-1h-3v-2h-2v-2z"/>
+                  <path fill="#879ab2" d="M-8-19h2l3 3h6l3-3h2v6H-8z"/>
+                  <path fill="#e6ad98" d="M-7-18l3 3h-3zm14 0v3H4z"/>
+                  <path fill="#f2cf8a" d="M-8-14h4v-1h8v1h4v2h1v2H7v2H-7v-2h-2v-2h1z"/>
+                  <path fill="#fff0cc" d="M-8-10h5v-1h6v1h5v2H6v1H3v1h-6v-1h-3v-1h-2z"/>
+                  <g class="cat-eyes">
+                    <path fill="#293b50" d="M-7-14h4v4h-4zm10 0h4v4H3z"/>
+                    <path fill="#58d6aa" d="M-7-13h2v3h-2zm12 0h2v3H5z"/>
+                    <path fill="white" d="M-6-14h1v1h-1zm10 0h1v1H4z"/>
+                  </g>
+                  <path fill="#a05f61" d="M-1-11h2v2h-2z"/>
+                  <path stroke="#596680" d="M-7-10h-5m19 0h5"/>
+                </g>
+              </defs>
+              <g transform="translate(24 22)">
+                <g class="pet-vertical">
+                  <path fill="#29324c44" d="M-10 0h20v2h-20z"/>
+                  <g class="pet-paws" fill="#586379">
+                    <path d="M-6-6h4v6h-4z"/><path d="M2-6h4v6H2z"/>
+                  </g>
+                  <path fill="#45506a" d="M-8-3v-11h16v11z"/>
+                  <path fill="#edc887" d="M-6-4v-8H6v8z"/>
+                  <g class="pet-front">
+                    <path fill="#fff0cc" d="M-4-8h8v5h-8z"/>
+                    <use href="#blue-golden-face"/>
+                  </g>
+                  <g class="pet-back">
+                    <path fill="#45506a" d="M-9-10v-11h3l3 3h6l3-3h3v11z"/>
+                    <path fill="#8295b1" d="M-7-19l4 3h6l4-3v8H6v4H-6v-4h-1z"/>
+                    <path fill="#afbac0" d="M-6-10h2v2h8v-2h2v4H-6z"/>
+                    <path class="pet-swish" fill="#637794" d="M-2-3v-3h9v-3h2v-6h5v8h-2v3H8v2H1z"/>
                   </g>
                 </g>
+                <g class="pet-facing">
+                  <path fill="#29324c44" d="M-17 0h35v2h-35z"/>
+                  <g class="pet-paws" fill="#586379">
+                    <path d="M-11-6h4v6h-4zM4-6h4v6H4z"/>
+                    <path d="M-5-6h4v6h-4zM10-6h4v6h-4z"/>
+                  </g>
+                  <g class="cat-body">
+                    <g class="cat-tail">
+                      <path fill="#516482" d="M-11-4h-8v-3h-3v-10h5v7h3v1h3z"/>
+                      <path fill="#93a6b9" d="M-21-14h3v6h3v2h-3v-2h-3z"/>
+                    </g>
+                    <path fill="#45506a" d="M-14-2v-9h2v-3h4v-1H5v3h9v10H7v-1H-6v1z"/>
+                    <path fill="#889db6" d="M-12-9v-2h2v-2H5v5z"/>
+                    <path fill="#b5b8b6" d="M-12-10h4v-1H3v4h-15z"/>
+                    <path fill="#edc887" d="M-12-4v-4h4v-1H6v1h6v4z"/>
+                    <path fill="#fff0cc" d="M-10-5H4v-3h8v5H8v-1h-18z"/>
+                    <use href="#blue-golden-face" x="11"/>
+                  </g>
+                </g>
+              </g>
             </svg>
             <div class="studio-roles">
               <svg class="studio-team" viewBox="64 38 428 90" aria-hidden="true">
@@ -288,6 +331,66 @@
             </div>
             <div id="studio-work">
               <h3>工作区 <span id="studio-count"></span></h3>
+              <svg id="studio-dog" class="studio-pet" aria-hidden="true" viewBox="0 0 52 28">
+                <defs>
+                  <g id="shiba-curl">
+                    <path fill="#673837" d="M-5 1v-2h-2v-8h2v-2h2v-1h7v2h2v2h1v6H4v3z"/>
+                    <path fill="#e6752c" d="M-4 0v-2h-1v-6h2v-2h6v1h2v6H2v3z"/>
+                    <path fill="#fff2cf" d="M-4-3v-4h2v-1h5v2h1v4H1v-3h-3v2z"/>
+                  </g>
+                  <g id="shiba-head">
+                    <path fill="#673837" d="M-12-12v-4h1v-2h1v-6h1v-1h3l4 3h4l4-3h3v1h1v6h1v2h1v4h-1v2H9v1H6v1H-6v-1h-3v-1h-2v-2z"/>
+                    <path fill="#e9802f" d="M-10-12v-5h1v-6h2l4 3h6l4-3h2v6h1v5H8v2H-8v-2z"/>
+                    <path fill="#ffa949" d="M-6-18h2v-2h8v2h2v1H-6z"/>
+                  </g>
+                </defs>
+                <g transform="translate(26 26)">
+                  <g class="pet-vertical">
+                    <path fill="#29324c44" d="M-10 0h20v2h-20z"/>
+                    <g class="pet-paws" fill="#673837">
+                      <path d="M-7-5h6v5h-6z"/><path d="M1-5h6v5H1z"/>
+                    </g>
+                    <path fill="#673837" d="M-9-5v-7H9v7H8v5H2v-2h-4v2h-6v-5z"/>
+                    <path fill="#fff3d6" d="M-7-5v-5H7v5H6v3H4v-2h-8v2h-2v-3z"/>
+                    <path fill="#4857ad" d="M-8-11H8v4H-8z"/>
+                    <use href="#shiba-head"/>
+                    <g class="pet-front">
+                      <path fill="#a64b34" d="M-8-22l3 3h-3zM8-22v3H5z"/>
+                      <path fill="#fff3d6" d="M-7-18h3v2h-3zM4-18h3v2H4zM-11-14h3l2 2h2l2-2h4l2 2h2l2-2h3v2h-1v1H8v1H5v1H-5v-1h-3v-1h-2v-1h-1z"/>
+                      <path fill="#302637" d="M-7-15h3v3h-3zM4-15h3v3H4zM-2-14h4v2h-1v1h-2v-1h-1zM-4-12h1v1h-1zM3-12h1v1H3zM-3-11h6v1h-6z"/>
+                      <path fill="#fff" d="M-6-15h1v1h-1zM5-15h1v1H5z"/>
+                      <path fill="#ff8271" d="M-1-10h2v2h-2z"/>
+                      <path fill="#718aff" d="M-5-8H5L0-4z"/>
+                    </g>
+                    <g class="pet-back">
+                      <path fill="#ee903c" d="M-8-14H8v3H-8zM-7-7H7v3H-7z"/>
+                      <g class="pet-swish"><use href="#shiba-curl" y="-4"/></g>
+                    </g>
+                  </g>
+                  <g class="pet-facing">
+                    <path fill="#29324c44" d="M-14 0h28v2h-28z"/>
+                    <g class="pet-paws" fill="#673837">
+                      <path d="M-12-6h4v6h-4zM2-6h4v6H2z"/>
+                      <path d="M-8-6h4v6h-4zM7-6h4v6H7z"/>
+                    </g>
+                    <g class="dog-tail"><use href="#shiba-curl" x="-10" y="-10"/></g>
+                    <path fill="#673837" d="M-14-6v-7h2v-3h3v-2H6v2h4v4h2v9h-1v3H4v-3H-5v3h-7v-4z"/>
+                    <path fill="#e9802f" d="M-12-6v-6h2v-3h3v-1H7v3h3v8H-9v2h-1v-3z"/>
+                    <path fill="#ffa949" d="M-11-12v-2h3v-1H0v3h-7v1h-4z"/>
+                    <path fill="#fff3d6" d="M-11-2v-4h3v-1h2v1h4v-2h3v-4h9v7H9v3H6v-3H-7v3z"/>
+                    <path fill="#394797" d="M-4-13H11v6H7v4H5l-9-6z"/>
+                    <path fill="#789fff" d="M-3-11H9v3H6v3L-3-10z"/>
+                    <g class="dog-head">
+                      <use href="#shiba-head" x="6"/>
+                      <path fill="#a64b34" d="M-2-22l3 3h-3zM14-22v3h-2z"/>
+                      <path fill="#fff3d6" d="M3-18h3v2H3zM12-18h2v2h-2zM-5-14h4l4 2h3l3-2h8v3h-2v1h-2v1H1v-1h-3v-1h-2v-1h-1z"/>
+                      <path fill="#302637" d="M3-15h3v3H3zM13-15h2v2h-2zM9-14h3v2h-1v1h-1v-1H9zM7-12h1v1H7zM13-12h1v1h-1zM8-11h5v1H8z"/>
+                      <path fill="#fff" d="M4-15h1v1H4z"/>
+                      <path fill="#ff8271" d="M9-10h3v2H9z"/>
+                    </g>
+                  </g>
+                </g>
+              </svg>
               <div id="studio-route" aria-hidden="true">
                 <div id="studio-courier">
                   <svg viewBox="0 0 68 60" aria-hidden="true">
@@ -332,7 +435,7 @@
               <label><input type="checkbox" id="studio-details">展开全部指标</label>
             </div>
           </div>
-          <p class="speed-help">关闭后停止接收新调查，进行中的调查结束后移入休息区。开启后可继续接收待执行的调查。分析速度按实际调用统计，最近一次的速度不计作当前集群吞吐量。</p>
+          <p class="speed-help">关闭后停止接单，进行中的调查结束后 Agent 去休息区，原工位留空。点击空工位或休息区的“开启”即可回到原位。分析速度按实际调用统计，最近一次的速度不计作当前集群吞吐量。</p>
         </section>
         <section id="tab-datasets" hidden>
           <div class="panel">
