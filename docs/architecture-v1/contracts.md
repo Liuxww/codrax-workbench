@@ -183,6 +183,17 @@ frame_information.frame_attribution_ref 指向 [列表名, 下标或候选键, t
 `unified-specialties-and-waits/18`，概览为
 `card-ledger-heads/9`。原生库、报告脚本与 Python 同步更新或回退，旧结果需重分析。
 
+上层 Sleep 的阻塞关系和阻塞线程自身的原因分别判定。即使阻塞线程缺少完整的
+切换对，只要存在明确的唤醒路径，`wait_rows.sleep` 就按同一等待方和阻塞方汇总
+排他贡献中尚未解释的部分，记为 `blocker_relation_only`，显示「等待方被阻塞方阻塞，
+阻塞线程根因待确认」。`card-ledger-heads/12` 对已保存双方线程身份和排他贡献的
+旧 `wait_rows.sleep[].part=blocker_unresolved` 同样准入单帧排名，只有状态总量时不提升。
+原始 `breakdown_us` 和 `entry_blockers` 仍保留未解析、未展开、截断及下层 D 的
+分类。该行替换这些份额，不叠加线程执行、已转交的等待或主动休眠。无阻塞线程、
+路径冲突和依赖环不能据此输出。沿用 5% 门槛，缩略图只标等待方对应的 Sleep。
+已匹配帧仅比较两侧可唯一对应的实测记录。分析身份增加
+`frame_sleep_attribution=measured-blocker-relation/1`，需配套更新原生库和报告并重新分析。
+
 entry_blockers 和 wait_rows 中，线程展示名与原名不同时输出 display_thread_name 和
 display_waiter，复用原生线程规范化及结论标题清理规则。锁与持锁线程的 title 同样清理。
 原始线程名、线程 ID、锁键、配对、耗时及排序保持原义。旧账本可省略展示字段。

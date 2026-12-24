@@ -101,3 +101,45 @@ def test_missing_worker_wake_preserves_parent_wait_without_zero_baseline(tmp_pat
     else:
         assert not waits
         assert card["ledger_heads"]["difference"] is None
+
+
+@pytest.mark.parametrize("platform", ["harmony", "guest", "aosp"])
+@pytest.mark.parametrize("window", [None, 200])
+def test_report_keeps_measured_blocker_when_only_its_last_run_is_visible(tmp_path, platform, window):
+    import hashlib
+    from perfsage import native_unit
+    from perfsage.vnext.frame_card_records import prepare
+    from perfsage.vnext.native_execution import _request
+    from test_native_frame_difference import trace as frame_trace
+    from test_native_parallel_1_sources_scopes import _config
+
+    # TID 268 wakes the app after 1503.112 ms. Its last 2.112 ms of Running
+    # must not hide the measured dependency or be counted a second time.
+    path = tmp_path / "partial-worker.ftrace"
+    frame_trace(path, platform=platform, duration=1.52974,
+                work=[(1.001, 2.510, "H:InputMethodController::AttachWithTextConfig")],
+                switches=[(1.002, 100, 300, "S", 120), (2.503, 300, 268, "R", 120),
+                          (2.505112, 268, 100, "R", 120)])
+    source = _source("s", path, platform="all", sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    config = _config()
+    config["frame_platform"] = platform
+    manifest = dict(run_id="blocked", config=config, sources=[source], metrics=[], local_scopes=[], comparison_context={})
+    request = _request(manifest, "blocked", "blocked", native_unit.implementation_identity(), output_profile="report")
+    request.update(final_frame_results=True, frame_cards_only=True,
+                   input_assets=[dict(source, cache_directory=str(tmp_path / "facts"))])
+    if window:
+        request["frame_fact_window_ms"] = window
+    result = native_unit.execute(request)
+    ledger, = [f["frame_attribution"] for f in result["analysis"]["findings"] if f.get("frame_attribution")]
+    assert ledger["totals_us"]["sleep"] == 1_503_112
+    assert ledger["breakdown_us"]["sleep"] == {"blocker_load": 2112, "blocker_unresolved": 1_501_000}
+    assert sum(row["impact_us"] for row in ledger["wait_rows"]["sleep"]) == 1_503_112
+    relation, = [r for r in ledger["wait_rows"]["sleep"] if r["part"] == "blocker_relation_only"]
+    assert (relation["waiting_thread_id"], relation["thread_id"], relation["impact_us"]) == (100, 268, 1_501_000)
+    card = next(r["frame_card"] for r in prepare(result, manifest)["analysis"]["findings"] if r.get("frame_card"))
+    project_heads([card])
+    head = card["ledger_heads"]["single"]
+    assert head["label"].endswith("AttachWithTextConfig被Worker阻塞，阻塞线程根因待确认")
+    assert head["impact_us"] == 1_501_000
+    assert "无法确认阻塞线程自身的耗时原因" in head["evidence"]
+    assert "主动休眠" not in head["label"]

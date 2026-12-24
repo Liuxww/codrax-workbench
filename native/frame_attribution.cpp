@@ -730,6 +730,7 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
                                     return;
                                 }
                             }
+                            if(entry=="sleep"&&t)book.trace_ranges.emplace_back(Array{entry,"relation_only",tid,left/1000,right/1000,p.tid});
                             parts["unresolved"]+=t;
                         }
                         else if(s->kind==1)(local?local->running:worker.running).emplace_back(left,right);
@@ -1496,7 +1497,10 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             Amounts mechanisms;
             for(const auto& [part,t]:w.parts) {
                 const bool io=part=="long_io"||part=="other_short_io"||part=="frequent_small_io"||part=="unknown_length_io";
-                mechanisms[io?"io_wait":part]+=t;
+                // Only exclusive intervals reached via an unambiguous wake path enter w.parts.
+                // The worker's own cause may be missing even when the parent's wait is measured.
+                const bool relation=entry=="sleep"&&(part=="unresolved"||part=="unexpanded"||part=="truncated"||part=="d");
+                mechanisms[relation?"relation_only":io?"io_wait":part]+=t;
             }
             for(const auto& [part,t]:mechanisms)if(t) {
                 auto row=thread_identity(store,tid,stamp);
@@ -1505,7 +1509,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                 row["waiter"]=name(waiter);
                 if(display_worker!=worker)row["display_thread_name"]=display_worker;
                 if(display_waiter!=subject)row["display_waiter"]=display_waiter;
-                if(entry=="sleep"&&pool.empty()&&(part=="wakeup_unobserved"||part=="active_sleep")) {
+                if(entry=="sleep"&&pool.empty()&&(part=="relation_only"||part=="wakeup_unobserved"||part=="active_sleep")) {
                     // Keep the original uniquely bound call, never a frame wrapper or another worker's subject.
                     for(const auto& cause:rows(get(owners.at(waiter).finding,"hypotheses"))) {
                         const auto& detail=get(cause,"sleep_detail");
@@ -2068,7 +2072,7 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             if(ambiguous.count(key))continue;
             const auto [x,y]=pair;
             // A missing wake on one side is not a new wait on the other.
-            if(std::get<3>(key)=="blocker_wakeup_unobserved"&&(!x||!y))continue;
+            if((std::get<3>(key)=="blocker_wakeup_unobserved"||std::get<3>(key)=="blocker_relation_only")&&(!x||!y))continue;
             const I a=x?x->at("impact_us").integer():0,b=y?y->at("impact_us").integer():0;
             // Zero deltas still count on both sides of an operation comparison.
             auto row=x?*x:*y;

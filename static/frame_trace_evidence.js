@@ -442,9 +442,11 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         const bounds=lockSpans?intersect(owner.intervals_us,lockSpans):owner.intervals_us;
         const select=(records,g,p)=>records.filter(r=>r[0]===g&&r[1]===p&&r[2]===tid).map(r=>r.slice(3,5));
         let spans=select(ready,group,key),names=['Runnable','Runnable (Preempted)'];
-        if(key==='wakeup_unobserved'){
-          // Only the waiter has a measured Sleep. The worker has no state to mark.
+        const waiterOnly=key==='wakeup_unobserved'||key==='relation_only';
+        if(waiterOnly){
+          // The measured interval belongs to the waiter. Never synthesize a worker state.
           spans=select(ranges,group,key);
+          if(key==='relation_only')spans.push(...select(ranges,group,'sleep'),...select(ranges,group,'d'));
         }else if(key==='active_sleep'){
           names=['Sleep'];
           spans=select(ranges,group,key);
@@ -454,7 +456,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         }
         const detail='关联线程 '+(owner.thread_name||'')+'（TID '+tid+'）';
         const intervals=spans.length?intersect(spans,bounds):bounds;
-        if(spans.length&&key!=='wakeup_unobserved')mark(tid,intervals,names,detail);
+        if(spans.length&&!waiterOnly)mark(tid,intervals,names,detail);
         if(!lockSpans)mark(waiter,intervals,group==='d'?['D']:['Sleep'],detail+(spans.length?'':' · 关联区间'));
         const keepPath=path=>{
           for(const edge of path){

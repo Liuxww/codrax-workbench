@@ -2027,7 +2027,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
             if(worker){
               const workerTitle=contributor.display_thread_name||contributor.thread_name||'未知线程';
               const relation='被'+workerTitle+'阻塞';
-              if(reason==='lower_capacity')relationTitle=subject+relation+'，核簇供给不足';
+              if(reason==='relation_only')relationTitle=subject+relation+'，阻塞线程根因待确认';
+              else if(reason==='lower_capacity')relationTitle=subject+relation+'，核簇供给不足';
               else if(saved)relationTitle=saved.root_cause;
               else if(original&&contributor.mechanism===reason&&original.includes('阻塞，')){
                 relationTitle=original.replace(/^线程(?=被)/,()=>subject).replace(/^gc_completion_wait(?=被)/,'GC完成等待');
@@ -2061,6 +2062,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         const mechanism=name.replace(/^blocker_/,'');
         if(mechanism==='active_sleep')facts.push('阻塞线程在等待区间内处于 Sleep，未观测到其他线程唤醒它，按调度记录推断为主动休眠');
         if(mechanism==='wakeup_unobserved')facts.push('已确认上层等待和阻塞线程。阻塞线程切出后至再次运行前未观测到唤醒事件，无法区分等待与排队时长，也无法确认主动休眠');
+        if(mechanism==='relation_only')facts.push('已确认等待方与阻塞线程的依赖关系。本项只计入尚未由具体原因解释的等待时长，无法确认阻塞线程自身的耗时原因');
         if(['sustained_low','other_frequency','unknown_priority','ready'].includes(mechanism))facts.push(label);
         if(unified&&mechanism==='cpu_competition'){
           facts.push(...scheduling);
@@ -2182,7 +2184,13 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     const local=frame.frame_local_observation;
     const unscaled=!regression&&candidates.find(row=>row.traceBinding.part==='running_unscaled'&&row.impact_us>=minimum);
     const observed=unscaled&&local?.domain==='frame_local_absolute'&&local.root_cause_id==='unknown_cpu_execution';
-    const classified=candidates.filter(row=>row===unscaled||!/(?:原因|根因)待确认$/.test(row.levels[row.levels.length-1]));
+    const classified=candidates.filter(row=>{
+      // The worker's cause is pending, but its measured share of the parent Sleep is known.
+      const {part,worker}=row.traceBinding;
+      if(row.attribution_group==='sleep'&&(part==='blocker_relation_only'||(!delta&&part==='blocker_unresolved')))
+        return worker?.thread_id>0&&worker.waiting_thread_id>0&&!row.state_supplement;
+      return row===unscaled||!/(?:原因|根因)待确认$/.test(row.levels[row.levels.length-1]);
+    });
     let eligible=classified.filter(row=>row.impact_us>=minimum);
     if(!eligible.length&&!regression){
       const pending=candidates.filter(row=>row.impact_us>=minimum).sort((a,b)=>b.impact_us-a.impact_us);

@@ -3,7 +3,7 @@ import json
 from functools import lru_cache
 
 
-VERSION = "card-ledger-heads/11"
+VERSION = "card-ledger-heads/12"
 
 
 @lru_cache(maxsize=1)

@@ -411,6 +411,36 @@ const gapWindow=PerfSageFrameTraceEvidence.attributionWindow(
   {frame_attribution:gapBook},gapRows);
 assert.deepEqual(gapWindow.evidence_events.map(e=>[e.thread_id,e.ranges]),[
   [100,[{start_ms:2,end_ms:7}]]]);
+const relationBook=JSON.parse(JSON.stringify(gapBook).replaceAll('wakeup_unobserved','relation_only'));
+relationBook.breakdown_us.sleep={blocker_unresolved:5000,blocker_load:200};
+relationBook.wait_rows.sleep.push({...relationBook.wait_rows.sleep[0],part:'blocker_load',impact_us:200});
+relationBook.totals_us.sleep=5200;
+const measuredRelation=context.frameAttributionRows({frame_attribution:relationBook});
+assert.equal(measuredRelation.length,1);
+assert.equal(measuredRelation[0].root_cause,'同步等待·Render被OS_IPC阻塞，阻塞线程根因待确认');
+assert.equal(measuredRelation[0].impact_us,5000);
+assert(measuredRelation[0].evidence.includes('无法确认阻塞线程自身的耗时原因'));
+const legacyRelation=JSON.parse(JSON.stringify(relationBook).replaceAll('blocker_relation_only','blocker_unresolved'));
+legacyRelation.duration_us=100000;
+legacyRelation.totals_us.sleep=100000;
+legacyRelation.breakdown_us.sleep={blocker_unresolved:98000,blocker_load:2000};
+legacyRelation.wait_rows.sleep[0].impact_us=98000;
+legacyRelation.wait_rows.sleep[1].impact_us=2000;
+for(const worker of legacyRelation.wait_rows.sleep)worker.exclusive_us=100000;
+const legacyHead=context.frameAttributionRows({frame_attribution:legacyRelation})[0];
+assert.equal(legacyHead.root_cause,measuredRelation[0].root_cause);
+assert.equal(legacyHead.impact_us,98000);
+delete legacyRelation.wait_rows.sleep[0].thread_id;
+assert.equal(context.frameAttributionRows({frame_attribution:legacyRelation})[0].root_cause,'原因待确认');
+const relationWindow=PerfSageFrameTraceEvidence.attributionWindow(
+  {source_id:'s',start_ns:0,duration_ms:100,tracks:[stateTrack(2184),stateTrack(100)]},
+  {frame_attribution:relationBook},measuredRelation);
+assert.deepEqual(relationWindow.evidence_events.map(e=>[e.thread_id,e.ranges]),[
+  [100,[{start_ms:2,end_ms:7}]]]);
+relationBook.wait_rows.sleep[0].impact_us=4999;
+relationBook.breakdown_us.sleep.blocker_unresolved=4999;
+relationBook.totals_us.sleep=5199;
+assert(!context.frameAttributionRows({frame_attribution:relationBook}).some(row=>row.traceBinding?.worker));
 const numberedDelta=context.frameAttributionRows({frame_attribution_difference:{...numberedLedger,
   status:'measured',wait_rows:{sleep:[{...numbered,thread_name:'cgi-ui-4',display_thread_name:'cgi-ui',
   baseline_us:500,target_us:4000}]}}},true)[0];
