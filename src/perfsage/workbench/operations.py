@@ -60,6 +60,8 @@ def backup(store, destination, full=False, *, compression='deflated', progress=N
     lock = DispatcherLock(store.root / 'scheduler.lock')
     lock.acquire()
     try:
+        from .report_audit import ReportAudit
+        ReportAudit(store).flush()
         with tempfile.TemporaryDirectory(prefix='perfsage-backup-') as temporary:
             staging = Path(temporary)
             database = staging / 'service.sqlite'

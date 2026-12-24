@@ -52,6 +52,8 @@ def _acquire_write(db, cancelled,wait_seconds=None):
                     # Preserve the original SQLite exception/code for storage
                     # and worker callers. Only HTTP composition translates it.
                     error._perfsage_write_admission_timeout = True
+                    if wait_seconds == 0:
+                        raise  # A nonblocking writer probe expects contention.
                     databases=db.execute('PRAGMA database_list').fetchall()
                     path=next((row[2] for row in databases if row[1]=='main'),'<unknown>')
                     LOG.warning('stage=service_write status=lock_timeout path=%s statement=%s '
@@ -150,6 +152,8 @@ class Store:
         from .artifact_reads import ArtifactReadCache
         self.artifact_reads=ArtifactReadCache()
         self.online_report_reads=ArtifactReadCache(max_entries=4)
+        self.online_layouts=ArtifactReadCache()
+        self.online_parts=ArtifactReadCache(max_entries=8)
 
     def runtime_storage(self, *, db=None):
         if db is None:

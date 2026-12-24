@@ -3772,7 +3772,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     panel.innerHTML='<div role="status">正在加载 Trace 证据…</div>';
     const trace=panel.firstElementChild;
     if(side==='target')trace.insertAdjacentHTML('beforebegin',drawingTimeline(item,option?.preview));
-    if(!item.trace_evidence&&!detail){trace.remove();return;}
+    if(!item.trace_evidence&&!detail){trace.remove();panel.dataset.thumbnailReady='1';return;}
     try{
       const [evidence,baseline]=await Promise.all([api.resolveEvidence(item),
         detail?api.resolveEvidence(detail):null]);
@@ -3794,6 +3794,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         trace.append(gap);
       }
       trace.removeAttribute('role');
+      panel.dataset.thumbnailReady='1';
     }catch(error){
       if(trace.isConnected)trace.textContent='无法加载 Trace 证据：'+error.message;
     }
@@ -3825,7 +3826,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(!item||position===candidateIndex(item))return;
       candidateSelections.set(item,position);
       const card=tab.closest('.frame-card');
-      const thumbnail=card.querySelector('[data-frame-thumbnail][aria-expanded="true"]');
+      const thumbnail=card.querySelector('[data-frame-thumbnail]');
+      const expanded=thumbnail?.getAttribute('aria-expanded')==='true';
       if(thumbnail)globalThis.PerfSageFrameTraceEvidence.release(document.getElementById(thumbnail.getAttribute('aria-controls')));
       // Rebuild just this card so pair-dependent conclusions follow the selected frame.
       const index=Number(tab.dataset.candidateCard);
@@ -3834,7 +3836,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const next=template.content.firstElementChild;
       card.replaceWith(next);
       next.querySelector('[data-candidate-position][aria-pressed="true"]').focus({preventScroll:true});
-      if(thumbnail)next.querySelector('[data-frame-thumbnail]')?.click();
+      if(expanded)next.querySelector('[data-frame-thumbnail]')?.click();
       return;
     }
     const focus=event.target.closest('[data-drawing-focus]');
@@ -3864,7 +3866,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     button.textContent=open?'收起 Trace 缩略图':'展开 Trace 缩略图';
     panel.hidden=!open;
     const api=globalThis.PerfSageFrameTraceEvidence;
-    if(!open){api.release(panel);panel.replaceChildren();return;}
+    if(!open){api.collapse(panel);return;}
+    if(api.reopen(panel))return;
     await renderFrameThumbnail(panel,visibleFrames[Number(button.dataset.frameThumbnail)]);
   });
 

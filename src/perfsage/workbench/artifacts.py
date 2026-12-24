@@ -480,6 +480,39 @@ def _save_online(db,job_id,staged,target):
                (ONLINE_CACHE_KEY+job_id,encode([target.name,file_identity(target)])))
 
 
+async def warm_recent_reports(store):
+    """Warm one recent Trace at a time on release startup, outside request admission."""
+    import anyio
+    from .report_snapshots import snapshot_reads
+
+    def recent():
+        with store.db() as db:
+            return db.execute("""SELECT a.* FROM jobs j JOIN artifacts a ON a.job_id=j.id
+                WHERE j.status IN ('completed','partial') AND a.state='published'
+                AND a.name='report.html' AND a.media_type='text/html' AND a.access='report'
+                AND coalesce(json_extract(j.request,'$.kind'),'trace')='trace'
+                ORDER BY j.updated DESC,j.id DESC LIMIT ?""",(store.online_parts.max_entries,)).fetchall()
+
+    def prepare(row):
+        with store.db() as db:
+            if db.execute("SELECT 1 FROM jobs WHERE status IN ('preparing','running','stopping') LIMIT 1").fetchone():
+                return False
+        with snapshot_reads():
+            artifact_response(store,row,'online')
+        return True
+
+    for row in await anyio.to_thread.run_sync(recent):
+        started=time.monotonic()
+        try:
+            while not await anyio.to_thread.run_sync(prepare,row):
+                await anyio.sleep(30)
+        except Exception:
+            LOG.exception('stage=online_warmup status=failed job_id=%s',row['job_id'])
+        else:
+            LOG.info('stage=online_warmup status=ready job_id=%s elapsed_s=%.3f',
+                     row['job_id'],time.monotonic()-started)
+
+
 def artifact_response(store,row,operation,load_id=None,*,viewer=None):
     if row['state']!='published' or operation not in ('online','download'):raise WorkbenchError('not_found',404)
     # Select and pin the same publication before the collector can detach it.
@@ -568,7 +601,7 @@ def _online_projection_identity(request,link_inputs):
     # Trace and Fence reports embed the Trace link renderer in the saved HTML.
     version=3 if kind=='fence-gap' else 1
     if kind=='trace':
-        version=24 if request.get('frame_platform')=='auto' else 23
+        version=26 if request.get('frame_platform')=='auto' else 25
     prefix=TRACE_PRIORITY_ENCODING if kind=='trace' else TRACE_LINK_ENCODING
     # Gap delivery changes after publication and is shown in job details only.
     return prefix+request_digest((f'workbench-online-report/{version}',kind,link_inputs,None))

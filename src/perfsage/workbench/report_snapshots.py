@@ -1,5 +1,6 @@
 """Storage and retention for immutable Workbench report revisions."""
 from collections import Counter
+from contextlib import contextmanager
 from contextvars import ContextVar
 import json
 import logging
@@ -74,6 +75,21 @@ def pin(path):
             _readers[revision] += 1
 
 
+@contextmanager
+def snapshot_reads():
+    paths = set()
+    token = _request_paths.set(paths)
+    try:
+        yield
+    finally:
+        with read_guard:
+            for path in paths:
+                _readers[path] -= 1
+                if not _readers[path]:
+                    del _readers[path]
+        _request_paths.reset(token)
+
+
 class SnapshotReads:
     """Keep selected revisions until the ASGI response finishes, including streaming."""
 
@@ -83,17 +99,8 @@ class SnapshotReads:
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
             return await self.app(scope, receive, send)
-        paths = set()
-        token = _request_paths.set(paths)
-        try:
+        with snapshot_reads():
             await self.app(scope, receive, send)
-        finally:
-            with read_guard:
-                for path in paths:
-                    _readers[path] -= 1
-                    if not _readers[path]:
-                        del _readers[path]
-            _request_paths.reset(token)
 
 
 def prune_snapshots(store, db, *, stopped=None):

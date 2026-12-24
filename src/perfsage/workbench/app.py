@@ -54,15 +54,22 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         configure(store,shared_directories)
     from .result_archives import ResultArchives,summary as archive_summary
     result_archives=ResultArchives(store,result_archive_root,recover=not external)
+    from .report_audit import ReportAudit
+    report_audit=ReportAudit(store)
     @asynccontextmanager
     async def lifespan(app):
         try:
             async with anyio.create_task_group() as tasks:
                 app.state.background_tasks = tasks
                 tasks.start_soon(analysis_requests.run, store, submit_analysis_value)
+                tasks.start_soon(report_audit.run)
+                from .artifacts import warm_recent_reports
+                tasks.start_soon(warm_recent_reports,store)
                 try:yield
                 finally:tasks.cancel_scope.cancel()
-        finally:await run_in_threadpool(result_archives.pool.shutdown,wait=True)
+        finally:
+            await run_in_threadpool(report_audit.close)
+            await run_in_threadpool(result_archives.pool.shutdown,wait=True)
     app=FastAPI(title='codrax API',docs_url='/docs',redoc_url=None,openapi_url='/openapi.json',lifespan=lifespan)
     from .report_snapshots import SnapshotReads
     app.add_middleware(SnapshotReads)
@@ -1671,6 +1678,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         try:cursor=int(request.query_params.get('cursor','0'));limit=int(request.query_params.get('limit','50'))
         except ValueError:raise WorkbenchError('invalid_pagination') from None
         if cursor<0 or not 1<=limit<=100:raise WorkbenchError('invalid_pagination')
+        report_audit.flush()
         with store.db() as db:
             if request.query_params.get('latest')=='true':
                 rows=db.execute('SELECT id,actor,project_id,action,object_id,created FROM audit ORDER BY id DESC LIMIT ?',(limit,)).fetchall()
@@ -2564,7 +2572,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                     if exc.code!='unauthenticated':raise
         from .artifacts import artifact_response
         authorized=time.monotonic()
-        with store.db(write=True) as db:audit(db,actor_id,'artifact.'+operation,artifact_id,row['project_id'])
+        if operation=='online':
+            report_audit.record(actor_id,artifact_id,row['project_id'])
+        else:
+            with store.db(write=True) as db:audit(db,actor_id,'artifact.'+operation,artifact_id,row['project_id'])
         if operation=='online' and request.query_params.get('viewer')=='compact':
             audited=time.monotonic()
             response=artifact_response(store,row,operation,request.query_params.get('load_id'),viewer=request)

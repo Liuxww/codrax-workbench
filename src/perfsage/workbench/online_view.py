@@ -255,10 +255,9 @@ def online_view(store,path,request,headers):
         view = None
         if stamp[2]:
             with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as html:
-                cache = store.online_report_reads
-                view = cache.get(('layout',token),lambda:_layout(html,platform))
+                view = store.online_layouts.get(token,lambda:_layout(html,platform))
                 if part is not None and view:
-                    parts = cache.get(('parts',token),lambda:_parts(html,view))
+                    parts = store.online_parts.get(token,lambda:_parts(html,view))
                     entry = parts.get(part)
                     if not entry:
                         raise WorkbenchError('not_found',404)

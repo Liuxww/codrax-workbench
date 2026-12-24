@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 
 from perfsage.reporting import ReportRenderer
 from perfsage.workbench import artifacts
-from perfsage.workbench.artifact_reads import ArtifactReadCache
+from perfsage.workbench.storage import Store
 from perfsage.workbench.contracts import WorkbenchError
 from perfsage.workbench.online_view import online_view
 
@@ -73,7 +73,8 @@ def test_published_trace_and_download(tmp_path):
         with db:
             yield db
 
-    store = SimpleNamespace(db=connection,online_report_reads=ArtifactReadCache())
+    store = Store(tmp_path)
+    store.db = connection
     with patch.object(artifacts,'verified_file',return_value=(path,())):
         def online(**params):
             return artifacts.artifact_response(store,row,'online',viewer=request(**params))
@@ -116,7 +117,7 @@ def test_mixed_platform_ids_are_local(tmp_path):
     keys = ['harmony','guest']
     path.write_bytes(b''.join(render(k,dict(key=k,keys=keys,first=i==0,last=i==1))
                               for i,k in enumerate(keys)))
-    store = SimpleNamespace(online_report_reads=ArtifactReadCache())
+    store = Store(tmp_path)
     for key in keys:
         def read(**params):
             return online_view(store,path,request('gzip;q=0',app_platform=key,**params),
@@ -146,7 +147,7 @@ def test_online_window_pair_is_scoped_to_saved_view(tmp_path):
               items=[dict(frame_key='pair',target=dict(function_name='draw'),
                           trace_evidence={side:dict(label=side,detail='x'*6000) for side in ('target','baseline')})]))
     path.write_text(''.join(ReportRenderer().chunks(data,lazy_evidence=True)),encoding='utf8')
-    store=SimpleNamespace(online_report_reads=ArtifactReadCache())
+    store=Store(tmp_path)
     def read(**params):
         return online_view(store,path,request(**params),artifacts.ONLINE_REPORT_HEADERS)
     view=token(body(read()))
@@ -168,7 +169,7 @@ def test_old_feedback_template_gets_chat_only_in_online_view(tmp_path):
     old = re.sub(rb'[^\n]*data-chat-card="\$\{index\}"[^\n]*',b'',original)
     old = old.replace(b"chat?'perfsage.frame-chat':'perfsage.frame-feedback'",b"'perfsage.frame-feedback'")
     path.write_bytes(old)
-    store = SimpleNamespace(online_report_reads=ArtifactReadCache())
+    store = Store(tmp_path)
     html = body(online_view(store,path,request(frame_chat='1'),artifacts.ONLINE_REPORT_HEADERS))
     assert html.count('对此帧提问'.encode()) == 1
     assert b"type:'perfsage.frame-chat'" in html
@@ -178,6 +179,22 @@ def test_old_feedback_template_gets_chat_only_in_online_view(tmp_path):
 def test_unknown_template_keeps_original(tmp_path):
     path = tmp_path/'legacy.html'
     path.write_bytes(b'<html>legacy</html>')
-    store = SimpleNamespace(online_report_reads=ArtifactReadCache())
+    store = Store(tmp_path)
     response = online_view(store,path,request(),artifacts.ONLINE_REPORT_HEADERS)
     assert isinstance(response,FileResponse) and response.path == path
+
+
+def test_interleaved_reports_keep_separate_part_indexes(tmp_path):
+    from perfsage.workbench import online_view as module
+    store=Store(tmp_path)
+    original=render('shared')
+    paths=[tmp_path/f'{i}.html' for i in range(3)]
+    for path in paths:path.write_bytes(original)
+    with patch.object(module,'_parts',wraps=module._parts) as index:
+        for _ in range(2):
+            for path in paths:
+                page=body(online_view(store,path,request(),artifacts.ONLINE_REPORT_HEADERS))
+                response=online_view(store,path,request(view=token(page),part='codrax-frame-evidence-1'),
+                                     artifacts.ONLINE_REPORT_HEADERS)
+                assert json.loads(body(response))['label']=='shared1'
+        assert index.call_count==3

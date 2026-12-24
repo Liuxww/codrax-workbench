@@ -288,7 +288,12 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
   assert.match(traceView.innerHTML,/基线版本/);
   await nodes.get('frameList').listeners.click(thumbnailClick);
   assert.equal(attrs['aria-expanded'],'false');
-  assert.equal(traceView.innerHTML,'');
+  const retained=traceView.innerHTML;
+  assert.match(retained,/<svg/);
+  traceView.innerHTML+='<!-- retained -->';
+  await nodes.get('frameList').listeners.click(thumbnailClick);
+  assert.equal(traceView.innerHTML,retained+'<!-- retained -->');
+  await nodes.get('frameList').listeners.click(thumbnailClick);
   assert.match(nodes.get('frameList').innerHTML,/BASELINE_SAVED/);
   side.value='target';side.listeners.change();
   assert.equal(mechanism.value,'shader_compile');

@@ -980,9 +980,21 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const inspect=e=>{if(e.type==='keydown'&&!['Enter',' '].includes(e.key))return;const node=e.target.closest('[data-frame-trace-detail]');if(!node)return;if(e.type==='keydown')e.preventDefault();node.closest('.frame-trace-evidence').querySelector('.frame-trace-detail').textContent=node.dataset.frameTraceDetail;};
     document.addEventListener('click',inspect);document.addEventListener('keydown',inspect);
   }
+  // Only collapsed, fully rendered panels count towards the page-local limit.
+  const collapsed=new Set();
   function release(container){
+    collapsed.delete(container);
     container.querySelectorAll('[data-startup-focus-panel]').forEach(panel=>
       startupWindows.delete(panel.dataset.startupFocusPanel));
+    container.replaceChildren();
+    delete container.dataset.thumbnailReady;
   }
-  return {render,renderEvidence,attributionWindow,causeTitle,resolveEvidence,savedEvidence,conclusionFocus,release,beginFramePage:()=>startupWindows.clear()};
+  function collapse(panel){
+    if(!panel.dataset.thumbnailReady){release(panel);return;}
+    collapsed.add(panel);
+    if(collapsed.size>4)release(collapsed.values().next().value);
+  }
+  return {render,renderEvidence,attributionWindow,causeTitle,resolveEvidence,savedEvidence,conclusionFocus,
+    release,collapse,reopen:panel=>collapsed.delete(panel),
+    beginFramePage:()=>{startupWindows.clear();collapsed.clear();}};
 })();

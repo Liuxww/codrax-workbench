@@ -26,3 +26,26 @@ context.renderFrames();assert.equal(context.framePage,1);
 context.frs.value='50';context.renderFrames();assert.deepEqual(painted,[0]);assert.equal(context.frcount.textContent,1);
 assert(pager.innerHTML==='');
 console.log('Frame pagination preserves full counts, order, filtering and bounded rendering');
+
+const evidence={};
+vm.runInNewContext(fs.readFileSync('static/frame_trace_evidence.js','utf8'),evidence);
+const api=evidence.PerfSageFrameTraceEvidence;
+const panel=ready=>({dataset:ready?{thumbnailReady:'1'}:{},querySelectorAll:()=>[],
+  replaceChildren(){this.cleared=true;}});
+const panels=Array.from({length:5},()=>panel(true));
+for(const item of panels.slice(0,4))api.collapse(item);
+assert.equal(api.reopen(panels[0]),true);
+api.collapse(panels[0]);
+api.collapse(panels[4]);
+assert.equal(panels[1].cleared,true);
+assert.equal(api.reopen(panels[1]),false);
+assert.equal(api.reopen(panels[0]),true);
+api.release(panels[2]);
+assert.equal(api.reopen(panels[2]),false);
+const incomplete=panel(false);
+api.collapse(incomplete);
+assert.equal(incomplete.cleared,true);
+assert.equal(api.reopen(incomplete),false);
+api.beginFramePage();
+assert.equal(api.reopen(panels[3]),false);
+console.log('Collapsed Trace panels reuse only completed renders on the same page and evict the oldest');
