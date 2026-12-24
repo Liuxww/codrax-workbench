@@ -135,7 +135,8 @@
                 <small>同盘区域共享余量，不累加</small>
               </div>
             </aside>
-            <svg class="studio-room" viewBox="0 0 480 144" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+            <div class="studio-rear">
+            <svg class="studio-room" viewBox="0 0 480 124" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
               <defs>
                 <pattern id="wood" patternUnits="userSpaceOnUse" width="96" height="48">
                   <path fill="#e3e6ee" d="M0 0h96v48H0z"/><path fill="#e6e8f0" d="M0 0h96v16H0z"/><path fill="#dbdfe8" d="M0 32h96v16H0z"/>
@@ -247,8 +248,8 @@
               <use href="#studio-light" x="74" y="14"/><use href="#studio-light" x="198" y="14"/><use href="#studio-light" x="323" y="14"/>
               <path fill="#45526d" d="M0 0h480v8H0z"/><path fill="#94a0b9" d="M0 2h480v4H0z"/>
               <use href="#studio-lamp" x="181"/><use href="#studio-lamp" x="298"/>
-              <use href="#studio-pot" x="29" y="120"/><use href="#studio-pot" x="191" y="93"/>
-              <use href="#studio-pot" x="286" y="93"/><use href="#studio-pot" x="452" y="122"/>
+              <use href="#studio-pot" x="29" y="120"/><use href="#studio-pot" x="452" y="122"/>
+              <g class="rear-planters"><use href="#studio-pot" x="191" y="93"/><use href="#studio-pot" x="286" y="93"/></g>
               <path fill="#64718c" d="M69 63h342v4H69z"/><path fill="#faf8f1" d="M69 62h342v2H69z"/>
               <g transform="translate(0 62)">
                 <g id="studio-cat">
@@ -270,19 +271,20 @@
                   </g>
                 </g>
               </g>
-              <g transform="translate(-39 33) scale(.82)">
+              <path fill="var(--shade)" d="M0 0h480v80H0z"/>
+            </svg>
+            <div class="studio-roles">
+              <svg class="studio-team" viewBox="64 38 428 90" aria-hidden="true">
                 <use id="studio-office" href="#studio-role-desk"/>
                 <use id="studio-main" href="#studio-role-desk" x="107"/>
                 <use id="studio-operation" href="#studio-role-desk" x="214"/>
                 <use id="studio-version" href="#studio-role-desk" x="321"/>
-              </g>
-              <path fill="var(--shade)" d="M0 0h480v80H0z"/>
-            </svg>
-            <div class="studio-roles">
+              </svg>
               <div><strong>对话助手</strong><div id="role-office"></div></div>
               <div><strong>主 Agent</strong><div id="role-main"></div></div>
               <div><strong>操作 Agent</strong><div id="role-operation"></div></div>
               <div><strong>版本 Agent</strong><div id="role-version"></div></div>
+            </div>
             </div>
             <div id="studio-work">
               <h3>工作区 <span id="studio-count"></span></h3>
