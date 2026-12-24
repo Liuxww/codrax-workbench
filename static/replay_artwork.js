@@ -2,7 +2,7 @@
 // are interpolated into markup. Identity selects decoration, never a trace event.
 globalThis.PerfSageArtwork=(()=>{
   const catalog=[],aliases=new Map();
-  for(const line of `chat|微信 09af63 com.tencent.mm com.tencent.wechat|QQ 009deb com.tencent.mobileqq|企业微信 2682e8 com.tencent.wework|钉钉 147afb com.alibaba.android.rimet|飞书 276aff com.ss.android.lark|WhatsApp 098866 com.whatsapp|Messenger 635dfa com.facebook.orca|Telegram 2196da org.telegram.messenger|WeChat 0aa965|LINE 00b956 jp.naver.line.android|Discord 5764f2 com.discord
+  for(const line of `chat|微信 09af63 com.tencent.mm com.tencent.wechat|QQ 009deb com.tencent.mobileqq com.tencent.mqq|企业微信 2682e8 com.tencent.wework|钉钉 147afb com.alibaba.android.rimet|飞书 276aff com.ss.android.lark|WhatsApp 098866 com.whatsapp|Messenger 635dfa com.facebook.orca|Telegram 2196da org.telegram.messenger|WeChat 0aa965|LINE 00b956 jp.naver.line.android|Discord 5764f2 com.discord
 web|Google 356de5 com.google.android.googlequicksearchbox Google搜索
 feed|豆瓣 15994b com.douban.frodo
 chat|陌陌 1384fc momo com.immomo.momo
@@ -54,7 +54,7 @@ store|Google_Play 029569 com.android.vending
 @store|应用市场 2071eb com.huawei.appmarket com.huawei.hmos.appmarket
 @settings|设置 627895 com.android.settings com.huawei.hmos.settings|手机管家 2775ec com.huawei.systemmanager|存储管理 1472e9|电池管理 159956|系统更新 266adb|WLAN 2471fc|蓝牙 207bf5|设备配对 146ddc|投屏 1d84d5|多屏协同 0a95ae|账号中心 2268ec
 @lock|锁屏 2157bb com.android.systemui.keyguard|密码键盘 284678|指纹验证 2653b7|人脸验证 2254be|权限管理 3477f2 com.android.permissioncontroller
-@ai|系统助手 2573fc 小艺
+@ai|系统助手 2573fc 小艺 homs.vassistant com.huawei.hmos.vassistant
 @web|浏览器 2669ec com.android.browser com.huawei.browser com.huawei.hmos.browser|全局搜索 266ef1
 @camera|扫一扫 12a666|智慧识屏 1666ea
 @drive|云空间 175ed9

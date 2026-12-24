@@ -81,7 +81,8 @@ globalThis.PerfSageReplayQuality=(()=>{
         for(const op of run.operations){
           const track=timeline(op),v=track.visual;
           const step={scene,side:run.side,execution:run.display??run.id,executionId:run.id,ordinal:op.ordinal,
-            name:op.name,source:op.source,platform:track.raw?.platform,app:v?.profile?.name||op.app,
+            name:op.name,source:op.source,platform:track.raw?.platform,app:track.replayApp?.name||track.package,
+            identityBasis:track.raw?.application_identity?.basis,appRoute:track.appRoute,fidelity:track.fidelity,
             start:track.start,end:track.end,us:0,status:'clean',reasons:[],frames:track.frames.length,
             janks:track.marks.length,transitions:0,contacts:0,focus:false,samples:0};
           const flag=(reason,us,line)=>{
@@ -159,6 +160,8 @@ globalThis.PerfSageReplayQuality=(()=>{
         if(e[6]==='owner'&&e[4]===ui.platform)kinds.add(e[1]);
         if(deep)add(e[0]);
       }
+      // Node commands and gesture hints have separate per-event coverage.
+      // Keep presentation probes on the existing frame and input clock.
       for(const c of ui.contacts){
         if(c.state!=='complete')continue;
         layers.add(c.layer);
@@ -168,7 +171,7 @@ globalThis.PerfSageReplayQuality=(()=>{
       let prior,name,at;
       for(const [t,page] of ui.pages){
         add(t);
-        if(!page?.component){name=prior=undefined;continue;}
+        if(!page?.component||page.reference){name=prior=undefined;continue;}
         if(name===page.component)continue;
         if(page.component===prior&&t-at<80000)flag('check_short_route',at);
         prior=name;name=page.component;at=t;
@@ -201,6 +204,9 @@ globalThis.PerfSageReplayQuality=(()=>{
     for(const field in observed)if(observed[field])coverage[field]++;
     step.focus=frontPackages.size>0;
     step.system=!!v.systemOnly;
+    step.identity=step.system?'system':track.package?'resolved':step.app?'reported':'unresolved';
+    if(step.system)step.app='系统场景';
+    else if(step.appRoute)step.app=step.appRoute.map(x=>x.name).join(' → ');
     const opening=v.actions.find(a=>a.scene==='OPEN_APP');
     if(opening&&v.systemOnly&&!step.frames)flag('system_launch_only',opening.at,opening.line);
     for(const drag of v.drags){

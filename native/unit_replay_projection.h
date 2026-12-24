@@ -105,6 +105,10 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             if(!peer.frame||peer.frame->start_ns>f.start_ns)peer.frame=&f;
         }
     }
+    // Collect focus across the unobserved gap once per interval. A long
+    // recording must not be rescanned from zero for every operation.
+    std::map<std::string,std::set<I>> ends;
+    for(const auto* r:tracks)ends[r->at("source_id").text()].insert(r->at("end_ns").integer());
     Array result;
     const auto primary_count=tracks.size();
     for(std::size_t track_index=0;track_index<tracks.size();++track_index) {
@@ -169,19 +173,27 @@ inline Value project(const SourceSet& sources,const Value& profiles,
         }
         Value query=Object{{"origin_ns",start},{"operation_end_ns",end},{"drawing_tid",tid},
             {"marker_pids",std::move(owners)},{"side",side},{"application",app},{"framework_package",row.at("framework_startup").null()?Value():row.at("framework_startup").at("application")},{"replay_interactions",1}};
-        if(!conflict&&!row.at("resolved_process").null())query["framework_package"]=row.at("resolved_process");
+        if(!conflict&&!row.at("resolved_process").null()&&
+           (track_index<primary_count||row.at("resolved_process").text()!=app))
+            query["framework_package"]=row.at("resolved_process");
 
         // Look back for the launch gesture without moving the operation clock.
         // Only a matching package launch or a contact crossing zero admits pre-roll.
         const I observe=!system&&(guest||harmony)?std::max<I>(0,start-4000000000LL):start;
-        const I focus_start=std::max<I>(0,start-4000000000LL);
-        if(!guest&&!harmony)query["focus_start_ns"]=focus_start;
+        const auto& cuts=ends.at(sid);
+        const auto cut=cuts.upper_bound(start);
+        const I prior=cut==cuts.begin()?lease.store->first:*std::prev(cut);
+        const I focus_start=std::max<I>(0,std::min<I>(prior,start-4000000000LL));
+        query["focus_start_ns"]=focus_start;
+        if(guest)query["project_channels"]=1;
         const auto lane=aligned.find(clock(side,row));
         const auto* track=system||lane==aligned.end()?nullptr:lane->second;
         const bool secondary=track_index>=primary_count;
         const bool multi=!secondary&&directory&&row.at("other_main_frames").integer()>0;
         std::set<std::string> focus_nodes;
-        auto raw=timeline::scan(*lease.store,Object{{"source_id",sid},{"platform",platform}},query,observe,end,control,track,
+        auto raw=timeline::scan(*lease.store,Object{{"source_id",sid},{"platform",platform},
+                                {"application",source.at("application")},{"application_name",source.at("application_name")},
+                                {"bundle_name",source.at("bundle_name")}},query,observe,end,control,track,
                                 multi&&harmony?&focus_nodes:nullptr);
         const auto& events=raw.at("events").items();
         if(multi||secondary){
@@ -231,60 +243,74 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                 }
             }
         }
-        if(system&&raw.at("gestures").items().empty()&&
+        if(system&&
            std::none_of(events.begin(),events.end(),[](const auto& e){
+               if(e.at("offset_ns").integer()<0)return false;
                const auto kind=e.at("kind").text();
-               return kind=="system_interaction"||kind=="animation_start"||kind=="launch_from_icon"||
+               return kind=="touch"||kind=="system_interaction"||kind=="surface_focus"||kind=="animation_start"||kind=="launch_from_icon"||
                       kind=="input_dispatch"||kind=="input_notify"||kind=="input_focus";
            }))continue;
         I launch=0,prelude=0;
         auto resolved=raw.at("resolved_application").text();
-        std::string guest_basis=automatic.empty()?"":"window_owner";
+        std::string identity_basis=system?"system_scene":!automatic.empty()?"window_owner":
+            raw.at("verified_package").integer()?"verified_package":"";
         // A process hint cannot overrule a package established by this recording.
         if(!pid_name.empty()&&((resolved==app&&(!facts::package_label(app)||
             facts::matches_package_comm_suffix(app,pid_name)))||(resolved.empty()&&app.empty()))){
             resolved=pid_name;
-            guest_basis="guest_process";
+            identity_basis="guest_process";
         }
-        if(guest_owner&&guest_basis.empty()&&(!resolved.empty()||app.empty())&&
+        if(guest_owner&&identity_basis.empty()&&(!resolved.empty()||app.empty())&&
            (!facts::package_label(resolved)||resolved.size()==facts::package_comm_length||
             (!facts::package_label(observed)&&resolved==declared_app))){
             // A Java namespace is not an APK name. Qualify a unique known
             // candidate, never derive a package by removing class segments.
             std::set<std::string> candidates,matched;
-            const auto offer=[&](const std::string& pkg){
-                if(facts::process_label(pkg)&&pkg.find(':')==pkg.npos&&
+            std::string preceding;
+            const auto compatible=[&](const std::string& pkg){
+                return facts::process_label(pkg)&&pkg.find(':')==pkg.npos&&
                    (!facts::package_label(observed)||facts::same_application(observed,pkg))&&
-                   (!facts::package_label(declared_app)||facts::same_application(declared_app,pkg)))candidates.insert(pkg);
+                   (!facts::package_label(declared_app)||facts::same_application(declared_app,pkg));
             };
+            const auto offer=[&](const std::string& pkg){if(compatible(pkg))candidates.insert(pkg);};
             if(declared_app.size()!=facts::package_comm_length)offer(declared_app);
             offer(source.at("application").text());
             offer(source.at("application_name").text());
+            const auto& mapping=source.at("guest_process_names");
+            const auto hint=mapping.null()?std::string():mapping.at(std::to_string(pid)).text();
+            offer(hint);
             for(const auto& e:events)if(e.at("layer").text()=="guest"&&e.at("kind").text()=="input_focus"&&
                 e.at("params").at("state").text()=="true")offer(e.at("params").at("package").text());
             for(const auto& e:events){
                 if(e.at("layer").text()!="guest"||e.at("scope").text()!="owner"||
-                   e.at("thread_id").integer()!=tid||e.at("offset_ns").integer()<0||
+                   e.at("thread_id").integer()!=tid||
                    (e.at("kind").text()!="performResume"&&e.at("kind").text()!="activityResume"))continue;
+                const auto package=e.at("params").at("package").text();
+                if(e.at("offset_ns").integer()<0){
+                    // Previous activity is context only. A full package on the
+                    // same logical thread can corroborate a visible comm suffix.
+                    preceding=compatible(package)&&facts::matches_package_comm_suffix(observed,package)?package:"";
+                    continue;
+                }
+                if(!package.empty()){
+                    if(compatible(package))matched.insert(package);
+                    continue;
+                }
                 const auto component=e.at("params").at("component").text();
                 for(const auto& pkg:candidates)if(component.compare(0,pkg.size(),pkg)==0&&
                     component.size()>pkg.size()+1&&component[pkg.size()]=='.')matched.insert(pkg);
             }
+            if(matched.empty()&&!preceding.empty()&&(candidates.empty()||
+               (candidates.size()==1&&candidates.count(preceding))))matched.insert(preceding);
             if(matched.size()==1){
                 resolved=*matched.begin();
-                guest_basis="guest_component";
-            }else if(matched.empty()&&candidates.empty()){
-                // A source hint is last, after focus and owner-side resume.
-                // Never choose it in the presence of an alternative package.
-                const auto& mapping=source.at("guest_process_names");
-                if(!mapping.null()){
-                    const auto hint=mapping.at(std::to_string(pid)).text();
-                    offer(hint);
-                    if(candidates.size()==1){
-                        resolved=hint;
-                        guest_basis="guest_process";
-                    }
-                }
+                identity_basis=resolved==hint?"guest_process":"guest_component";
+            }else if(matched.empty()&&candidates.size()==1&&candidates.count(hint)){
+                resolved=hint;
+                identity_basis="guest_process";
+            }else if(matched.size()>1){
+                resolved.clear();
+                identity_basis="ambiguous";
             }
         }
         for(const auto& e:events) {
@@ -325,7 +351,8 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             contacts.emplace_back(std::move(contact));
         }
         std::map<std::pair<std::string,std::string>,I> previous;
-        std::map<std::string,std::pair<std::string,I>> focused;
+        std::map<std::pair<std::string,I>,I> producers;
+        Array page_context;
         Array surfaces;
         std::set<std::string> inflatedTypes;
         std::map<std::string,std::size_t> nodes;
@@ -359,17 +386,30 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                 if(k=="surface_focus"||k=="input_focus"||k=="launch_from_icon"||
                    (k=="system_interaction"&&(p.at("scene").text()=="OPEN_APP"||p.at("scene").text()=="CLOSE_APP"||
                     p.at("scene").text()=="ENTER_RECENT"||p.at("scene").text()=="EXIT_RECENT"))){
-                    if(k=="surface_focus"&&!focus_context.empty()){
-                        const auto& last=focus_context.back().items();
-                        if(last[1].text()==k&&last[3].at("scene").text()==p.at("scene").text())focus_context.pop_back();
-                    }
+                    // Preserve distinct focus lines, even for the same scene.
                     focus_context.emplace_back(Array{(offset-999)/1000,k,event.at("layer"),
                         k=="launch_from_icon"?Value(Object{}):p,event.at("source_line")});
                 }
             }
+            if(offset<0&&event.at("scope").text()=="owner"&&event.at("layer").text()==layer&&
+               (k=="route_load"||k=="router_main"||k=="router_page"||k=="nav_destination"||
+                k=="performResume"||k=="activityResume"||k=="page_show"||k=="page_hide"||
+                k=="performStop"||k=="ability_stop"||k=="ability_resume"||k=="ability_start"))
+                page_context.emplace_back(Array{(offset-999)/1000,k,event.at("layer"),event.at("params"),event.at("source_line")});
             if(offset<prelude)continue;
             if(k=="touch"||k=="do_frame"||k=="receive_vsync")continue;
-            const auto& params=event.at("params");
+            auto params=event.at("params");
+            if(k=="input_dispatch"&&!params.at("_guest_channel").null()){
+                auto& fields=std::get<Object>(params.data);
+                if(!conflict&&!resolved.empty()&&params.at("_guest_channel").text()==resolved&&
+                   (resolved.size()!=facts::package_comm_length||!identity_basis.empty()))fields["app_channel"]=1;
+                else fields.erase("window_key");
+                fields.erase("_guest_channel");
+            }
+            if(k=="scale"||k=="translate"||k=="bounds"){
+                const auto key=std::make_pair(event.at("layer").text(),event.at("marker_pid").integer());
+                params["producer"]=producers.try_emplace(key,I(producers.size()+1)).first->second;
+            }
             const I at=event.at("offset_ns").integer()/1000;
             if(k=="touch_listener"){
                 const auto component=params.at("component").text();
@@ -378,14 +418,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             }
             if(k=="activity_create"||k=="performPause")inflatedTypes.clear();
             if(k=="view_type"&&!inflatedTypes.insert(params.at("component").text()).second)continue;
-            if(k=="surface_focus"){
-                if(offset<0)continue;
-                auto& last=focused[event.at("layer").text()];
-                const auto scene=params.at("scene").text();
-                const bool repeated=last.first==scene&&at-last.second<500000;
-                last={scene,at};
-                if(repeated)continue;
-            }
+            if(k=="surface_focus"&&offset<0)continue;
             if(k=="render_task"&&params.at("preceding_load_ref").null())continue;
             // Collapse bursts of repeated UI work for navigation only. The frame clock stays lossless.
             bool boundary=k=="draw"&&params.at("activity_draw").integer()==1;
@@ -397,7 +430,7 @@ inline Value project(const SourceSet& sources,const Value& profiles,
                 boundary=move||action=="0"||action=="1"||action=="3"||action=="DOWN"||action=="UP"||
                     action=="CANCEL"||action.rfind("ACTION_",0)==0||action.rfind("POINTER_",0)==0||
                     action=="5"||action=="6"||action=="261"||action=="262";
-                if(move&&moving)continue;
+                if(move&&moving&&(params.at("x").null()||params.at("y").null()))continue;
                 if(boundary)moving=move;
             }
             if(!boundary&&at>=0&&(k=="layout"||k=="inflate"||k=="draw"||k=="draw_layer"||k=="render_frame"||
@@ -411,18 +444,19 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             if(offset<0&&k!="launch_from_icon"&&k!="animation_start"&&k!="animation_end"&&
                k!="bounds"&&k!="scale"&&k!="translate"&&k!="starting_window_add"&&k!="starting_window_remove"&&
                k!="bind"&&k!="first_frame_report"&&k!="activityStart"&&k!="ability_start")continue;
-            signals.emplace_back(Array{at,k,event.at("layer"),params,offset<0?Value("context"):event.at("scope"),event.at("source_line")});
+            signals.emplace_back(Array{at,k,event.at("layer"),std::move(params),offset<0?Value("context"):event.at("scope"),event.at("source_line")});
         }
         Value rec=Object{{"events",std::move(signals)},{"gestures",std::move(contacts)},
             {"frames",std::move(frames)},{"stages",std::move(raw["drawing_stages"])},{"platform",platform}};
         if(!row.at("producer_basis").null())rec["producer_basis"]=row.at("producer_basis");
-        rec["application_identity"]=Object{{"name",resolved},{"observed",observed},
-            {"basis",!guest_basis.empty()?guest_basis:conflict?"conflict":resolved.empty()?(app.empty()?"unknown":"ambiguous"):
+        rec["application_identity"]=Object{{"name",system?"":resolved},{"observed",observed},
+            {"basis",!identity_basis.empty()?identity_basis:conflict?"conflict":resolved.empty()?(app.empty()?"unknown":"ambiguous"):
                 resolved!=app&&child&&declared_app!=observed&&facts::declared_owner(declared_app,resolved)?"declared":
                 resolved!=app?"framework_suffix":app.size()==facts::package_comm_length?"short_name":
                 app==observed?"observed":"declared"}};
         if(focus_start<start)rec["focus_lookback_us"]=(start-focus_start)/1000;
         if(!focus_context.empty())rec["focus_context"]=std::move(focus_context);
+        if(!page_context.empty())rec["page_context"]=std::move(page_context);
         rec["stage_basis"]=system?"system_events":track?"operation_alignment":"single_drawing";
         if(!surfaces.empty())rec["rs_surfaces"]=std::move(surfaces);
         if(!raw.at("media_tracks").null())rec["media_tracks"]=std::move(raw["media_tracks"]);

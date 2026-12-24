@@ -5,6 +5,144 @@ require('../static/user_operation_replay.js');
 const {buildCase,timeline}=globalThis.PerfSageReplay;
 const {phoneStateAt,pageOffset,illustratedPage,pairedLayouts,pageAt}=globalThis.PerfSageReplay;
 
+test('load is pending until a display witness, and unknown components use neutral content',()=>{
+  const events=[[5,'route_load','harmony',{component:'HalfPage60'},'owner',3],
+    [8,'ability_resume','harmony',{},'owner',4],[10,'page_show','harmony',{},'owner',5],
+    [20,'node_update','harmony',{component:'WechatAppPage'},'owner',6],
+    [25,'node_update','harmony',{component:'WePageWrapper'},'owner',7]];
+  const build=events=>timeline({run:{side:'target'},cards:[],raw:{events,gestures:[],platform:'harmony',
+    start_ns:0,end_ns:1e6,frames:'0,11;'}});
+  const t=build(events);
+  assert.equal(pageAt(t.visual,9),undefined);
+  assert.equal(pageAt(t.visual,10).component,'HalfPage60');
+  assert.equal(illustratedPage(null,pageAt(t.visual,10)).kind,'neutral');
+  assert.equal(pageAt(t.visual,25).component,'HalfPage60');
+  assert.equal(t.visual.clues.at(-1)[1].name,'WePageWrapper');
+  assert.equal(t.fidelity.pageLevel,'已确认');
+  assert.equal(build(events.slice(0,2)).fidelity.pageLevel,'有线索');
+  assert.equal(build(events.slice(3)).visual.pages.at(-1)[1].component,'');
+  assert.equal(build(events.slice(3)).fidelity.pageLevel,'有线索');
+});
+
+test('a correlated unidentified app surface releases stale desktop coverage without claiming an app',()=>{
+  const events=[[1,'surface_focus','harmony',{scene:'SCBDesktop'},'context'],
+    [5,'surface_focus','harmony',{scene:'AppWindow',node:'9',focus_line:44},'context'],
+    [8,'node_update','harmony',{component:'ReaderPage'},'owner']];
+  const t=timeline({cards:[],run:{side:'target'},raw:{events,gestures:[],platform:'harmony',
+    start_ns:0,end_ns:1e6,application_identity:{basis:'short_name',name:'.tencent.wechat'}}});
+  assert.equal(t.visual.coveredAt(2),true);
+  assert.equal(t.visual.coveredAt(6),false);
+  assert.equal(t.fidelity.appResolved,false);
+  assert.equal(t.fidelity.pageLevel,'有线索');
+  assert.equal(phoneStateAt(t,9).foreground,undefined);
+});
+
+test('node transforms retain independent producers and parent edges on reverse seeks',()=>{
+  const {nodeAt}=globalThis.PerfSageReplay;
+  const events=[[0,'bounds','harmony',{width:400,height:800,node_id:5},'owner'],
+    [2,'render_task','harmony',{node_id:6,parent_id:5,component:'Image'},'owner'],
+    [3,'translate','harmony',{node_id:6,to:[8,12],tag:'Image'},'owner'],
+    [4,'scale','harmony',{node_id:5,to:[.5,.5],tag:'Column'},'owner'],
+    [5,'translate','harmony',{node_id:6,to:[50,60],producer:2},'context'],
+    [6,'scale','harmony',{node_id:6,to:[0,0],producer:3},'context'],
+    [7,'bounds','harmony',{width:0,height:100,node_id:7},'owner']];
+  const t=timeline({cards:[],run:{side:'target'},raw:{events,gestures:[],platform:'harmony',start_ns:0,end_ns:1e6}});
+  const geo=t.visual.geometry;
+  assert.equal(nodeAt(geo,'harmony/owner/6',1),undefined);
+  assert.equal(nodeAt(geo,'harmony/owner/6',6).x,4);
+  assert.equal(nodeAt(geo,'harmony/2/6',6).y,60);
+  assert.equal(nodeAt(geo,'harmony/3/6',6).sx,0);
+  assert.equal(nodeAt(geo,'harmony/owner/6',3).y,12);
+  assert.equal(t.fidelity.geometryMapped,5);
+  assert.equal(t.fidelity.geometryTotal,6);
+});
+
+test('fractional scroll commands work with zero touches without guessed coasting',()=>{
+  const events=[[0,'bounds','harmony',{width:164,height:340,node_id:1},'owner'],
+    [1,'active_range','harmony',{first:5,last:9,parent_id:1},'owner'],
+    [10,'scroll_by','harmony',{offset:23,node_id:1},'owner'],
+    [25,'scroll_by','harmony',{offset:-11.5,node_id:1},'owner']];
+  const t=timeline({cards:[],run:{side:'target'},raw:{events,gestures:[],platform:'harmony',start_ns:0,end_ns:1e6,frames:'0,20;'}});
+  const pos=at=>pageOffset(t.visual,pageAt(t.visual,at),at).rows;
+  assert.equal(pos(100),.25);assert.equal(pos(10),.5);assert.equal(pos(9),0);
+  assert.equal(t.visual.travel.length,0);
+  assert.equal(t.fidelity.framePercent,75);
+  assert.equal(t.fidelity.gesturePercent,null);
+});
+
+test('a hide for the outgoing page does not cancel the pending destination',()=>{
+  const show=[18,'page_show','harmony',{},'owner'];
+  const events=[[0,'router_page','harmony',{component:'HomePage'},'owner'],
+    [10,'route_load','harmony',{component:'HalfPage60'},'owner'],
+    [15,'page_hide','harmony',{},'owner'],show];
+  const [t]=scriptTracks('org.sample',['查看'],{0:{events}});
+  assert.equal(pageAt(t.visual,16).component,'HomePage');
+  assert.equal(pageAt(t.visual,18).component,'HalfPage60');
+  const [stopped]=scriptTracks('org.sample',['查看'],{0:{events:[...events.slice(0,2),
+    [15,'ability_stop','harmony',{},'owner'],show]}});
+  assert.equal(pageAt(stopped.visual,18),null);
+});
+
+test('dispatch coordinates determine turn direction and a window loss ends the sequence',()=>{
+  const name='com.ss.android.ugc.aweme';
+  for(const platform of ['guest','android']){
+    const focus=(t,state)=>[t,'input_focus',platform,{window_key:1,state,package:name},'context'];
+    const dispatch=(t,action,x,y)=>[t,'input_dispatch',platform,{window_key:1,app_channel:1,action,x,y},'context'];
+    const track=(x,y,extra=[])=>scriptTracks(name,['浏览'],{0:{platform,application_identity:{name,basis:'observed'},
+      events:[[0,'bounds',platform,{width:100,height:200},'context'],focus(1,'true'),
+        dispatch(10,'DOWN',20,20),...extra,dispatch(50,'MOVE',x,y),dispatch(100,'UP',x,y)]}})[0];
+    const down=track(20,180);
+    assert.deepEqual(down.visual.motion.turns.map(([,g])=>g.step),[-1]);
+    assert.equal(down.visual.contacts.length,0);
+    assert.equal(track(90,21).visual.motion.turns.length,0);
+    assert.equal(track(20,22).visual.gestureHints[0][1].type,'tap');
+    assert.equal(track(20,22).visual.motion.turns.length,0);
+    const lost=track(20,180,[focus(30,'false')]);
+    assert.deepEqual(lost.visual.inputs.map(e=>e[5].action),['DOWN']);
+    assert.equal(lost.visual.motion.turns.length,0);
+    assert.equal(track(20,180,[focus(30,'false'),focus(40,'true')]).visual.motion.turns.length,0);
+  }
+});
+
+test('dispatcher hints require matching recipients and never create finger samples or anchors',()=>{
+  const pkg='org.sample';
+  const focus=[0,'input_focus','android',{package:pkg,state:'true',window_key:2},'context'];
+  const dispatch=(at,action,y,id=2)=>[at,'input_dispatch','android',{app_channel:1,window_key:id,action,x:30,y},'context'];
+  const build=events=>timeline({cards:[],run:{side:'target'},raw:{events,application_identity:{name:pkg,basis:'observed'},
+    gestures:[],platform:'android',start_ns:0,end_ns:1e6}});
+  const a=dispatch(10,'DOWN',100),b=dispatch(30,'UP',10);
+  const track=build([focus,a,dispatch(20,'MOVE',50),b]);
+  assert.equal(track.visual.gestureHints[0][1].type,'drag');
+  assert.equal(track.visual.contacts.length,0);
+  assert.equal(track.fidelity.gestureLinked,0);
+  assert.equal(build([focus,a,dispatch(30,'UP',10,3)]).visual.gestureHints.length,0);
+  assert.equal(build([focus,a,dispatch(30,'CANCEL',30)]).visual.gestureHints.length,0);
+  assert.equal(build([focus,a,dispatch(20,'UP',100)]).visual.gestureHints[0][1].type,'tap');
+  const click=build([[1,'system_interaction','android',{scene:'ACE_CLICK'},'owner']]);
+  assert.equal(click.visual.gestureHints[0][1].coords.length,0);
+});
+
+test('a same-case cross-capture checkpoint carries only a labelled page reference',()=>{
+  const raw={test_scene_name:'flow',side:'target',execution_id:8,source_id:'a',thread_id:1,platform:'harmony',
+    application_identity:{name:'org.sample',basis:'observed'},operation_index:1,atom_scene_operation:'a',
+    start_ns:0,end_ns:1000000,gestures:[],events:[[1,'router_page','harmony',{component:'MapPage'},'owner'],
+      [2,'active_range','harmony',{first:4,last:7},'owner']]};
+  const next={...raw,operation_index:2,source_id:'b',atom_scene_operation:'b',events:[]};
+  const play=patch=>timeline(buildCase({frame:{user_operation_replays:[raw,{...next,...patch}]}},'flow')
+    .runs.flatMap(r=>r.operations).find(o=>o.name==='b'));
+  const t=play({});
+  assert.equal(t.visual.discontinuous,true);
+  assert.equal(pageAt(t.visual,0).component,'MapPage');
+  assert.equal(pageAt(t.visual,0).reference,true);
+  assert.equal(pageAt(t.visual,0).range,undefined);
+  assert.equal(t.fidelity.pageLevel,'无');
+  assert.equal(pageAt(play({execution_id:9}).visual,0),undefined);
+  const context=play({page_context:[[-50,'route_load','harmony',{component:'LoginPage'},'source']],
+    events:[[3,'page_show','harmony',{},'owner']]});
+  assert.equal(pageAt(context.visual,3).component,'LoginPage');
+  assert.equal(context.start,0);
+});
+
 test('offline replay audit flags a brief return to the launcher at the event boundary',()=>{
   const audit=require('../tools/audit_user_replay.cjs');
   const raw={source_id:'s',test_scene_name:'case',execution_id:4,side:'target',thread_id:2,platform:'harmony',
@@ -1680,9 +1818,43 @@ test('missing focus still identifies the replay track without granting it foregr
     }
     for(const extra of [{application_identity:{name:'',basis:'conflict'}},
       {application_identity:{name,basis:'declared',observed:''}},{stage_basis:'system_events'}])
-      assert.equal(badge(sample(extra),300).text,'当前前台：未确认');
+      assert.equal(badge(sample(extra),300).text,platform==='guest'&&!extra.stage_basis?'客体应用未识别':'当前前台：未确认');
     assert.equal(badge(sample({application_identity:undefined}),300).text,'报告应用：QQ音乐'+suffix);
   }
+});
+
+test('verified 15-byte identities and legacy exact matches are not arbitrary comm suffixes',()=>{
+  for(const [name,basis,expected] of [['com.tencent.mqq','short_name','QQ'],['com.immomo.momo','short_name','陌陌'],
+      ['homs.vassistant','short_name','系统助手'],['org.demo.reader','verified_package','org.demo.reader'],
+      ['.tencent.wechat','short_name',undefined],['org.demo.reader','short_name',undefined],
+      ['com.tencent.mqq','conflict',undefined],['com.tencent.wechat','framework_suffix','微信']]){
+    const [t]=scriptTracks(name,['浏览'],{0:{application_identity:{name,basis},frames:'0,10;',
+      events:[[20,'surface_focus','harmony',{scene:'AppWindow',node:'9',focus_line:1},'context',2]]}});
+    assert.equal(phoneStateAt(t,10).foreground,undefined);
+    assert.equal(phoneStateAt(t,20).foreground?.name,expected);
+  }
+});
+
+test('recents animation identifies a system scene without claiming focus or a guest app',()=>{
+  const {applicationBadge}=globalThis.PerfSageReplay;
+  for(const [platform,layer,scene] of [['guest','host','GESTURE_TO_RECENTS'],['harmony','harmony','GESTURE_TO_RECENTS'],
+      ['android','android','LAUNCHER_APP_SWIPE_TO_RECENTS']]){
+    const [t]=scriptTracks('com.tencent.mqq',['上滑'],{0:{platform,stage_basis:'system_events',
+      events:[[100,'system_interaction',layer,{scene},'context',15]]}});
+    const s=phoneStateAt(t,500);
+    assert.equal(s.foreground,undefined);
+    assert.equal(applicationBadge(s,500).text,'系统场景：多任务');
+  }
+});
+
+test('same-step application route uses timed focus only, retaining return trips and source lines',()=>{
+  const a='com.tencent.mqq',b='com.tencent.wechat';
+  const focus=(at,pkg)=>[at,'input_focus','android',{package:pkg,state:'true'},'context',at+1];
+  const [t]=scriptTracks(a,['跳转'],{0:{platform:'android',application_identity:{name:a,basis:'verified_package'},
+    events:[focus(20,a),focus(30,a),focus(70,b),focus(90,a)]}});
+  assert.deepEqual(t.appRoute.map(x=>[x.at,x.name,x.line]),[[20,'QQ',21],[70,'微信',71],[90,'QQ',91]]);
+  assert.equal(phoneStateAt(t,50).foreground.package,a);
+  assert.equal(phoneStateAt(t,80).foreground.package,b);
 });
 
 test('a legacy drawing series names only its own card, never the operation or another thread',()=>{

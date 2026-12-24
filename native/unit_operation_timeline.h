@@ -5,6 +5,7 @@
 #include "oh_frame_events.h"
 #include "ordered_pairs.h"
 #include <charconv>
+#include <cmath>
 #include <locale>
 #include <regex>
 #include <set>
@@ -568,6 +569,75 @@ inline const char* replay_output(std::string_view s,std::string_view worker,bool
     return nullptr;
 }
 
+// Replay only. Read structured bundle fields, never arbitrary dotted text
+// (paths, classes, window titles). A PID-bearing record must name this producer.
+inline std::string_view harmony_replay_package(std::string_view s,I producer,bool owner) {
+    if(s.substr(0,2)=="H:")s.remove_prefix(2);
+    if(s.empty())return {};
+    if(s.front()=='['){
+        const auto tag=s.find("]#");
+        if(tag!=s.npos)s.remove_prefix(tag+2);
+    }
+    s=s.substr(0,s.find('|'));
+    const auto take=[&](std::string_view prefix){
+        if(s.substr(0,prefix.size())!=prefix)return false;
+        s.remove_prefix(prefix.size());
+        return true;
+    };
+    const auto matches=[&](std::string_view field){
+        I pid=0;
+        const auto r=std::from_chars(field.data(),field.data()+field.size(),pid);
+        return r.ec==std::errc{}&&pid==producer&&r.ptr==field.data()+field.size();
+    };
+    if(take("HandleStateTransition, ")||take("SetApplicationStatus: ")){
+        const auto end=s.find("_[");
+        const auto close=s.find(']',end);
+        if(close==s.npos||!matches(s.substr(end+2,close-end-2)))return {};
+        s=s.substr(0,end);
+        const auto uid=s.find_first_not_of("0123456789");
+        return uid!=s.npos&&uid>0&&s[uid]=='_'?s.substr(uid+1):s;
+    }
+    if(take("OnProcessCreated: ")){
+        const auto split=s.rfind('_');
+        if(split!=s.npos&&matches(s.substr(split+1)))return s.substr(0,split);
+        return {};
+    }
+    if(take("ProcessQosChangeLocked")||take("ThreadQosChangeLocked")){
+        const auto at=s.find("pid["),pkg=s.find("processName[");
+        if(at==s.npos||pkg==s.npos||!matches(s.substr(at+4,s.find(']',at)-at-4)))return {};
+        s.remove_prefix(pkg+12);
+        return s.substr(0,s.find(']'));
+    }
+    if(take("Create[WindowScene][self:")){
+        const auto field=s.find("][");
+        if(field==s.npos||s.back()!=']')return {};
+        return s.substr(field+2,s.size()-field-3);
+    }
+    if(take("OnAttachToFrameNode[")||take("OnAttachToMainTree[")){
+        const auto field=s.find("][name:");
+        if(field==s.npos||s.back()!=']')return {};
+        return s.substr(field+7,s.size()-field-8);
+    }
+    if(take("RSJankStats::")){
+        const auto first=s.find(", ");
+        if(first==s.npos||s.find(": ")>=first)return {};
+        s.remove_prefix(first+2);
+        return s.substr(0,s.find(','));
+    }
+    if(owner&&take("SourceTextModule::Evaluate, entryPoint:"))return s.substr(0,s.find('/'));
+    if(take("IconStart ")||take("NotifyAppStartFromIcon"))return s;
+    if(take("EXACT_PREREAD:")||take("[Window]")||take("WindowScene::")||take("AbilityManagerService::")){
+        const auto field=s.find("bundleName:");
+        if(field==s.npos)return {};
+        s.remove_prefix(field+11);
+        while(!s.empty()&&s.front()==' ')s.remove_prefix(1);
+        const auto pid=s.find(", pid:");
+        if(pid!=s.npos&&pid+6<s.size()&&!matches(s.substr(pid+6)))return {};
+        return s.substr(0,s.find_first_of(" ,"));
+    }
+    return {};
+}
+
 inline Value scan(const facts::Store& store,const Value& source,const Value& query,
                   I start,I end,const ControlView& control,const Value* aligned=nullptr,
                   std::set<std::string>* focus_nodes=nullptr) {
@@ -591,11 +661,20 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     const bool private_name=facts::private_comm(app);
     if(truncated){
         packages.witness(app,query.at("framework_package").text());
-        if(private_name&&thread>0){
+        if(replay&&oh&&!private_name){
+            for(const auto key:{"application","application_name","bundle_name"}){
+                const auto value=source.at(key).text();
+                if(value.size()>facts::package_comm_length||std::string_view(key)=="bundle_name")
+                    packages.witness(app,value);
+            }
+        }
+        if((private_name||(replay&&oh))&&thread>0){
             const auto* pid=store.process_id(thread);
             const auto& names=store.metadata.at("process_names");
-            if(pid&&*pid==thread&&*pid==owners.at(mixed?"guest":oh?"harmony":"android").integer()&&!names.null())
-                packages.witness(app,names.at(std::to_string(*pid)).text());
+            if(pid&&*pid==thread&&*pid==owners.at(mixed?"guest":oh?"harmony":"android").integer()&&!names.null()){
+                const auto name=names.at(std::to_string(*pid)).text();
+                if(name!=app)packages.witness(app,name);
+            }
         }
     }
     // Legacy Android compositor slots and camera service calls are context only.
@@ -621,12 +700,33 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         const std::string layer=mixed?(host?"host":"guest"):oh?"harmony":"android";
         const auto selected=owners.at(layer).integer();
         const bool owner=selected>0&&selected==pid;
+        if(replay&&oh&&truncated&&!private_name&&selected>0&&stamp<stop&&
+           name.find(app)!=std::string::npos){
+            const auto bundle=harmony_replay_package(name,selected,owner);
+            if(bundle==app||facts::matches_package_comm_suffix(app,bundle))packages.add(bundle);
+        }
+        if(replay&&mixed&&!host&&owner&&tid==thread&&stamp>=start&&
+           (name.compare(0,14,"performResume:")==0||name.compare(0,15,"activityResume:")==0)){
+            const auto slash=name.find('/');
+            if(slash!=name.npos){
+                const auto colon=name.find(':');
+                const auto pkg=name.substr(colon+1,slash-colon-1);
+                const auto component=name.substr(slash+1);
+                if(facts::process_label(pkg)&&pkg.find(':')==pkg.npos&&!component.empty()&&
+                   component.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$")==component.npos){
+                    points.push_back(Point{stamp,tid,pid,line,finish,layer,name.substr(0,colon),
+                        {{"package",pkg},{"component",component.front()=='.'?pkg+component:component}}});
+                    return;
+                }
+            }
+        }
         const bool cuj=replay&&!name.compare(0,2,"J<");
         // InputTransport publishes focus from the dispatcher, not the app.
         // Accept only a window token plus a structural package/component.
         // The raw channel, title and component never enter the replay.
         if(replay&&!oh&&!host&&stamp<stop&&name.compare(0,17,"publishFocusEvent")==0){
             const auto focus=window_markers::input_focus(name);
+            if(stamp>=start&&truncated&&!private_name&&focus.gained&&focus.package==app)packages.add(focus.package);
             if(!focus.package.empty())points.push_back(Point{stamp,tid,pid,line,finish,layer,"input_focus",
                 {{"package",std::string(focus.package)},{"state",focus.gained?"true":"false"},
                  {"window_key",window_key(focus.channel)}}});
@@ -634,7 +734,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         }
         if(!cuj&&query.at("context").text()!="all"&&!owner&&!host&&!oh&&name.compare(0,12,"notifyMotion")&&name.compare(0,18,"publishMotionEvent"))return;
         Point p{stamp,tid,pid,line,finish,layer,{},{}};
-        if(replay&&owner&&tid==thread&&stamp>=origin&&replay_page(p,name,inflating)){
+        if(replay&&owner&&tid==thread&&(stamp>=origin||oh)&&replay_page(p,name,inflating)){
             // An inflated class can also carry an existing UI marker (ComposeView).
             if(inflating){
                 Point marker{stamp,tid,pid,line,finish,layer,{},{}};
@@ -649,6 +749,29 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         }
         if(replay&&owner&&!oh&&tid==thread&&name=="Choreographer#doFrame")p.kind="do_frame";
         else if(!describe(p,name))return;
+        if(replay&&(p.kind=="scroll_by"||p.kind=="input_dispatch")){
+            // Keep fractional offsets. A missing coordinate is not zero.
+            const auto scalar=[&](std::string_view key,const char* field){
+                const auto pos=name.find(key);
+                if(pos==name.npos)return;
+                std::istringstream input(name.substr(pos+key.size()));
+                input.imbue(std::locale::classic());
+                double value;
+                if(input>>value&&std::isfinite(value)&&
+                   (input.eof()||std::string_view(",)| ").find(char(input.peek()))!=name.npos))p.params[field]=value;
+            };
+            if(p.kind=="scroll_by"){
+                scalar("offset:","offset");
+                const auto id=name.find(", id:");
+                if(id!=name.npos){
+                    I node=0;
+                    if(std::from_chars(name.data()+id+5,name.data()+name.size(),node).ec==std::errc{})p.params["node_id"]=node;
+                }
+            }else{
+                scalar(", x=","x");
+                scalar(", y=","y");
+            }
+        }
         // VRI tags are title suffixes. Compare privately with the resumed
         // Activity below, never publish an arbitrary window title as a route.
         if(replay&&owner&&tid==thread&&(layer=="android"||layer=="guest")&&p.kind=="draw"&&
@@ -679,9 +802,17 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
            query.at("context").text()!="all")return;
         points.push_back(std::move(p));
     };
-    // Android has no launch pre-roll. Probe just sparse focus markers in
-    // the bounded lead-in without adding callback, input or phase events.
-    const I focus_start=replay&&!mixed&&!oh?query.at("focus_start_ns").integer(start):start;
+    // Earlier gap markers can seed focus, never expand the operation clock.
+    const I focus_start=replay?query.at("focus_start_ns").integer(start):start;
+    const auto focus_marker=[&](std::string_view s){
+        if(!oh&&s.substr(0,17)=="publishFocusEvent")return true;
+        if(!oh&&!mixed)return false;
+        if(s.substr(0,2)=="H:")s.remove_prefix(2);
+        return s.substr(0,window_markers::surface.size())==window_markers::surface||
+            (oh&&s.substr(0,window_markers::draw.size())==window_markers::draw&&
+             !window_markers::instance(app,s.substr(window_markers::draw.size(),s.find(']')-window_markers::draw.size())).empty())||
+            s.substr(0,18)=="[SCB]consumeEvent ";
+    };
     for(const auto& [tid,calls]:store.function_threads()) {
         check(control);
         const auto* worker=replay?store.thread_name(tid):nullptr;
@@ -692,7 +823,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         for(;it!=calls.end()&&it->start()<end;++it) {
             if((it->line&4095)==0)check(control);
             if(it->start()<start){
-                if(it->name().compare(0,17,"publishFocusEvent")==0)
+                if(focus_marker(it->name()))
                     observe(it->name(),it->start(),it->end(),tid,it->pid,it->line);
                 continue;
             }
@@ -733,7 +864,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
     }
     for(const auto row:store.event_rows("instant_markers")) {
         const I t=row.at("timestamp_ns").integer();
-        if(t>=focus_start&&t<end&&(t>=start||row.at("name").text().compare(0,17,"publishFocusEvent")==0))observe(row.at("name").text(),t,t,row.at("emitter_tid").integer(),
+        if(t>=focus_start&&t<end&&(t>=start||focus_marker(row.at("name").text())))observe(row.at("name").text(),t,t,row.at("emitter_tid").integer(),
                                    row.at("process_id").integer(),row.at("source_line").integer());
     }
     std::stable_sort(points.begin(),points.end(),[](const Point& x,const Point& y) {
@@ -745,6 +876,10 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         if(p.kind=="launch_from_icon"&&p.stamp<stop&&(!private_name||p.stamp>=origin))
             packages.witness(app,p.params.at("package").text());
     const auto resolved=packages.resolve(app);
+    // An exact-length name is ambiguous only without a complete witness.
+    // These known full bundle IDs also occur as bare main-thread comms.
+    const bool exact=replay&&truncated&&resolved==app&&!private_name&&
+        (packages.suffixes.count(app)||app=="com.tencent.mqq"||app=="com.immomo.momo"||app=="homs.vassistant");
     Array events,gestures,frames,callbacks,anchors,intervals;
     std::map<std::tuple<std::string,I,I,std::string,I>,std::size_t> contacts;
     std::map<std::pair<std::string,I>,I> previous;
@@ -792,7 +927,8 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
                 const auto pkg=it->second.text();
                 p.params.erase(it);
                 if(!resolved.empty()&&pkg==resolved.substr(0,resolved.find(':'))&&pkg.find('.')!=std::string::npos&&
-                   (resolved!=app||app.size()!=facts::package_comm_length))p.params["app_channel"]=1;
+                   (resolved!=app||!truncated||exact))p.params["app_channel"]=1;
+                else if(mixed&&query.at("project_channels").integer())p.params["_guest_channel"]=pkg;
                 else p.params.erase("window_key");
             }
         }
@@ -945,6 +1081,7 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         {"coverage",Object{{"counts",std::move(coverage)},{"unbound_lane_points",I(measurements.size())},
             {"touch_coordinates",coordinate_points?"observed":"not_observed"},{"orphan_contacts",incomplete},
             {"presentation","not_evaluated"},{"host_guest_frame_link",mixed?"unknown":"not_applicable"}}}};
+    if(exact)result["verified_package"]=1;
     if(!requests.empty()&&!cameraSlots.empty()){
         std::sort(requests.begin(),requests.end());
         std::sort(cameraSlots.begin(),cameraSlots.end());

@@ -22,10 +22,10 @@ function redact(frame){
   const tid=x=>id('tid',x);
   function params(p){
     const q={};
-    for(const k of ['duration_us','width','height','first','last','activity_draw','app_channel','x','y','dx','dy','distance','progress'])
+    for(const k of ['duration_us','width','height','first','last','activity_draw','app_channel','x','y','dx','dy','offset','distance','progress'])
       if(Number.isFinite(p[k])||typeof p[k]==='boolean')q[k]=p[k];
-    for(const k of ['window_key','window_id','node','node_id','parent_id','event_id','frame_id','subject_pid'])
-      if(p[k]!=null)q[k]=id(k==='subject_pid'?'tid':k==='node_id'?'node':k,p[k]);
+    for(const k of ['window_key','window_id','node','node_id','parent_id','producer','event_id','frame_id','subject_pid'])
+      if(p[k]!=null)q[k]=id(k==='subject_pid'?'tid':k==='node_id'||k==='parent_id'?'node':k,p[k]);
     if(p.focus_line!=null)q.focus_line=line(p.focus_line);
     if(p.package)q.package=pkg(p.package);
     if(p.component)q.component='Page'+id('component',p.component);
@@ -66,6 +66,8 @@ function redact(frame){
       stage_basis:['single_drawing','operation_alignment','system_events'].includes(r.stage_basis)?r.stage_basis:undefined,
       stages:r.stages?.map(([start,end,index,n,matched])=>[number(start),number(end),number(index),number(n),matched===true]),
       frames:clockFrames(r.frames),
+      page_context:r.page_context?.filter(e=>knownSignal(e[1])&&layer(e[2]))
+        .map(([t,k,l,p,n])=>[number(t),k,l,params(p),line(n)]),
       events,focus_context:r.focus_context?.filter(e=>knownSignal(e[1])&&layer(e[2]))
         .map(([t,k,l,p,n])=>[number(t),k,l,params(p),line(n)]),
       gestures:r.gestures.filter(x=>layer(x[1])).map(([state,l,samples,window,s])=>[
@@ -78,7 +80,7 @@ function redact(frame){
         [k,tid(thread),points.map(([t,n,request,worker])=>[number(t),line(n),line(request),tid(worker)])])
     };
     if(r.application_identity)row.application_identity={name:r.application_identity.name?app:undefined,
-      basis:['observed','window_owner','framework_suffix','guest_process','guest_component','declared','short_name'].includes(basis)?basis:'unknown'};
+      basis:['observed','window_owner','verified_package','system_scene','framework_suffix','guest_process','guest_component','declared','short_name'].includes(basis)?basis:'unknown'};
     return row;
   });
   // Keep only the data the player uses to bind card clocks. The raw replay

@@ -57,6 +57,43 @@ for(const platform of ['harmony','android','guest']){
     assert.ok(diff.changed.includes('steps'));
   });
 }
+test('event fidelity separates mapped context, owner frames, inferred input and real touches',()=>{
+  const raw=row('harmony',{events:[
+    [12,'route_load','harmony',{component:'HalfPage60'},'owner',1],
+    [14,'page_show','harmony',{},'owner',2],
+    [17,'scale','harmony',{tag:'Column',node_id:2,producer:4,to:[.8,.8]},'context',3],
+    [19,'system_interaction','harmony',{scene:'ACE_CLICK'},'owner',4],
+    [700000,'scroll_by','harmony',{node_id:8,offset:2.5},'owner',5]]});
+  const step=audit([raw]).steps[0];
+  assert.equal(step.fidelity.geometryTotal,1);
+  assert.equal(step.fidelity.geometryMapped,1);
+  assert.equal(step.fidelity.contextNodes,1);
+  assert.equal(step.fidelity.gestureHints,1);
+  assert.equal(step.fidelity.gestureLinked,0);
+  assert.equal(step.fidelity.gesturePercent,null);
+  assert.equal(step.fidelity.framePercent,67);
+  assert.equal(step.fidelity.pageLevel,'已确认');
+  assert.equal(step.fidelity.appResolved,true);
+  assert.equal(step.focus,false);
+  const sample=fixture([raw],audit);
+  assert.equal(sample.rows[0].events.at(-1)[3].offset,2.5);
+  assert.equal(verify(sample,audit).ok,true);
+});
+
+test('identity audit separates unresolved tracks, system scenes and confirmed application routes',()=>{
+  const sample=patch=>audit([row('guest',patch)]).steps[0];
+  const short=sample({application_identity:{name:'.tencent.wechat',basis:'short_name'}});
+  assert.equal(short.identity,'unresolved');
+  assert.equal(short.app,undefined);
+  const system=sample({stage_basis:'system_events',thread_id:null,frames:'',
+    application_identity:{name:'',basis:'system_scene'},events:[[1,'surface_focus','host',{scene:'SCBDesktop'},'context']]});
+  assert.equal(system.identity,'system');
+  const step=audit(pair('android')).steps[0];
+  assert.equal(step.app,'private.alpha → private.beta');
+  assert.equal(step.identity,'resolved');
+  assert.deepEqual(step.appRoute.map(x=>x.at),[0,500000]);
+});
+
 test('recording boundary carries a rendered illustration only, never a new focus',()=>{
   const a=row('android',{events:[[0,'input_focus','android',{state:'true',package:'private.alpha'},'context']]});
   for(const start of [1,2e9,9e12]){

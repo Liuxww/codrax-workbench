@@ -55,6 +55,9 @@ globalThis.PerfSageReplayReview=(()=>{
       const f=el('span',name+' ');f.append(el('b',n));facts.append(f);
     }
     if(steps.some(s=>s.platform==='guest'))facts.append(el('span','宿主触点 '+c.hostGesture+'　客体触点 '+c.guestGesture+'（按操作计）'));
+    const unresolved=steps.filter(s=>s.identity==='unresolved');
+    facts.append(el('span','系统轨道 '+steps.filter(s=>s.identity==='system').length+
+      '　应用轨道身份未识别 '+unresolved.length+'（其中短名 '+unresolved.filter(s=>s.identityBasis==='short_name').length+'）'));
     root.append(facts);
     const note=el('p','自动检查回放数据与播放器状态的一致性。画面为示意，未核实真实屏幕内容。'+
       (c.limited?c.limited+' 个密集操作只抽查部分边界。':'')+
@@ -95,7 +98,10 @@ globalThis.PerfSageReplayReview=(()=>{
           el('h3',(s.ordinal!=null?'#'+s.ordinal+'　':'')+(s.name||'未命名操作')+(s.app?'　·　'+s.app:'')));
         left.append(el('small',[s.diagnostic,s.frames+' 帧',s.janks+' 处丢帧',s.transitions?s.transitions+' 次交接':null,
           s.pair==='step'?'按操作起点并排':null,s.omitted?'跳过 '+s.omitted+' 个边界':null].filter(Boolean).join('　')));
+        if(s.fidelity)left.append(el('small',s.fidelity.label));
         left.title='来源 '+(s.source||'未提供');
+        if(s.identity==='unresolved')left.append(el('small',
+          (s.platform==='guest'?'客体应用未识别':'绘制应用未识别')+(s.identityBasis==='short_name'?' · 进程短名缺少完整包名证据':'')));
         if(s.platform==='guest'&&s.layers.includes('host')&&!s.layers.includes('guest'))
           left.append(el('small','未见客体坐标，宿主触点不证明应用内点击目标'));
         const middle=el('div');

@@ -522,6 +522,49 @@ def test_replay_window_keys_are_local_and_match_dispatch_without_exporting_chann
     assert 'Private' not in str(ev) and 'aa1' not in str(ev)
 
 
+def test_harmony_projection_retains_node_motion_page_and_focus_context(tmp_path):
+    from test_native_cleanup_matching_sync import execute
+    from test_operation_frame_owner import producer
+    focus='H:RSUniDirtyOcclusionUtil::IsParticipateInOcclusion:[sample0] isFocus:[1]'
+    draw=f'H:RSSurfaceRenderNodeDrawable::OnDraw[sample0](0, 0, 20, 30), id:{(100<<32)+1}, alpha:[1]'
+    calls=[(100,'H:load page: pages/HalfPage60?token=private',.71,.711),
+           (100,focus,.72,.721),(100,draw,.73,.731),
+           (100,'H:onPageShow',.94,.941),
+           (100,'H:ScrollBy, offset:-18.625000, id:301, tag:Scroll|I39',.95,.951),
+           (100,'H:scale from (1.0, 1.0) to (0.8, 0.9), id:301, tag:Image|I39',.96,.961),
+           (100,'H:translate from (0.0, 0.0) to (-16.0, 4.5), id:301, tag:Image|I39',.97,.971),
+           (100,focus,1.04,1.041),(100,draw,1.05,1.051),(100,focus,1.06,1.061),(100,draw,1.07,1.071)]
+    result=execute(tmp_path,producer('org.sample',platform='harmony'),None,selected_platform='harmony',
+                   application_name='',frame_cards=True,target_calls=calls)
+    row,=result['analysis']['user_operation_replays']
+    assert row['page_context'][0][1:4]==['route_load','harmony',{'component':'HalfPage60'}]
+    assert 'private' not in str(row)
+    assert row['focus_context'][0][3]['node']==str((100<<32)+1)
+    assert all(e[0]>=0 for e in row['events'])
+    assert len({e[3]['focus_line'] for e in row['events'] if e[1]=='surface_focus'})==2
+    events={e[1]:e[3] for e in row['events']}
+    assert events['scroll_by']==dict(offset=-18.625,node_id=301)
+    assert events['scale']['producer']==events['translate']['producer']
+    assert events['translate']['to']==[-16,4.5]
+
+
+@pytest.mark.parametrize('platform',['aosp','guest'])
+def test_replay_keeps_dispatch_motion_coordinates_and_window_identity(tmp_path, platform):
+    from test_native_cleanup_matching_sync import execute
+    from test_operation_frame_owner import producer
+    names=['publishFocusEvent(inputChannel=a1 org.sample/Main, hasFocus=true)']
+    names.extend(f'publishMotionEvent(inputChannel=a1 org.sample/Main (server), action={action}, x=12.5, y={y})'
+                 for action,y in [(0,96),(2,80),(2,53),(1,16)])
+    result=execute(tmp_path,producer('org.sample'),None,selected_platform=platform,application_name='',
+                   frame_cards=True,target_calls=[(100,s,.91+i*.01,.911+i*.01) for i,s in enumerate(names)])
+    row,=result['analysis']['user_operation_replays']
+    focus,=[e[3] for e in row['events'] if e[1]=='input_focus']
+    dispatch=[e[3] for e in row['events'] if e[1]=='input_dispatch']
+    assert [p['y'] for p in dispatch]==[96,80,53,16]
+    assert all(p['x']==12.5 and p['app_channel'] and p['window_key']==focus['window_key'] for p in dispatch)
+    assert 'channel_package' not in str(row) and '_guest_channel' not in str(row)
+
+
 def test_previous_input_focus_is_state_only_and_does_not_expand_the_operation(tmp_path, monkeypatch):
     import test_native_frame_matching_m02 as m02
     trace = m02._trace
@@ -542,7 +585,112 @@ def test_previous_input_focus_is_state_only_and_does_not_expand_the_operation(tm
     assert 'prelude_start_us' not in row and row['frames']=='100000,80000;'
 
 
+@pytest.mark.parametrize('platform', ['harmony','guest','aosp'])
+@pytest.mark.parametrize('name', ['com.tencent.mqq','com.immomo.momo','homs.vassistant'])
+def test_exact_package_at_comm_limit(tmp_path, platform, name):
+    from test_native_cleanup_matching_sync import execute
+    from test_operation_frame_owner import producer
+    result=execute(tmp_path,producer(name,platform='harmony' if platform=='harmony' else 'aosp'),None,
+                   selected_platform=platform,application_name='',frame_cards=True)
+    row,=result['analysis']['user_operation_replays']
+    assert row['application_identity']==dict(name=name,observed=name,basis='verified_package')
+
+
+@pytest.mark.parametrize('platform,marker', [
+    ('harmony','H:Create[WindowScene][self:6730][org.demo.reader]|I39'),
+    ('aosp','launching: org.demo.reader'),
+    ('guest','publishFocusEvent(inputChannel=a1 org.demo.reader/Main, hasFocus=true)'),
+])
+def test_independent_package_witness_at_comm_limit(tmp_path, platform, marker):
+    from test_native_cleanup_matching_sync import execute
+    from test_operation_frame_owner import producer
+    name='org.demo.reader'
+    result=execute(tmp_path,producer(name,platform='harmony' if platform=='harmony' else 'aosp'),None,
+                   selected_platform=platform,application_name='',frame_cards=True,target_calls=[(100,marker,1.01,1.02)])
+    row,=result['analysis']['user_operation_replays']
+    assert row['application_identity']==dict(name=name,observed=name,basis='verified_package')
+
+
+def test_exact_oh_bundle_field_is_independent_of_bare_comm(tmp_path, monkeypatch):
+    from perfsage import native_unit
+    from test_native_cleanup_matching_sync import execute
+    from test_operation_frame_owner import producer
+    original=native_unit.execute
+
+    def attach(request, **kwargs):
+        if 'manifest' in request:
+            request['manifest']['sources'][0]['bundle_name']='org.demo.reader'
+        return original(request, **kwargs)
+
+    monkeypatch.setattr(native_unit,'execute',attach)
+    result=execute(tmp_path,producer('org.demo.reader',platform='harmony'),None,selected_platform='harmony',
+                   application_name='',frame_cards=True)
+    row,=result['analysis']['user_operation_replays']
+    assert row['application_identity']==dict(name='org.demo.reader',observed='org.demo.reader',basis='verified_package')
+
+
+def test_guest_preceding_owner_resume_is_context_without_an_extra_gesture(tmp_path):
+    from test_native_cleanup_matching_sync import execute
+    from test_operation_frame_owner import producer
+    result=execute(tmp_path,producer('com.example.app'),None,selected_platform='guest',application_name='',
+                   frame_cards=True,target_calls=[(100,'performResume:org.com.example.app/.Reader',.71,.72)])
+    row,=result['analysis']['user_operation_replays']
+    assert row['page_context'][0][3]['component']=='org.com.example.app.Reader'
+    assert row['application_identity']==dict(name='org.com.example.app',observed='com.example.app',basis='guest_component')
+    assert not any(e[1]=='performResume' for e in row['events'])
+    assert not row['gestures']
+
+
+def test_guest_activity_resume_uses_only_guest_focus_candidate(tmp_path):
+    frames=[(21,1.,.08,('publishFocusEvent(inputChannel=a1 org.com.example.app/Main, hasFocus=true)',
+                        'H:[Window]startSceneFromIcon bundleName:bad.com.example.app',
+                        'activityResume:org.com.example.app.feature.Reader'))]
+    outcome,manifest,_=run_raw(tmp_path,[('main','target',frames)],operations=True,frame_cards=True,
+                               overrides={'frame_platform':'guest'})
+    row,=prepare(outcome,manifest)['analysis']['user_operation_replays']
+    assert row['application_identity']==dict(name='org.com.example.app',observed='com.example.app',basis='guest_component')
+
+
+@pytest.mark.parametrize('marker', [
+    'H:[a92abc,0,0]#HandleStateTransition, 20020047_com.tencent.wechat_[100]|I62',
+    'H:SetApplicationStatus: com.tencent.wechat_[100], state: 2|I62',
+    'H:OnProcessCreated: com.tencent.wechat_100|I62',
+    'H:ThreadQosChangeLocked, uid[200], pid[100], processName[com.tencent.wechat], qos[9]',
+    'H:RSJankStats::SetReportEventResponse receive notification: SCROLL, com.tencent.wechat, /ets/pages/Main, 1789, EXPLICIT_ANIMATOR, uid7',
+    'H:Create[WindowScene][self:6730][com.tencent.wechat]|I39',
+    'H:OnAttachToMainTree[id:38][self:6730][type:1][name:com.tencent.wechat]|I39',
+    'H:SourceTextModule::Evaluate, entryPoint:com.tencent.wechat/phone/ets/Application/AbilityStage,isLazy:false|M47',
+    'H:EXACT_PREREAD:HandleProcessStartComplete, bundleName: com.tencent.wechat, pid:100|I62',
+])
+def test_replay_harmony_bundle_without_icon(tmp_path, marker):
+    from test_native_cleanup_matching_sync import execute
+    from test_operation_frame_owner import producer
+    result=execute(tmp_path,producer('.tencent.wechat',platform='harmony'),None,selected_platform='harmony',
+                   application_name='',frame_cards=True,target_calls=[(100,marker,.94,.95)])
+    row,=result['analysis']['user_operation_replays']
+    assert row['application_identity']==dict(name='com.tencent.wechat',observed='.tencent.wechat',basis='framework_suffix')
+    assert marker not in str(row)
+    assert not any(e[1]=='surface_focus' for e in row['events'])
+
+
+@pytest.mark.parametrize('collision', [False,True])
+def test_replay_harmony_excludes_another_pid_and_rejects_suffix_collision(tmp_path, collision):
+    from test_native_cleanup_matching_sync import execute
+    from test_operation_frame_owner import producer
+    calls=[(100,'H:OnProcessCreated: com.tencent.wechat_101',.94,.95),
+           (100,'H:DrawToRSCanvas file://com.tencent.wechat/secret',.96,.97)]
+    if collision:
+        calls.extend([(100,'H:Create[WindowScene][self:1][com.tencent.wechat]',.98,.981),
+                      (100,'H:Create[WindowScene][self:2][org.tencent.wechat]',.99,.991)])
+    result=execute(tmp_path,producer('.tencent.wechat',platform='harmony'),None,selected_platform='harmony',
+                   application_name='',frame_cards=True,target_calls=calls)
+    row,=result['analysis']['user_operation_replays']
+    assert row['application_identity']['basis']==('ambiguous' if collision else 'short_name')
+
+
 @pytest.mark.parametrize('descriptor,component,expected',[
+    ({},'org.com.example.app/.Reader','guest_component'),
+    ({'application':'org.com.example.app','guest_process_names':{'100':'org.com.example.app'}},'org.shared.Reader','guest_process'),
     ({'guest_process_names':{'100':'org.com.example.app'}},'org.shared.sdk.Reader','guest_process'),
     ({'application':'org.com.example.app'},'org.com.example.app.feature.Reader','guest_component'),
     ({'application':'org.com.example.app'},'org.com.example.application.Reader','short_name'),
