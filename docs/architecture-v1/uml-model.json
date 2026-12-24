@@ -2187,7 +2187,8 @@
         "lock_groups by waiter and original lock_group with exclusive duration_us, parts_us and leader, lock_changes by role and lock_group with signed delta_us",
         "occupant_groups by participant with loss_us and top_occupants_by_cpu, io_details retains wait measurements only, IO file evidence comes from attributed wait objects",
         "ranked target and baseline values at common resolution, reuse unique measured baseline by source, thread and range",
-        "function_changes union by role/stage/name/path with observed_side, signed cluster_us per component, single TOP5 projection after evidence binding",
+        "function_changes union by role/stage/name/path with observed_side, missing-side scheduler coverage and unexpanded_load_us by role, signed cluster_us per component, single TOP5 projection after evidence binding",
+        "Comparable exclusive wait_* changes remain distinct from common_parent residuals. Concrete lock_changes with observed_side=target can rank without a known owner",
         "baseline references retain measured attribution for existing frame-card result rows",
         "display_titles, functions[].display_title and function_changes[].display_title reuse grouping::display_title for global top five frame causes",
         "frame-attribution-difference/1: measured signed target minus baseline within domain, window_basis_changed flags different windows; new_frame reuses unmatched target ledger with zero baseline in comparisons only"

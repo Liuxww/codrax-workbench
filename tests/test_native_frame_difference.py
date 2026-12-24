@@ -62,7 +62,8 @@ def pair(tmp_path, target, baseline, *, threshold_ms=None):
     # Difference-rule fixtures need a jank target and a normal baseline.
     detection['frame_duration_ms'] = ((target['duration'] + baseline['duration']) * 500
                                       if threshold_ms is None else threshold_ms)
-    result = _native(tmp_path, t, b, config_overrides={'jank_detection': detection})
+    result = _native(tmp_path, t, b, config_overrides={
+        'jank_detection': detection, 'frame_platform': target.get('platform', 'aosp')})
     finding = next(f for f in result['findings'] if f.get('side') == 'target'
                    and f.get('comparison', {}).get('frame_match', {}).get('status') in
                    ('baseline_jank', 'baseline_normal'))
@@ -155,12 +156,10 @@ def test_target_only_small_point_remains_local_without_causal_claim(tmp_path):
     assert not frame['difference_results']
     assert 'local_observations' not in frame['difference_investigation']
     from perfsage.vnext.problem_overview import displayed_frame_problem
-    problem = displayed_frame_problem(frame)
-    # The difference panel keeps its change while the batch uses the independent target.
-    assert problem['label'] == 'Running 耗时增加'
-    assert problem['impact_ns'] == 20000000
+    # Running is a measured state, not a concrete difference cause.
+    assert displayed_frame_problem(frame) is None
+    assert frame['difference_investigation']['attribution']['main_state_deltas_ns']['running'] == 20000000
     assert report['overview']['core_issues'][0]['root_cause'] == frame['ledger_heads']['single']['label']
-    assert report['overview']['core_issues'][0]['root_cause'] != problem['label']
 
 
 def test_marker_window_main_increment_precedes_callback(tmp_path):
@@ -207,8 +206,8 @@ def test_bilateral_dominant_but_partial_work_is_the_only_admitted_cause(tmp_path
     assert detail['root_cause'] == '布局高负载'
     assert '同阶段双侧实测' in detail['evidence']
     from perfsage.vnext.problem_overview import displayed_frame_problem
-    # Retain the layout detail as evidence, without a second primary.
-    assert displayed_frame_problem(frame)['label'] == 'Running 耗时增加'
+    # Without comparable frequency data the ledger has only the first-level state.
+    assert displayed_frame_problem(frame) is None
 
 
 def test_unconfirmed_saved_local_cause_is_not_an_overview_or_summary_mechanism():

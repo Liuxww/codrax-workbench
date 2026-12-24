@@ -258,10 +258,11 @@ const boundary={frame_attribution:{duration_us:20001,impact_threshold_us:1001,
 const originalLedger=JSON.stringify(boundary);
 assert.equal(context.frameAttributionRows(boundary).map(r=>r.impact_us).join(','),'18000,1001');
 assert.equal(JSON.stringify(boundary),originalLedger);
-const ranked=context.frameAttributionRows({frame_attribution:{
+const rankedLedger={
  duration_us:10000,impact_threshold_us:500,totals_us:{load:6000,unresolved:4000},
  breakdown_us:{load:{main:6000},unresolved:{missing:4000}},
- functions:[500,1000,1500,2000,1000].map((load_us,i)=>({role:'main',name:'fn'+i,load_us,calls:1}))}});
+ functions:[500,1000,1500,2000,1000].map((load_us,i)=>({role:'main',name:'fn'+i,load_us,calls:1}))};
+const ranked=context.frameAttributionRows({frame_attribution:rankedLedger});
 assert.equal(ranked.map(r=>r.impact_us).join(','),'4000,2000,1500,1000,1000');
 assert(ranked[0].state_supplement);
 const tiny={...legacy,frame_attribution:{duration_us:21000,impact_threshold_us:1050,
@@ -269,9 +270,19 @@ const tiny={...legacy,frame_attribution:{duration_us:21000,impact_threshold_us:1
  functions:Array.from({length:21},(_,i)=>({role:'main',name:'fn'+i,load_us:1000,calls:1}))}};
 const emptyCard=context.targetFrameAnalysis(tiny,'单帧分析',[]);
 assert(emptyCard.includes('5%')&&!emptyCard.includes('old verdict')&&!emptyCard.includes('fn0'));
-const unfiltered=context.frameAttributionRows({frame_attribution_difference:{
- ...boundary.frame_attribution,status:'measured'}},true);
-assert.equal(unfiltered.map(r=>r.impact_us).join(','),'18000,1001,1000');
+const pairedBoundary={frame_attribution_difference:{
+ ...boundary.frame_attribution,status:'measured',target_duration_us:20001,duration_us:-4000}};
+assert.equal(context.frameAttributionRows(pairedBoundary,true).map(r=>r.impact_us).join(','),'18000,1001');
+assert.equal(context.frameAttributionRows(pairedBoundary,true,true).length,3);
+const rankedDelta={...rankedLedger,target_duration_us:10000,
+ duration_us:2000,function_changes:rankedLedger.functions.map(fn=>({...fn,delta_us:fn.load_us}))};
+for(const status of ['measured','new_frame']){
+ const card={baseline_match:{matched:status==='measured'},target:{frame_attribution:rankedLedger,
+ frame_attribution_difference:{...rankedDelta,status}}};
+ const eligible=context.displayedFrameRows(card);
+ assert.equal(eligible.map(r=>r.impact_us).join(','),'2000,1500,1000,1000,500');
+ assert(eligible.every(r=>r.levels.length>1));
+}
 item.target.analysis_results=legacy.analysis_results;
 const actual=context.pairedFrameAnalysis(item);
 for(const delta of [-3000,3000]){

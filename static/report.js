@@ -1830,7 +1830,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
           }
           add(delta?lock.delta_us:lock.duration_us,[name],facts.join('，'),false,null,saved,
             {newIssue:delta&&lock.baseline_us===0,waitDetails,
-             missingWaitDetail:delta&&data.wait_increases&&!waitDetails,
+             // A measured new lock point does not need an inferred owner.
+             missingWaitDetail:delta&&data.wait_increases&&!waitDetails&&lock.observed_side!=='target',
              priority_pairs:worker?.priority_pairs,target_priority_pairs:waitDetails?undefined:lock.target_priority_pairs,
               baseline_priority_pairs:waitDetails?undefined:lock.baseline_priority_pairs,
               // A lock can have multiple owners. Only the named leader explains this
@@ -2164,16 +2165,19 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
       const remainder=row=>row.impact_us*10000%data.duration_us;
       for(const row of [...rows].sort((a,b)=>remainder(b)-remainder(a)).slice(0,left))row.share++;
     }
-    // Compute shares on the complete ledger. Only single-frame display uses the native admission threshold.
-    const minimum=data.impact_threshold_us??Math.ceil((data.duration_us||0)/20);
+    // A signed frame delta is never the denominator for a regression.
+    const minimum=delta?Math.ceil((data.target_duration_us??frame.targetDurationUs??0)/20)
+      :data.impact_threshold_us??Math.ceil((data.duration_us||0)/20);
     // All wait states share one heading. A known limit with an unknown source
     // is still a classified cause, unlike a pending cause at any depth.
     const pending=row=>/(?:原因|根因)待确认$/.test(row.levels[row.levels.length-1]);
     // Keep the signed ledger through all parent/child reconciliation. Improvements
     // neither fill vacant TOP slots nor suppress unresolved regressions.
-    const candidates=rows.filter(row=>!row.frame_entry&&!row.missingWaitDetail&&(!(delta||newFrame)||(!stateOnlyDifference(row)&&row.impact_us>0)));
+    const regression=delta||newFrame;
+    const candidates=rows.filter(row=>!row.frame_entry&&!row.missingWaitDetail&&
+      (!regression||(!stateOnlyDifference(row)&&row.impact_us>0&&row.impact_us>=minimum)));
     const classified=new Set(candidates.filter(row=>!pending(row)).map(row=>row.levels[0]));
-    const eligible=candidates.filter(row=>(delta||row.impact_us>=minimum)&&!(classified.has(row.levels[0])&&pending(row)));
+    const eligible=candidates.filter(row=>(regression||row.impact_us>=minimum)&&!(classified.has(row.levels[0])&&pending(row)));
     eligible.sort((a,b)=>b.impact_us-a.impact_us);
     // Rank on the exclusive ledger only. A broader finding supplies context once.
     const shown=new Set();
@@ -2345,6 +2349,10 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         baseline:ms(residual(baseline)),delta:ms(row.impact_us)});
     }else if(worker){
       rows.push({name,metric:'阻塞贡献',unit:'ms',target:ms(worker.target_us),baseline:ms(worker.baseline_us),delta:ms(worker.impact_us)});
+    }else if(part?.startsWith('wait_')){
+      const signed=difference.ranking?.find(r=>r.group===group&&r.part===part);
+      if(signed)rows.push({name,metric:'等待时长',unit:'ms',target:ms(signed.target_us),
+        baseline:ms(signed.baseline_us),delta:ms(signed.delta_us)});
     }else if(part==='common_parent'||group==='io'){
       const signed=difference.ranking?.find(r=>r.group===group&&r.part==='common_parent');
       rows.push({name,metric:'等待时长',unit:'ms',target:ms(target?.totals_us?.[group]??signed?.target_us),
@@ -2378,11 +2386,12 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     if(difference?.status!=='measured')return frameAttributionRows(item?.target);
     const ioTitles=new Set([item.target,item.baseline].map(side=>
       (side?.frame_attribution||side?.frame_information?.frame_attribution)?.display_titles?.io).filter(Boolean));
+    const ledger=side=>side?.frame_attribution||side?.frame_information?.frame_attribution;
     const rows=frameAttributionRows({frame_attribution_difference:difference,analysis_results:item.difference_results,
+      targetDurationUs:ledger(item.target)?.duration_us,
       baselineLedger:item.baseline?.frame_attribution||item.baseline?.frame_information?.frame_attribution,
       ioTitle:ioTitles.size===1?[...ioTitles][0]:null},true,fullLedger);
     if(fullLedger||!rows)return rows;
-    const ledger=side=>side?.frame_attribution||side?.frame_information?.frame_attribution;
     return rows.map(row=>{
       const result=differenceRow(row,row.newIssue);
       if(row.attribution_group==='supply'&&row.traceBinding?.part==='higher_capacity_busy'){

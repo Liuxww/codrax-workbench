@@ -921,7 +921,7 @@ std::string execution_point(std::string_view raw) {
 // the same rounding as the frame integration even for very short invocations.
 void execution_detail(const facts::Store& store,const Participant& p,const std::string& role,
         const Value& supply,I frame_start,I expected,Array& functions,Array& processors,Amounts& stages,
-        Amounts& cluster_parts,Array& occupants,Array& ranges,const ControlView& control,Object* sparse_work) {
+        Amounts& unexpanded_load,Amounts& cluster_parts,Array& occupants,Array& ranges,const ControlView& control,Object* sparse_work) {
     const auto& ev=p.evidence;
     FunctionCompute work(0);
     cluster_detail(get(ev.metadata,"constraint_context"),supply,frame_start,p.tid,role,
@@ -1054,7 +1054,11 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
         if(g.wrapper)functions.back()["work_wrapper"]=true;
         if(g.entry)functions.back()["frame_entry"]=true;
     }
-    stages[ev.calls.size?"unmarked":"unexpanded"]+=expected-assigned;
+    if(ev.calls.size)stages["unmarked"]+=expected-assigned;
+    else {
+        stages["unexpanded"]+=expected;
+        unexpanded_load[role]+=expected;
+    }
     // Only the unassigned load is eligible. Coverage uses observed CPU time,
     // never the equivalent big-core estimate or the displayed TOP functions.
     if(!sparse_work||expected<=assigned-wrapper_load||!observed_scheduler_scope(get(ev.metadata,"coverage"))||
@@ -1255,7 +1259,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     });
     Array functions,processors,occupants;
     Object sparse_work;
-    Amounts stages,clusters;
+    Amounts stages,clusters,unexpanded_load;
     for(auto& [tid,p]:owners) {
         const std::string role=tid==scope.tid?"main":"render";
         for(auto [a,b]:p.running)book.trace_ranges.emplace_back(Array{"load",role,tid,a/1000,b/1000});
@@ -1263,7 +1267,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         const auto supply=split_running(domains,control,p.running,tid,role,
             book.groups["load"],book.groups["supply"],book.groups["unresolved"],book.trace_ranges,book.scenarios.at(tid));
         execution_detail(store,p,role,supply,scope.start_ns,book.groups["load"][role]-initial,
-            functions,processors,stages,clusters,occupants,book.trace_ranges,control,allow_work_observation?&sparse_work:nullptr);
+            functions,processors,stages,unexpanded_load,clusters,occupants,book.trace_ranges,control,allow_work_observation?&sparse_work:nullptr);
     }
     std::stable_sort(functions.begin(),functions.end(),[](const Value& a,const Value& b){
         return a.at("load_us").integer()>b.at("load_us").integer();
@@ -1625,7 +1629,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         }
     }
     const I pending=book.groups["d"]["unexpanded"]+book.groups["sleep"]["unexpanded"]+book.groups["lock"]["unexpanded"];
-    return Object{{"schema","frame-attribution/1"},{"revision",5},{"observation_id",get(scope.observation,"observation_id")},{"domain",rs?"rs":"ui"},
+    Value ledger=Object{{"schema","frame-attribution/1"},{"revision",5},{"observation_id",get(scope.observation,"observation_id")},{"domain",rs?"rs":"ui"},
         {"impact_threshold_us",threshold},{"admitted",std::move(admitted)},{"display_titles",std::move(titles)},
         {"source_id",get(source.descriptor,"source_id")},{"platform",get(source.descriptor,"analysis_platform")},
         {"window_basis",get(meta,"analysis_window_basis")},{"compute_reference",std::move(reference)},
@@ -1643,9 +1647,14 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         {"totals_us",std::move(totals)},{"breakdown_us",std::move(parts)},{"blockers",std::move(workers)},
         {"io_details",std::move(io_details)},{"preemptors",std::move(switches)},{"priority_boundary_uncertain_us",book.crossing},
         {"truncated_segments",book.truncated},{"joint",joint.ready},{"observed_renderer",observed}};
+    if(!unexpanded_load.empty())ledger["unexpanded_load_us"]=amounts(unexpanded_load);
+    return ledger;
 }
 
 namespace {
+bool missing_schedule(const Value& side) {
+    return get(get(side.at("breakdown_us"),"unresolved"),"missing").integer()!=0;
+}
 using WorkKey=std::tuple<std::string,std::string,std::string,std::string>;
 Array compare_work(const Value& target,const Value& baseline) {
     std::map<WorkKey,std::pair<const Value*,const Value*>> by_path;
@@ -1653,13 +1662,18 @@ Array compare_work(const Value& target,const Value& baseline) {
         auto& pair=by_path[{row.at("role").text(),row.at("stage").text(),row.at("name").text(),row.at("path").text()}];
         (frame==&target?pair.first:pair.second)=&row;
     }
-    const bool complete=!get(target.at("stages_us"),"unexpanded").integer()&&
-                        !get(baseline.at("stages_us"),"unexpanded").integer();
+    // Zero is inferred only on the absent side, for the same participant.
+    // Older ledgers know only the whole-frame unexpanded time.
+    const auto covered=[](const Value& side,const std::string& role){
+        const auto& by_role=get(side,"unexpanded_load_us");
+        const auto& missing=by_role.null()?get(side.at("stages_us"),"unexpanded"):get(by_role,role.c_str());
+        return !missing_schedule(side)&&!missing.integer();
+    };
     Array result;
     for(const auto& [key,pair]:by_path) {
         const auto [row,ref]=pair;
-        if(!complete&&(!row||!ref))continue;
         const auto& [role,stage,name,path]=key;
+        if((!ref&&!covered(baseline,role))||(!row&&!covered(target,role)))continue;
         const I x=row?row->at("load_us").integer():0,y=ref?ref->at("load_us").integer():0;
         const I n=row?row->at("calls").integer():0,m=ref?ref->at("calls").integer():0;
         Value diff=Object{{"role",role},{"stage",stage},{"name",name},{"path",path},
@@ -1831,7 +1845,10 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             const std::string g=group;
             const auto& a=target.at("breakdown_us").at(group);
             const auto& b=baseline.at("breakdown_us").at(group);
-            const bool parent=((g=="sleep"||g=="d"||g=="lock")&&(!comparable||incomplete_wait(target,group)||incomplete_wait(baseline,group)))||
+            const bool wait=g=="sleep"||g=="d"||g=="lock";
+            const bool target_partial=wait&&incomplete_wait(target,group);
+            const bool baseline_partial=wait&&incomplete_wait(baseline,group);
+            const bool parent=(wait&&(!comparable||target_partial||baseline_partial))||
                 (g=="load"&&!same_owner)||(g=="io"&&(get(a,"unknown_length_io").integer()||get(b,"unknown_length_io").integer()));
             const bool ready=g=="supply"&&(get(a,"unknown_priority").integer()||get(b,"unknown_priority").integer());
             if(current) {
@@ -1839,8 +1856,15 @@ Value attribution_difference(const Value& target,const Value& baseline) {
                 if(ready)rolled.emplace_back("ready");
                 if(comparable||g!="load")common[g];
             }
+            // A concrete wait tag owns an exclusive interval. Roll up only
+            // the unresolved remainder, never the measured tag along with it.
+            const bool split_wait=parent&&(g=="sleep"||g=="d")&&comparable&&same_owner&&same("platform")&&
+                !missing_schedule(target)&&!missing_schedule(baseline);
             for(const auto& [key,t]:std::get<Object>(frame.at("breakdown_us").at(group).data)) {
-                std::string category=g,part=parent?"common_parent":key;
+                const bool tagged=split_wait&&key.rfind("wait_",0)==0&&
+                    (!target_partial||get(a,key.c_str()).integer())&&
+                    (!baseline_partial||get(b,key.c_str()).integer());
+                std::string category=g,part=parent&&!tagged?"common_parent":key;
                 if(!comparable&&(g=="load"||((g=="supply"||g=="unresolved")&&
                     (key=="ipa_limit"||key=="thermal_limit"||key=="other_limit"||key=="frequency_ramp"||
                      key=="sustained_low"||key=="other_frequency"||key=="power_limit"||key=="frequency_unknown"||key=="cluster"||key=="running_unscaled")))) {
@@ -1887,6 +1911,9 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             lock_changes.emplace_back(Object{{"lock_group",row.at("lock_group")},{"title",row.at("title")},
                 {"role",row.at("role")},{"thread_id",row.at("thread_id")},
                 {"target_us",t},{"baseline_us",b},{"delta_us",t-b}});
+            if(!y&&!missing_schedule(baseline)&&!std::get<2>(id).empty()&&
+               !(std::get<1>(id)=="java_monitor"&&std::get<2>(id)=="Monitor"))
+                lock_changes.back()["observed_side"]="target";
             if(x&&!get(*x,"occupant_groups").null())lock_changes.back()["target_occupant_groups"]=x->at("occupant_groups");
             if(y&&!get(*y,"occupant_groups").null())lock_changes.back()["baseline_occupant_groups"]=y->at("occupant_groups");
             if(x&&!get(x->at("leader"),"priority_pairs").null())

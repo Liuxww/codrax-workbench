@@ -31,7 +31,7 @@ def _analysis_fingerprint(manifest,backend):
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
             frame_comparison_scope='exact-operation-thread-event-routing/42-drawing-tiebreak',
             frame_overview=frame_overview_version,
-            frame_difference_admission='matched-or-new-frame/3',
+            frame_difference_admission='matched-or-new-frame/4',
             frame_delta_attribution='frame-delta-attribution/2',
             frame_supply_attribution='exclusive-supply/4',
             frame_work_attribution='unified-specialties-and-waits/16',
