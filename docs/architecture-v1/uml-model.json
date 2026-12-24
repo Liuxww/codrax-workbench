@@ -2736,6 +2736,7 @@
       "kind": "python",
       "implementation": "src/perfsage/vnext/frame_card_report.py",
       "members": [
+        "with_supplemental_operations joins saved extra answers to their original operation rows per platform for frame evidence, rendering and report questions. Preserve official answers, ordering and counts.",
         "card-ledger-heads/11 uses the packaged report.js in an isolated QuickJS context per batch. Each side has one single-frame head. Without a qualifying cause, one pending head carries the threshold or unresolved observations and a null impact. Truncated frames retain the incomplete evidence notice. Core issues, issue list and drill-down share the target head. Regression selection stays independent. No native reanalysis.",
         "frame_problem_index: assemble compact independent jank evidence during verified case reads, call StatisticsProjector under compute admission and persist target mechanism and call path revisions only at terminal publication",
         "Frame cards optionally expose display_gap_us for uniquely associated observed display gaps. Presentation maps shared event time to each original clock and simulates app content independently from gestures",
@@ -3203,7 +3204,8 @@
         "forecast_session owns OperationDraft tasks for fresh medium/high version-goal/14 paired runs. Low intensity never enters admission.",
         "completed consumes released case receipts in completion order. Project native counts per report partition, admit three near 70 percent and refresh five from 80 percent. draft_limit grows by one per doubling above five distinct observed operations, independently of the shared writer pool.",
         "Release the first answer before frame investigation finishes. match checks formal platform, operation, input_id and prepared evidence digest.",
-        "match_investigation checks the formal operation, windows, frame questions and strategy. match_revision requires the revised model input identity. Retain adopted receipts in place and clean unused directories after workers exit."
+        "match_investigation checks the formal operation, windows, frame questions and strategy. match_revision requires the revised model input identity. Retain adopted receipts in place and clean unused directories after workers exit.",
+        "attach_supplements publishes finished, input-matched extras in overview.supplemental_operations after formal synthesis. Keep referenced investigation artifacts without starting new work."
       ]
     },
     "CurrentOperationSummary": {

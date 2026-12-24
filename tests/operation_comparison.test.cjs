@@ -38,6 +38,24 @@ function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[
  return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,clickFrameLink,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
+test('supplemental analyses are reachable without changing the original operation order',()=>{
+ const table=fixture(rows.map((row,index)=>index===10||index===6?{...row,supplemental_analysis:true,
+   agent_analysis:{status:'succeeded',html:'<p>已完成 '+index+'</p>'}}:row));
+ assert.match(table.pager.innerHTML,/只看补充分析（2）/);
+ table.click('next');
+ const previous=table.body.innerHTML;
+ table.click('supplemental');
+ assert.match(table.pager.innerHTML,/返回全部操作.*共 2 项.*1 \/ 1/);
+ assert.match(table.body.innerHTML,/Op6.*查看补充分析.*Op10.*查看补充分析/);
+ assert.doesNotMatch(table.body.innerHTML,/Op5|未纳入总结范围/);
+ table.open(1);
+ assert.match(table.title.textContent,/Op10 · 补充分析（未纳入版本总结）/);
+ assert.match(table.answer.srcdoc,/已完成 10/);
+ table.click('supplemental');
+ assert.equal(table.body.innerHTML,previous);
+ assert.match(table.pager.innerHTML,/2 \/ 3/);
+ assert.doesNotMatch(fixture(rows).pager.innerHTML,/补充分析/);
+});
 test('startup marks follow saved target and baseline evidence, not the operation name',()=>{
  const row={...rows[0],atom_scene_operation:'冷启动',startup_state_comparison:{
    basis:'native_startup_state_evidence',status:'different',counts:{target:{hot:2},baseline:{cold:1}}}};

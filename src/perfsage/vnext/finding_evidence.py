@@ -6,6 +6,29 @@ def operation_key(row):
     return stable_id('operation', (row.get('app_name'), row.get('test_scene_name'), row.get('atom_scene_operation')))
 
 
+def with_supplemental_operations(overview):
+    """Expose extra work to report readers only, without changing version synthesis inputs."""
+    if not overview.get('supplemental_operations'):
+        return overview
+    visible = dict(overview)
+    extra = {item['operation_id']: item for item in visible.pop('supplemental_operations')}
+    comparison = overview['operation_comparison']
+    rows = []
+    for row in comparison['rows']:
+        item = extra.get(operation_key(row))
+        if item and not row.get('agent_analysis') and not (row.get('operation_evidence') or {}).get('operation_summary'):
+            row = dict(row, supplemental_analysis=True, operation_evidence=item['operation_evidence'])
+            if 'operation_statistics' in item:
+                row['operation_statistics'] = item['operation_statistics']
+            if analysis := item.get('agent_analysis'):
+                row['agent_analysis'] = {k:v for k,v in analysis.items() if k in (
+                    'status','synthesis_status','summary_architecture','frame_comparisons','frame_decisions',
+                    'comparison_coverage','conclusion','summary','html')}
+        rows.append(row)
+    visible['operation_comparison'] = dict(comparison, rows=rows)
+    return visible
+
+
 def operation_counts(row, *, single=False):
     """Shared by the live decision tools and the authorized saved-report readers."""
     counts = dict(raw_target=row.get('target_count'))

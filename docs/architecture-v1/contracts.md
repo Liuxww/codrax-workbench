@@ -23,9 +23,17 @@
 草稿与正式流程共用任务的下载池、磁盘预算、计算准入、来源锁和调查端点容量。预取
 释放后按需重新取得用例来源，草稿不更新正式进度。调查回执在当前分区的
 `operation-summaries/forecast-*` 中隔离，正式复用时保留原路径供报告和恢复使用。
-退出时先取消并等待工作结束，再清理未采用的调查。现场按 `stage=operation_forecast`
+预测已完成但未入选的操作，按相同分区、操作标识和正式输入文件摘要核对。首轮小结
+成功时，在正式版本总结后将已有小结、逐帧调查和修订保存在各分区的
+`overview.supplemental_operations`。只保留已产出的阶段，部分完成的调查沿用原状态。
+不追加模型调用，不等待落选任务，不改变正式调查名单和版本归因。正式复核补选的操作
+优先显示正式结果。报告重建和问答读取时，按操作标识关联到原表行，保留计数与排序，
+以 `supplemental_analysis` 标记补充分析，支持筛选、查看帧证据和返回原页。
+
+退出时先取消并等待工作结束，再清理正式和补充分析均未采用的调查。按 `stage=operation_forecast`
 核对预分析结束时的 `ready`、`deep_ready`、`revised_ready`，正式前五命中 `hits`、
-其中已提前完成首轮的 `top5_ready`、未入选数 `extra`，以及最终的 `reused`、
+其中已提前完成首轮的 `top5_ready`、未入选数 `extra`、`status=supplements` 的补充展示数
+`published` 和含调查的操作数 `investigated`，以及最终的 `reused`、
 `deep_reused`、`revised_reused` 和等待耗时。只以端到端对照确认收益。
 
 ### 在线报告帧证据合并读取

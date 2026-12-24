@@ -37,6 +37,8 @@ class OperationDraft:
     investigation_id: str | None = None
     analysis: dict | None = None
     revision: dict | None = None
+    report: dict = field(default_factory=dict)
+    supplemental: bool = False
     retained: bool = False
 
     def finished(self, task):
@@ -56,7 +58,7 @@ class OperationDraft:
         return self.directory
 
     def discard(self):
-        if self.directory and not self.retained:
+        if self.directory and not self.retained and not (self.supplemental and self.report.get('agent_analysis')):
             rmtree(self.directory)
 
 
@@ -103,6 +105,7 @@ class OperationForecast:
         self.tasks = {}
         self.reused = set()
         self.revised = set()
+        self.extras = defaultdict(dict)
         self.ready_at_end = set()
         self.source_locks = defaultdict(Lock)
         self.indices = defaultdict(list)
@@ -255,18 +258,47 @@ class OperationForecast:
         finally:
             records.close()
 
-    def selected(self, platform, top, selected):
+    def selected(self, platform, top, selected, paths):
         predicted = {k for p, k in self.tasks if p == platform}
         ready = {k for p, k in self.ready_at_end if p == platform}
         for key in predicted - selected:
             draft = self.tasks[platform, key]
             draft.stop.set()
             draft.task.cancel()
+            # Compare with the full run's staged input without reading Trace again.
+            # Never wait for discarded work or start a new investigation for it.
+            if key in paths and draft.first.done() and (first := draft.first.result()):
+                if first[1] == digest(paths[key][0]):
+                    self.extras[platform][key] = draft
         LOG.warning('stage=operation_forecast status=selection run=%s platform=%s operations=%d limit=%d '
                     'predictions=%d top5=%d hits=%d top5_ready=%d selected_hits=%d extra=%d',
                     self.context.run.name, platform, self.operations[platform], draft_limit(self.operations[platform]),
                     len(predicted), len(top), len(top & predicted), len(top & ready),
                     len(selected & predicted), len(predicted - selected))
+
+    def attach_supplements(self, platform, result):
+        from .finding_evidence import operation_key
+        extra = self.extras.get(platform)
+        if not extra:
+            return result
+        overview = result['overview']
+        supplements = []
+        for row in overview['operation_comparison']['rows']:
+            key = operation_key(row)
+            if key not in extra:
+                continue
+            draft = extra[key]
+            # Global review may have added the operation back for formal analysis.
+            if row.get('agent_analysis') or (row.get('operation_evidence') or {}).get('operation_summary'):
+                continue
+            draft.supplemental = True
+            supplements.append(dict(operation_id=key, **draft.report))
+        LOG.warning('stage=operation_forecast status=supplements run=%s platform=%s published=%d investigated=%d',
+                    self.context.run.name, platform, len(supplements),
+                    sum('agent_analysis' in item for item in supplements))
+        if supplements:
+            return dict(result, overview=dict(overview, supplemental_operations=supplements))
+        return result
 
     def match(self, platform, key, identity, path):
         item = self.tasks[platform, key]

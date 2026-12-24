@@ -10,6 +10,7 @@ from threading import Event,Lock,local
 from .frame_card_records import SCHEMA, project_card_ledgers
 from .operation_coverage import execution_lookup, operation_execution_coverage, unbound_operation
 from .frame_problem_index import project_index, version_problem_groups
+from .finding_evidence import with_supplemental_operations
 from .platform_scope import application_display_name, frame_application_label
 from .completed_reports import CompletedReportSource
 from .external_rows import JsonRows
@@ -488,14 +489,14 @@ class FrameReportScan:
             for platform,scoped in (result.get('platform_reports') or {}).items()}
         self.frame_offsets=[] if index_rows else None
         self.trace_members={}
-        self.evidence_details=PreanalysisDetails(result['overview'])
+        overview=with_supplemental_operations(result['overview'])
+        self.evidence_details=PreanalysisDetails(overview)
         from .baseline_trace_links import BaselineTraceLinks
         self.baseline_links=BaselineTraceLinks(result)
         self.positions={'target':[],'baseline':[]}
         self.baseline_summaries={}
         from .summary_frame_review import candidate_frame_key, review_index
         self.candidates={}
-        overview=result['overview']
         groups=[*((overview.get('operation_comparison') or {}).get('rows') or ()),
                 *((overview.get('trace_frame_analysis') or {}).get('groups') or ())]
         for group in groups:
@@ -692,7 +693,7 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
     executions=execution_lookup(meta['overview'].get('operation_execution_coverage') or {})
     frames=SavedFrameCards(reader,projection,positions=positions['target'],packed=frame_scan.packed,baseline_links=frame_scan.baseline_links,
                            executions=executions)
-    data=dict(report_layout=meta['report_layout'],overview=meta['overview'],
+    data=dict(report_layout=meta['report_layout'],overview=with_supplemental_operations(meta['overview']),
         frame=dict(overview=meta['frame_page_overview'],items=[]))
     if meta.get('user_operation_replays'):
         data['frame']['user_operation_replays']=[r for r in meta['user_operation_replays']

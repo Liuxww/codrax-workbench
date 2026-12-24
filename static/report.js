@@ -358,7 +358,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const hasBaseline=Boolean(REPORT_DATA.report_layout?.has_baseline);
     const legacyAgent=row=>!hasBaseline&&row?.operation_evidence?.schema==='single-version-summary/1'
       &&row.operation_evidence.summary_html ? null : row?.agent_analysis;
-    const rows=[...(comparison.rows||[])];
+    const allRows=[...(comparison.rows||[])];
+    let rows=allRows;
     body.addEventListener('click',event=>{
       const trigger=event.target.closest('[data-replay-row]');
       if(trigger)globalThis.PerfSageReplay.open(REPORT_DATA,rows[Number(trigger.dataset.replayRow)],trigger.dataset.replayScope);
@@ -366,8 +367,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     rows.sort((a,b)=>hasBaseline
       ? (b.frame_count_delta??-Infinity)-(a.frame_count_delta??-Infinity)||a.baseline_count-b.baseline_count
       : b.target_count-a.target_count);
-    const pageSize=5,totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
-    let page=1;
+    const supplementalRows=rows.filter(row=>row.supplemental_analysis);
+    const pageSize=5;
+    let page=1,allPage=1;
     const dialog=document.getElementById('operationAnalysisDialog');
     const answer=document.getElementById('operationAnalysisAnswer');
     const title=document.getElementById('operationAnalysisTitle');
@@ -1236,7 +1238,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const drawing=!html.includes('data-operation-alignment')&&row.drawing_observations?.length
           ? '<details '+(!analysis&&!evidence?'open':'')+'><summary>操作绘制分布与阶段</summary><p>时间从各自操作窗口起算。对应组只在同一行内有效，未观察到绘制不代表应用阻塞。</p>'+
             row.drawing_observations.map(line=>'<p>'+esc(line)+'</p>').join('')+'</details>' : '';
-        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.unbound_executions?.length?'未绑定操作':row.atom_scene_operation}`,html+drawing,originalReports);
+        const source=row.supplemental_analysis?' · 补充分析（未纳入版本总结）':'';
+        openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.unbound_executions?.length?'未绑定操作':row.atom_scene_operation}${source}`,html+drawing,originalReports);
       };
       body.addEventListener('click',event=>{
         const button=event.target.closest('[data-operation-analysis]');
@@ -1277,7 +1280,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const analysisStatus=agent?.status==='succeeded'
           ? (operationGenerating?'结论生成中':agent.synthesis_status==='partial'?'部分完成':agent.synthesis_status==='unavailable'?'未形成可靠归纳':'')
           : agent?hostGeneration(agent.status,Boolean(agent.html),agent.generation_in_progress).label:analysisAvailable?'':missingAnalysis;
-        const action=analysisAvailable?'查看分析':row.drawing_observations?.length?'查看绘制分布':'';
+        const action=row.supplemental_analysis?'查看补充分析':analysisAvailable?'查看分析':row.drawing_observations?.length?'查看绘制分布':'';
         const analysis=`${action?`<button type="button" class="pager-btn" data-operation-analysis="${(page-1)*pageSize+index}">${action}</button>`:''}${analysisStatus?` <span class="muted">${analysisStatus}</span>`:''}`;
         const link=(scope,label)=>`<button type="button" class="replay-link" data-replay-row="${(page-1)*pageSize+index}" data-replay-scope="${scope}" title="用户操作回放">${label}</button>`;
         const caseName=link('case',esc(row.test_scene_name));
@@ -1285,7 +1288,14 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${caseName}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
         return `<tr><td>${esc(row.app_name)}</td><td>${caseName}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
-      pager.innerHTML=`<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
+      const totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
+      const filter=supplementalRows.length?`<button type="button" class="pager-btn" data-operation-page="supplemental" aria-pressed="${rows===supplementalRows}">${rows===allRows?'只看补充分析（'+supplementalRows.length+'）':'返回全部操作'}</button>`:'';
+      pager.innerHTML=`${filter}<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
+      if(supplementalRows.length)pager.querySelector('[data-operation-page="supplemental"]').addEventListener('click',()=>{
+        if(rows===allRows){allPage=page;rows=supplementalRows;page=1;}
+        else{rows=allRows;page=allPage;}
+        render();
+      });
       pager.querySelector('[data-operation-page="prev"]').addEventListener('click',()=>{if(page>1){page--;render();}});
       pager.querySelector('[data-operation-page="next"]').addEventListener('click',()=>{if(page<totalPages){page++;render();}});
     }

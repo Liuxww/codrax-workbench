@@ -106,8 +106,9 @@ def test_reuse_only_exact_successful_input(tmp_path, monkeypatch):
     assert result['operation_evidence']==dict(fresh=True,operation_summary=summary)
     path.write_bytes(b'changed')
     assert tracker.match('guest','op','id',path) is None
-    tracker.selected('guest',set(),set())
+    tracker.selected('guest',set(),set(),{'op':(path,1)})
     assert draft.stop.is_set()
+    assert not tracker.extras
     failed = Future()
     failed.set_exception(RuntimeError('provider unavailable'))
     item=forecast.OperationDraft()
@@ -135,7 +136,7 @@ def test_first_draft_available_while_deep_work_runs_and_dropped_files_removed(tm
         assert started.wait(10)
         assert session.match(None,'op','first',path)==dict(input_id='first')
         assert not item.task.done()
-        session.selected(None,set(),set())
+        session.selected(None,set(),set(),{})
         item.task.result()
     assert not item.directory.exists()
 
@@ -155,6 +156,37 @@ def test_investigation_survives_unavailable_revision_and_changed_input(tmp_path,
     result=operation_summary.compose_operation_summary(dict(operation_evidence={}),{},lambda:None,
         has_baseline=True,investigation=item.analysis,predicted=lambda i:session.match_revision(None,'op',i))
     assert result['operation_evidence']['operation_summary']==item.revision
+
+
+@pytest.mark.parametrize('platform',['harmony','guest',None])
+def test_supplemental_first_answer_stays_in_its_partition_and_yields_to_formal_review(tmp_path,platform):
+    from perfsage.vnext.finding_evidence import operation_key,with_supplemental_operations
+    row=dict(app_name='app',test_scene_name='same case',atom_scene_operation='open',
+             target_count=8,baseline_count=2,frame_count_delta=6)
+    key=operation_key(row)
+    path=tmp_path/'facts'
+    path.write_bytes(b'paired')
+    summary=dict(input_id='first',phase='first',overview=dict(text='extra'),items=[])
+    draft=forecast.OperationDraft(report=dict(operation_evidence=dict(operation_summary=summary)))
+    draft.first.set_result((summary,digest(path)))
+    draft.task=Future()
+    draft.task.set_result(None)
+    session=forecast.OperationForecast(context_for(tmp_path),None,None)
+    session.tasks[platform,key]=draft
+    session.selected(platform,set(),set(),{key:(path,1)})
+    version=dict(html='<p>official</p>',operation_count=5)
+    result=dict(overview=dict(agent_version_summary=version,operation_comparison=dict(rows=[row])))
+    other='harmony' if platform!='harmony' else 'guest'
+    assert session.attach_supplements(other,result) is result
+    completed=session.attach_supplements(platform,result)
+    visible=with_supplemental_operations(completed['overview'])
+    shown,=visible['operation_comparison']['rows']
+    assert shown['supplemental_analysis'] and shown['operation_evidence']['operation_summary']==summary
+    assert 'agent_analysis' not in shown and 'operation_evidence' not in row
+    assert visible['agent_version_summary'] is version
+    official=dict(row,operation_evidence=dict(operation_summary=dict(input_id='official')))
+    updated=dict(completed['overview'],operation_comparison=dict(rows=[official]))
+    assert with_supplemental_operations(updated)['operation_comparison']['rows']==[official]
 
 
 def test_download_view_shares_limits_but_not_prefetch_progress_or_paths():
@@ -202,13 +234,14 @@ def test_bounded_predictions_ignore_partial_batches_and_cancel_displaced(tmp_pat
         assert started.wait(5)
         assert 5<=len(session.tasks)<=forecast.draft_limit(session.operations[None])
         assert all(row['target_count']<999 for row in session.leaders[None])
-        session.selected(None,set(),set())
+        session.selected(None,set(),set(),{})
     for item in session.tasks.values():
         assert item.stop.is_set() and (item.task.cancelled() or item.task.result() is None)
 
 
 @pytest.mark.parametrize('intensity,change',[('low',None),('medium',None),('high',None),
-                                            ('medium','followup'),('high','partial'),('medium','direction')])
+                                            ('medium','followup'),('high','partial'),('medium','direction'),
+                                            ('medium','extra')])
 def test_native_batches_reuse_first_investigation_and_revision(tmp_path, monkeypatch, intensity, change):
     import sys
     from test_native_comparison_measurements_m03 import request_for
@@ -257,7 +290,8 @@ def test_native_batches_reuse_first_investigation_and_revision(tmp_path, monkeyp
         summary=predicted(prepared['input_id']) if predicted else None
         calls.append((row['test_scene_name'],phase,bool(predicted),bool(summary)))
         if not summary:
-            summary=dict(input_id=prepared['input_id'],phase=phase,last_attempt=dict(status='succeeded'))
+            summary=dict(input_id=prepared['input_id'],phase=phase,last_attempt=dict(status='succeeded'),
+                         overview=dict(text=row['test_scene_name']+' '+phase),items=[])
         return dict(row,operation_evidence=dict(row['operation_evidence'],operation_summary=summary))
     monkeypatch.setattr(operation_summary,'compose_operation_summary',compose)
     def plan(context,settings,operations,defaults,check,*args,**kw):
@@ -292,10 +326,55 @@ def test_native_batches_reuse_first_investigation_and_revision(tmp_path, monkeyp
             if platform:
                 result.update(result['platform_reports'][platform],findings=PlatformFindings(records,platform))
             local=replace(ctx,operation_forecast=session,report_platform=platform)
+            if change=='extra':
+                # Keep all six native operation inputs. Force a different formal
+                # top five independently of concurrent batch completion order.
+                _,excluded=next(iter(session.tasks))
+                select=operation_agent_summary.select
+                def final_selection(*args,**kw):
+                    chosen=select(*args,**kw)
+                    if kw.get('statistics_only'):return chosen
+                    return [op for op in chosen if op['operation_id']!=excluded]
+                monkeypatch.setattr(operation_agent_summary,'select',final_selection)
             final=operation_agent_summary.add_summaries(local,result)
             assert bool(session.reused)==(change!='direction'), calls
             assert investigations
-            if change:
+            if change=='extra':
+                import json
+                from perfsage.vnext.finding_evidence import operation_key,with_supplemental_operations
+                from perfsage.vnext.result_store import ResultReader,write_result
+                from perfsage.vnext.frame_card_report import render_chunks
+                from perfsage.workbench.report_findings import compact_overview,project
+                overview=final['overview']
+                extra,=overview['supplemental_operations']
+                assert extra['operation_id']==excluded
+                assert extra['agent_analysis']['frame_comparisons'][0]['answer_markdown']=='trace evidence'
+                assert extra['operation_evidence']['operation_summary']['phase']=='revised'
+                original=overview['operation_comparison']['rows']
+                assert len(original)==6 and sum('agent_analysis' in r for r in original)==5
+                visible=with_supplemental_operations(overview)['operation_comparison']['rows']
+                assert [operation_key(r) for r in original]==[operation_key(r) for r in visible]
+                added,=[r for r in visible if r.get('supplemental_analysis')]
+                assert operation_key(added)==excluded
+                assert len({name for name,_ in investigations})==len(investigations)
+                path=run/'analysis.json'
+                saved=dict(final)
+                saved.pop('platform_reports',None)
+                write_result(path,saved)
+                reader=ResultReader(path)
+                compact=compact_overview(reader,lambda:None)
+                assert any('补充分析' in line and added['test_scene_name']+' revised' in line
+                           for _,_,_,line in project(reader,compact))
+                html=''.join(render_chunks(path))
+                assert '只看补充分析' in html
+                data,_=json.JSONDecoder().raw_decode(html.split('const REPORT_DATA = ',1)[1])
+                assert 'supplemental_operations' not in data['overview']
+                shown,=[r for r in data['overview']['operation_comparison']['rows'] if r.get('supplemental_analysis')]
+                assert operation_key(shown)==excluded
+                assert shown['operation_evidence']['operation_summary']['phase']=='revised'
+                assert shown['agent_analysis']['frame_comparisons'][0]['answer_markdown']=='trace evidence'
+                assert 'saved_input_path' not in shown['agent_analysis']
+            elif change:
                 assert not session.revised, calls
                 assert any(directory.name.startswith('operation-summary-') for _,directory in investigations)
             else:
@@ -311,8 +390,8 @@ def test_native_batches_reuse_first_investigation_and_revision(tmp_path, monkeyp
         native_execution.run_trace(ctx.execution_input(),load_history=lambda:[],publish=verify,forecast=session)
     if session:
         for item in session.tasks.values():
-            assert item.retained==(not change)
-            if item.retained:
+            assert item.retained==(not change or (change=='extra' and not item.supplemental))
+            if item.retained or item.supplemental:
                 assert digest(Path(item.analysis['saved_input_path']))==item.analysis['saved_input_sha256']
             else:
                 assert not item.directory.exists()

@@ -2,7 +2,7 @@
 import re
 
 from ..vnext.result_store import ResultReader, ResultReadBudgetExceeded
-from ..vnext.finding_evidence import count_summary, operation_counts
+from ..vnext.finding_evidence import count_summary, operation_counts, with_supplemental_operations
 from .agent_queries import MAX_REPORT_BYTES
 from .artifact_reads import verified_file
 from .report_answers import ReportExcerpts
@@ -27,6 +27,8 @@ def compact_overview(reader,check):
         'frame_count_delta','operation_evidence.summary_html','operation_evidence.focus_html','agent_analysis.summary','agent_analysis.conclusion')]
     fields+=[row+source+'.comparison_coverage.'+k for source in ('agent_analysis','operation_statistics')
              for k in ('comparable_frame_count_delta','common_executions','excluded_test_execution_frames')]
+    fields+=['supplemental_operations.item.'+key[len(row):] for key in fields if key.startswith(row)]
+    fields.append('supplemental_operations.item.operation_id')
     paths=[prefix+'overview.'+key for prefix in ('','platform_reports.harmony.','platform_reports.guest.',
                                                 'platform_reports.aosp.') for key in fields]
     return reader.read_projection(['report_layout.has_baseline',*paths],check=check)
@@ -110,6 +112,7 @@ def project(reader,saved):
     records=[]
     operation_id=0
     for label,overview in views:
+        overview=with_supplemental_operations(overview)
         def add(section,text,featured=False,operation=0):
             clean=re.sub(r'https?://\S+|[A-Za-z]:[\\/]\S+|(?:/[^\s/]+){2,}', '[路径省略]',text)
             records.append((section,operation,featured,(label+' '+clean).strip()[:1600]))
@@ -158,6 +161,7 @@ def project(reader,saved):
         for i,row in enumerate((overview.get('operation_comparison') or {}).get('rows') or []):
             operation_id+=1
             name=f"操作 {operation_id}｜{row.get('app_name','')} {row.get('atom_scene_operation','')}"
+            if row.get('supplemental_analysis'):name+='（补充分析）'
             text=name+f" 原始帧数目标 {row.get('target_count','未知')}，基线 {row.get('baseline_count','未知')}"
             counts=operation_counts(row)
             if counts['comparable_delta'] is not None:

@@ -656,8 +656,9 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
                     and not inputs.configuration.get('frame_platform_by_side')):
                 inputs.configuration=dict(inputs.configuration,frame_platform=platform)
             with inputs.cached(workers=_statistics_workers(context)):
-                return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs,
-                                      resume_investigation=resume_investigation,recovery=recovery)
+                completed=_add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs,
+                                         resume_investigation=resume_investigation,recovery=recovery)
+            return forecast.attach_supplements(platform,completed) if forecast else completed
         return _add_summaries(context,result,cancelled=cancelled,on_progress=on_progress)
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:
@@ -1425,7 +1426,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         from .operation_execution_flow import has_reference_windows, operation_trace_comparable
         identities=set(paired)
         if forecast is not None:
-            forecast.selected(context.report_platform,top_five,identities)
+            forecast.selected(context.report_platform,top_five,identities,paths)
         snapshot=result if saved_quick_summary else _attach_statistics(context,base,operations,paths,check,investigate=True,
             allow_trace=False,source_inputs=source_inputs,behavior_only=True,behavior_operations=identities,
             application_settings=config,html_operations=identities)
@@ -1526,6 +1527,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             summary=(row.get('operation_evidence') or {}).get('operation_summary') or {}
             if summary.get('last_attempt',{}).get('status')!='succeeded':
                 return
+            draft.report=dict(operation_evidence=row['operation_evidence'],operation_statistics=row['operation_statistics'])
             draft.first.set_result((summary,digest(paths[key][0])))
             LOG.warning('stage=operation_forecast status=ready op=%s platform=%s elapsed_s=%.3f',
                         key,context.report_platform,monotonic()-draft.started)
@@ -1792,8 +1794,10 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         def revise(row,identity,receipt):
             check()
             if draft is not None:
-                if (receipt.get('status')!='succeeded' or receipt.get('synthesis_status','complete')!='complete'
-                        or receipt.get('generation_in_progress')):
+                if receipt.get('status')!='succeeded' or receipt.get('generation_in_progress'):
+                    return row
+                draft.report['agent_analysis']=receipt
+                if receipt.get('synthesis_status','complete')!='complete':
                     return row
                 draft.analysis=receipt
                 LOG.warning('stage=operation_forecast status=deep_ready op=%s platform=%s elapsed_s=%.3f',
@@ -1827,6 +1831,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 row=analysis_focus.link_findings(row,config,check)
             if ranked:=rank_investigations(analysis.get('frame_comparisons') or (),compare=True):
                 row=dict(row,operation_evidence=dict(row['operation_evidence'],codrax_ranked_comparisons=ranked))
+            if draft is not None and draft.revision:
+                draft.report['operation_evidence']=row['operation_evidence']
             return row
 
         return revise_while_investigating(base,investigate,revise,check)
