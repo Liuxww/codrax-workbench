@@ -435,6 +435,13 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
         # Keep the source pool confined to inspected, published issue citations.
         original=answer.get('overview_refs')
         cited=[r for r in original if isinstance(r,str) and r in seen] if isinstance(original,list) else []
+        overview=answer.get('overview')
+        if cited and isinstance(overview,str):
+            quantities=_quantities(overview)
+            if any(quantities & _quantities(issue['text']) for issue in answer['items']
+                   if isinstance(issue.get('text'),str)):
+                edits.setdefault('0.overview',dict(original=overview,refs=cited))
+                fields['0.overview']=(answer,'overview',[seen[r] for r in cited],None)
         gap=version_overview_gap(seen,cited,operations)
         if gap:
             pool={}
@@ -449,6 +456,8 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
                 edits['0.overview']=dict(original=answer.get('overview'),refs=list(pool),
                     candidates=pool,scope_issue=gap)
                 fields['0.overview']=(answer,'overview',[],None)
+        if '0.overview' in edits:
+            edits['0.overview']['instruction']='总述只写定性结论，数值留在各项正文，保留证据范围和不确定性。'
         if not edits:
             return {}
         # Unresolved edits block publication. Keep the draft for validation only.

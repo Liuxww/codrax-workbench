@@ -113,7 +113,7 @@ cold_marker_observed 表示安卓或卓易通客体的对应线程在帧前有 b
 需要交代帧前点位时，直写各侧的具体观察。操作窗口内未判定的证据与帧前观察分别使用。
 两侧观测到同种点位不表示启动条件一致，也不足以排除启动分叉。
 未检出启动点位不能推定热启动。总述只写两侧的帧前启动判断，无需逐侧重报核查帧数。
-总述用到帧前启动证据时，把 startup_frame_evidence 放在 overview_refs。帧前启动点位及覆盖只用于交代背景。
+如提供 startup_frame_evidence，必须在 overview_refs 中引用它。帧前启动点位及覆盖只用于交代背景。
 每项正文的首条引用必须在 allowed_claims 中列出该项 claim。没有合适的首条引用就不写该条。
 带单位的时长可按显示位数四舍五入，舍入误差最多 0.5 ms。帧数精确引用，每个数值均引用本条证据。
 无法判定时，按各侧 reason 说明缺少的证据，只作为结论的范围说明。两侧均未知不能写成一致或不同。
@@ -935,6 +935,9 @@ def _finding_issues(claim, title, text, refs, primary, *, version, planned=False
                f'Include {metric!r} verbatim for {refs[0]}.')
 
 
+_STARTUP_CITATION = 'overview must cite frame-prefix startup evidence for both available sides'
+
+
 def _validate(answer, facts, *, version=False, planned=False, operation_context=None):
     if not isinstance(answer, dict) or set(answer) != {'overview', 'overview_refs', 'items'}:
         raise ValueError('invalid operation summary fields')
@@ -988,7 +991,7 @@ def _validate(answer, facts, *, version=False, planned=False, operation_context=
             and not ('execution_coverage' in overview_kinds and overview_kinds & {'application_behavior', 'startup_state'})):
         evidence_issue('overview must cite both execution and application behavior evidence')
     if not planned and 'startup_frame_evidence' in kinds and 'startup_frame_evidence' not in overview_kinds:
-        evidence_issue('overview must cite frame-prefix startup evidence for both available sides')
+        evidence_issue(_STARTUP_CITATION)
     if version and (gap:=version_overview_gap(facts,overview['refs'],operation_context)):
         evidence_issue(gap)
     if not isinstance(answer['items'], list):
@@ -2559,7 +2562,7 @@ class _RejectedRevision(Exception):
 
 
 class OperationCopyRepair(Exception):
-    """A rejected revision may replace only the affected prose, never evidence or decisions."""
+    """Repair affected prose and require missing startup citations from the same input."""
 
     prompt = """只局部修订指定的操作小结字段，保留原结论范围和 keep 中的已核实量值。
 只使用本字段 facts 中原有的证据。无来源数字省略，时刻不能改作耗时，不得补造因果。
@@ -2601,13 +2604,31 @@ class OperationCopyRepair(Exception):
                 self.fields[path]['instruction'] = '只用一句话写清缺少什么证据或什么尚未确认，句中只用逗号，不用分号或换行。'
             if single and path == 'overview':
                 self.fields[path]['instruction'] = '总述最多 145 字，只概括主要瓶颈和影响。'
-        self.prompt += '\n' + json.dumps(dict.fromkeys(self.fields, '修订后的文字'), ensure_ascii=False)
+        template = dict.fromkeys(self.fields, '修订后的文字')
+        if not single and reason == _STARTUP_CITATION:
+            # A text-only repair cannot supply the required citation. Let the writer
+            # revise the overview using only its original sources and the missing fact.
+            refs = answer['overview_refs']
+            startup = next(r for r, fact in facts.items() if fact['kind']=='startup_frame_evidence')
+            keep = [f'{n} {u}' for n,u in _QUANTITY.findall(answer['overview'])]
+            field = self.fields.setdefault('overview', dict(text=answer['overview'], keep=keep, unsupported=[], single=False))
+            field['facts'] = {r:facts[r] for r in [*refs, startup]}
+            field['instruction'] = '保留总述原有判断，按两侧实际记录核对帧前启动背景，不据此归因。'
+            self.prompt += '\n本次总述需同时修订引用。overview_refs 按模板原样返回数组。'
+            template.update(overview='修订后的总述', overview_refs=[*refs, startup])
+            self.fields['overview_refs'] = dict(facts={}, required=template['overview_refs'])
+        self.prompt += '\n' + json.dumps(template, ensure_ascii=False)
 
     def corrected(self, patch):
         if not isinstance(patch, dict) or patch.keys() != self.fields.keys():
             raise ValueError('operation copy repair changed the requested fields')
         answer = dict(self.answer, items=[dict(item) for item in self.answer['items']])
         for path, text in patch.items():
+            if path == 'overview_refs':
+                if text != self.fields[path]['required']:
+                    raise ValueError('operation copy repair changed the required startup references')
+                answer[path] = text
+                continue
             if not isinstance(text, str) or not text.strip():
                 raise ValueError('empty operation copy repair at '+path)
             if not _quantities(' '.join(self.fields[path]['keep'])) <= _quantities(text):
@@ -4416,7 +4437,7 @@ execution_reviews 中 excluded 的本次执行不支持双侧归因。不要把�
 原始丢帧计数照常保留。启动类型、帧行为差异和证据不足均不能单独判为测试失败。
 drawing_observation 中的行为边界相对各自操作起点。对齐只表示共同事件，不能据此推定帧对、阻塞或性能劣化。
 按 operation_id 对照 comparable_operations 的净增分布和 catalog.operations。页面会展示净变化及主要贡献用例，
-总述直接指出最值得调查的变化和跨用例判断，避免重复用例排名、占比或统计表。
+总述只定性说明最值得调查的变化和跨用例判断。数值留在对应问题的正文，总述不重复帧数或耗时。
 操作净增与问题归因分开。净增为零的用例只能佐证共性或反例。execution_duration_delta 是测试条件限制。
 按阶段与机制归纳。相同帧内的阶段耗时、CPU 工作可能重叠。线程执行与等待分开，禁止合成一个原因。
 有 cpu_delta_floor 或 evidence_detail 时，用同一阶段主线程实测量说明变慢在哪里，不能以整次操作 CPU 代替。

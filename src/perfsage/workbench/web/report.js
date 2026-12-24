@@ -110,8 +110,17 @@ window.addEventListener('message',async event => {
         reply.body=await response.text();
         reply.packed=format==='gzip';
         reply.bundle=format==='bundle';
+      }else{
+        reply.error=response.ok?'报告证据格式不匹配，请刷新报告。':
+          ({401:'登录已过期，请重新登录。',403:'当前账号无权读取这份证据。',
+            404:'当前报告版本找不到请求的证据，请刷新报告。',409:'报告版本已变化，请刷新报告后重新选择帧。'})[response.status]
+          ||'证据请求失败（HTTP '+response.status+'）。';
+        reply.retryable=response.status>=500;
       }
-    }catch{ /* Send an empty response so the reader can retry. */ }
+    }catch{
+      reply.error='读取报告证据时连接中断，请检查工作台服务。';
+      reply.retryable=true;
+    }
     if(load_id===loadId)frame.contentWindow.postMessage(reply,'*');
     return;
   }

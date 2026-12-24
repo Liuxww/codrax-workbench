@@ -876,9 +876,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         }
       }
       const statisticsOnly=revision?.generation_mode==='statistics_only';
-      const patterns=(revision?.pattern_overview||[]).map(s=>'<p data-operation-pattern>'+esc(s)+'</p>').join('');
-    const overview=patterns+(revision?.overview?'<p data-operation-overview>'+esc(overviewText)+'</p>':'')+
-        (!revision?.overview||statisticsOnly?comparisonFallback(fallback.replace(/^<section>\s*<h2>操作(?:总结|结论|小结)<\/h2>([\s\S]*)<\/section>\s*$/,'$1')):'');
+      const fallbackText=!revision?.overview||statisticsOnly?comparisonFallback(fallback.replace(/^<section>\s*<h2>操作(?:总结|结论|小结)<\/h2>([\s\S]*)<\/section>\s*$/,'$1')):'';
       const thresholdNotes=revision?.overview&&!statisticsOnly?(fallback.match(/<p class="operation-(?:threshold-note|radar-threshold)">[^<]*<\/p>/g)||[]).join(''):'';
       const priorities=['P1','P2','P3'];
       const rank=item=>priorities.includes(item.priority)?priorities.indexOf(item.priority):priorities.length;
@@ -1026,16 +1024,23 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           '<p>目标 '+detail(t,nt)+'。基线 '+detail(b,nb)+'。</p></div></details>');
       }
       const measurements=observations.length?'<div class="op-secondary"><h3>补充量测</h3>'+observations.join('')+'</div>':'';
+      const showOverview=story||!items.length||revision?.show_operation_overview;
+      const paragraphs=[];
+      if(core&&focus)paragraphs.push(['jank-review',focus.text]);
+      for(const pattern of revision?.pattern_overview||[])paragraphs.push(['operation-pattern',pattern]);
+      if((!core||showOverview)&&overviewText)paragraphs.push(['operation-overview',overviewText]);
+      const overview=core&&paragraphs.length>1
+        ?'<p>'+paragraphs.map(([key,value])=>'<span data-'+key+'>'+esc(value)+'</span>').join('')+'</p>'
+        :paragraphs.map(([key,value])=>'<p data-'+key+'>'+esc(value)+'</p>').join('');
       if(core)return '<section class="op-summary op-core">'+(story?renderOperationStory(revision,null,totals):
         '<div class="op-core-heading"><h2>操作小结</h2>'+totals+'</div>')+
-        (focus?'<p data-jank-review>'+esc(focus.text)+'</p>':'')+
-        (revision.application_review_html||'')+(!story&&items.length&&!revision.show_operation_overview?patterns:overview)+thresholdNotes+
+        overview+(revision.application_review_html||'')+(showOverview?fallbackText:'')+thresholdNotes+
         (items.some(Boolean)?'<ol>'+items.join('')+'</ol>':'')+
         (focus&&otherIssues.length?'<details class="op-support" data-other-findings><summary>其他发现与量测（'+otherIssues.length+'）</summary>'+otherIssues.join('')+'</details>':
          otherIssues.length?'<div class="op-secondary"><h3>'+(items.some(Boolean)?'其他问题':'问题明细')+'</h3>'+otherIssues.join('')+'</div>':'')+
         measurements+
         background+(revision.jank_distribution_html||'')+'</section>';
-      return (revision?.operation_story?'<section class="op-summary">':'<section>')+'<h2>操作小结</h2>'+totals+(revision?.application_review_html||'')+(hasDetails&&items.length&&!revision.show_operation_overview?'':overview)+
+      return (revision?.operation_story?'<section class="op-summary">':'<section>')+'<h2>操作小结</h2>'+totals+(revision?.application_review_html||'')+(hasDetails&&items.length&&!revision.show_operation_overview?'':overview+fallbackText)+
         renderOperationStory(revision)+(items.some(Boolean)?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+measurements+
         background+(revision?.items?.some(item=>item.overview_evidence)?'':revision?.jank_distribution_html||'')+thresholdNotes+'</section>';
     }
@@ -2003,7 +2008,13 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
           }
           const saved=byId('thread_high_load')||(!data.sparse_work&&!delta&&byId('unknown_cpu_execution'));
           const fallback=!delta&&data.unscaled_running_us?.[role]?partLabel(role)+'高负载':'原因待确认';
-          add(time,[saved?.root_cause||fallback],partLabel(role)+'，'+(delta?'未对应负载变化':'未标记执行'),true,null,saved);
+          const sparse=delta&&!rest&&frame.targetLedger?.sparse_work?.[role];
+          const note=sparse?.root_cause_id==='unknown_cpu_execution'
+            ?'等效负载净变化 '+duration(ledger.breakdown_us.load[role])+'，其中已标记函数合计变化 '+
+              duration(ledger.breakdown_us.load[role]-left)+'。剩余差额无法定位到具体函数。目标帧函数覆盖率 '+
+              (sparse.coverage_ratio*100).toFixed(2)+'%。'
+            :delta?'未对应负载变化':'未标记执行';
+          add(time,[saved?.root_cause||fallback],partLabel(role)+'，'+note,true,null,saved);
         }
       };
       if(group==='load'&&!parts.some(([key])=>key==='common_parent')){
@@ -2818,12 +2829,14 @@ function durationRange(bounds){
     const fn=cause?.traceBinding?.fn||cause?.traceBinding?.workerFn;
     function loadMembers(items,side){
       if(!items?.length)return '';
-      const body=[...items].sort((a,b)=>b.load_us-a.load_us).map(m=>
+      const rows=[...items].sort((a,b)=>b.load_us-a.load_us).map(m=>
         '<tr><td>'+esc(m.name)+'</td><td>'+m.calls+'</td><td>'+(m.running_us/1000).toFixed(3)+
-        '</td><td>'+(m.load_us/1000).toFixed(3)+'</td></tr>').join('');
-      return '<details><summary>'+side+'负载明细（'+items.length+' 项）</summary><div class="table-wrap"><table class="horizontal-evidence-table">'+
+        '</td><td>'+(m.load_us/1000).toFixed(3)+'</td></tr>');
+      const table=body=>'<div class="table-wrap" style="max-height:20rem;overflow:auto"><table class="horizontal-evidence-table">'+
         '<thead><tr><th>点位或组件</th><th>调用次数</th><th>排他 Running (ms)</th><th>等效负载 (ms)</th></tr></thead><tbody>'+
-        body+'</tbody></table></div></details>';
+        body.join('')+'</tbody></table></div>';
+      return '<div class="root-cause-evidence-title">'+esc(side)+'负载明细（'+rows.length+' 项）</div>'+table(rows.slice(0,5))+
+        (rows.length>5?'<details><summary>其余 '+(rows.length-5)+' 项</summary>'+table(rows.slice(5))+'</details>':'');
     }
     const binding=cause?.traceBinding;
     const work=(binding?.workerFn||binding?.workerRemainder)?null:binding?.worker||binding?.lock?.leader||binding?.lock;
@@ -2835,7 +2848,8 @@ function durationRange(bounds){
       return loadMembers(group.load_members,label)+loadMembers(group.target_load_members,'目标帧 '+label)+
         loadMembers(group.baseline_load_members,'基线帧 '+label);
     }).join('')||'';
-    const members=loadMembers(fn?.load_members,'')+loadMembers(fn?.target_load_members,'目标帧 ')+loadMembers(fn?.baseline_load_members,'基线帧 ')+workerMembers;
+    const groups=loadMembers(fn?.load_members,'')+loadMembers(fn?.target_load_members,'目标帧 ')+loadMembers(fn?.baseline_load_members,'基线帧 ')+workerMembers;
+    const members=groups?'<details><summary>负载明细（按等效负载排序，每组先显示前 5 项）</summary>'+groups+'</details>':'';
     const builds=`${buildItems(cause?.build_items,'')}${buildItems(cause?.target_build_items,'目标帧 ')}${buildItems(cause?.baseline_build_items,'基线帧 ')}`;
     const isBuild=!!builds||cause?.root_cause_id==='harmony_custom_build'||cause?.traceBinding?.fn?.specialty==='harmony_custom_build';
     const files=isBuild?[]:savedIoObjects(cause);
@@ -3937,7 +3951,16 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       trace.removeAttribute('role');
       panel.dataset.thumbnailReady='1';
     }catch(error){
-      if(trace.isConnected)trace.textContent='无法加载 Trace 证据：'+error.message;
+      if(!trace.isConnected)return;
+      trace.textContent='无法加载 Trace 证据：'+error.message;
+      if(error.retryable){
+        const retry=document.createElement('button');
+        retry.type='button';
+        retry.className='pager-btn';
+        retry.textContent='重新加载证据';
+        retry.addEventListener('click',()=>renderFrameThumbnail(panel,item));
+        trace.append(retry);
+      }
     }
   }
   frlist?.addEventListener('click',async event=>{

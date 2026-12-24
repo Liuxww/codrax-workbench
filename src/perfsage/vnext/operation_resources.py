@@ -218,9 +218,10 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
             side = capture['side']
             owner = scope[side]
             sid = capture['source_id']
+            source = coverage.get(sid, {})
             if (owner['layer'] == 'guest' and owner['status'] == 'confirmed'
-                    and owner['application'] == application
-                    and owner['main_thread']['thread_id'] == coverage.get(sid, {}).get('application_pid')):
+                    and owner['application'] in (application, source.get('application_comm', application))
+                    and owner['main_thread']['thread_id'] == source.get('application_pid')):
                 threads[side, sid] = owner['main_thread']['thread_id']
         if threads:
             for stage in execution['stages']:
@@ -231,7 +232,8 @@ def collect(inputs, plan, flow, check, *, include_frame_evidence=True, stage_sca
                 bounds = stage.get('windows', {})
                 if not execution.get('event_scope_complete'):
                     observed = execution.get('observed_windows', {})
-                    if (stage.get('application') != application or len(threads) != 2
+                    if (len(threads) != 2 or any(stage.get('application') not in
+                            (application, coverage[sid].get('application_comm', application)) for _, sid in threads)
                             or any(sid not in observed or sid not in bounds
                                    or not observed[sid][0] <= bounds[sid][0] < bounds[sid][1] <= observed[sid][1]
                                    for _, sid in threads)):

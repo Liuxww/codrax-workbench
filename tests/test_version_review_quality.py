@@ -94,6 +94,26 @@ def test_version_repairs_only_the_invalid_issue(monkeypatch):
     assert result['items'][0]['refs']==['F0'] and result['items'][0]['claim']=='mechanism'
 
 
+def test_version_reconciles_repeated_quantity_in_overview_only(monkeypatch):
+    facts={'F1':dict(operation='启动',kind='preanalysis_root',name='锁等待',difference='8.000 ms')}
+    def answer(p):
+        if 'edits' in p:
+            assert list(p['edits'])==['0.overview']
+            assert p['edits']['0.overview']['refs']==['F1']
+            return {'0.overview':'启动时锁等待增加。'}
+        if 'draft' in p:
+            return dict(revised=None,decisions=[])
+        if 'facts' in p:
+            return dict(overview='启动时锁等待增加 8 ms。',overview_refs=['F1'],items=[
+                dict(priority='P1',title='锁等待',text='启动时锁等待增加 8.000 ms。',reason='直接证据',
+                     claim='mechanism',refs=['F1'])])
+        return dict(groups=[dict(question='等待',refs=['F1'])])
+    result=run_graph(monkeypatch,facts,[],{},answer)
+    assert result['overview']['text']=='启动时锁等待增加。'
+    assert result['items'][0]['text']=='启动时锁等待增加 8.000 ms。'
+    assert result['version_agent']['audit']['field_review']['applied']==['0.overview']
+
+
 def test_version_group_repair_rebinds_review_decisions(monkeypatch):
     facts={ref:dict(operation=label,kind='root',topic=topic)
            for ref,label,topic in [('F1','甲','lock'),('F2','乙','lock'),('F3','乙','io')]}

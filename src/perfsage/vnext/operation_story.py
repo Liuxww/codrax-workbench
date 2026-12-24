@@ -113,11 +113,11 @@ def comparison_focus(row, evidence, summary, facts, *, ranked=False):
             parts.append(f'其余 {remaining} 帧缺少直接对照')
     if baseline > len(prior):
         parts.append(f'基线另有 {baseline-len(prior)} 个丢帧未计入上述重合数')
+    covered = sum(map(len, examples.values()))
+    if covered:
+        parts[0] += f'（其中 {covered} 帧在下文列出的具体环节耗时增加）'
     text = change + '。目标丢帧中，' + '，'.join(parts) + '。'
     if delta > 0 and normal:
-        covered = sum(map(len, examples.values()))
-        if covered:
-            text += f'与正常基线相比，{covered} 个目标帧在下列环节耗时增加。'
         confirmed = set((evidence.get('comparison_ledger') or {}).get('attributed_target_frames', ()))
         attributed = len(confirmed.intersection(normal))
         if attributed:

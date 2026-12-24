@@ -50,11 +50,11 @@ BRIDGE = """
              reply.load_id!==load_id||reply.key!==keys[0]||reply.token!==token)return;
           finish();
           if(typeof reply.body==='string')resolve(reply);
-          else reject(new Error('报告证据加载失败，请刷新页面重试'));
+          else reject(Object.assign(new Error(reply.error||'报告证据加载失败，请刷新页面重试'),{retryable:reply.retryable}));
         }
         const timer=setTimeout(()=>{
           finish();
-          reject(new Error('报告证据加载超时，请重试'));
+          reject(Object.assign(new Error('报告证据加载超时，请重试'),{retryable:true}));
         },60000);
         window.addEventListener('message',receive);
         queueMicrotask(()=>{

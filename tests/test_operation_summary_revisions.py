@@ -316,6 +316,21 @@ def test_selected_comparison_records_unusable_summary_endpoint():
     assert result['operation_evidence']['operation_summary']['last_attempt']['reason_code']=='summary_endpoint_unavailable'
 
 
+def test_startup_repair_requires_original_overview_refs_and_both_sides():
+    from perfsage.vnext.operation_summary import OperationCopyRepair
+    facts=dict(F1=dict(kind='measurement',difference='8 ms'),F2=dict(kind='startup_frame_evidence',
+        sides={'target':{},'baseline':{}}))
+    answer=dict(overview='测量耗时多 8 ms。',overview_refs=['F1'],items=[])
+    with pytest.raises(ValueError,match='cite frame-prefix') as error:
+        _validate(answer,facts)
+    repair=OperationCopyRepair(answer,facts,False,str(error.value))
+    patch=dict(overview=answer['overview'],overview_refs=['F1','F2'])
+    assert _validate(repair.corrected(patch),facts)['overview']['refs']==['F1','F2']
+    assert answer['overview_refs']==['F1']
+    with pytest.raises(ValueError,match='startup references'):
+        repair.corrected(dict(patch,overview_refs=['F2']))
+
+
 def test_summary_rejects_repeating_a_measurement_from_the_overview():
     facts = dict(F1=dict(kind='measurement', target='293.217 ms', difference='+59.717 ms'))
     items = [dict(text='测量耗时 293.217 ms，差 +59.717 ms。', claim='measurement', refs=['F1'])]

@@ -571,6 +571,30 @@ def published_operation_findings_html(operations, counts, *, citations=None, sin
             ''.join(sections)+'</section>'+table)
 
 
+def _saved_findings_preview(account, rows, citations):
+    """Keep local findings scoped to operations with a verified positive delta."""
+    from html import escape
+    from .finding_evidence import operation_key
+
+    if not account or account.get('status') != 'verified':
+        return ''
+    by_id = {operation_key(row): (index, row) for index, row in enumerate(rows)}
+    leads = []
+    for change in sorted(account.get('comparable_operations', ()), key=lambda item: -item['delta']):
+        if change['delta'] <= 0 or change['operation_id'] not in by_id:
+            continue
+        titles = [source['title'] for source in citations if source.get('origin')=='operation_finding'
+                  and source['operation_id']==change['operation_id'] and source.get('title')]
+        if not titles:
+            continue
+        index, row = by_id[change['operation_id']]
+        findings = ''.join(f'<li>{escape(title)}</li>' for title in titles[:2])
+        leads.append(f'<p>{_operation_link(row,index)} 净增 {change["delta"]} 帧。</p><ul>{findings}</ul>')
+        if len(leads)==3:
+            break
+    return (''.join(leads)+'<p>以上是操作内的观测，尚未核实各项对版本净增丢帧的贡献。</p>') if leads else ''
+
+
 def _deterministic_version_summary(account, operations, summaries, *, behavior_only=False):
     """Render operation evidence when the model is disabled or unconfigured."""
     from collections import defaultdict
@@ -1121,7 +1145,8 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
                 elif not any(item['operation_findings'] for item in summaries):
                     if points := _saved_slow_points(operation_rows, citations):
                         summary.update(html=points,operation_citations=citations)
-                summary['html']=('<details class="version-scope"><summary>查看已保存的操作证据（未作版本归纳）</summary>'+
+                summary['html']=(_saved_findings_preview(account,operation_rows,citations)+
+                                 '<details class="version-scope"><summary>查看已保存的操作证据（未作版本归纳）</summary>'+
                                  summary['html']+'</details>')
                 summary['editor_receipt']=dict(status='deterministic_fallback' if error else 'deterministic')
                 summary['synthesis_reason']=composition['reason']

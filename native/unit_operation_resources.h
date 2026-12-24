@@ -6,6 +6,7 @@
 #include "cpu_frequency_tracepoints.h"
 #include "interval_sets.h"
 #include "function_load_identity.h"
+#include "package_identity.h"
 #include "resource_measurement_index.h"
 #include "unit_content_paths.h"
 #include "unit_operation_file_io.h"
@@ -553,12 +554,20 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
     auto platform=source.at("platform").text();
     if(platform.empty())platform=source.at("analysis_platform").text();
     const auto layer=platform=="guest"?"host_or_guest_unresolved":"native";
+    facts::PackageIndex packages;
+    packages.add(application);
     std::set<I> application_pids;
     for(const auto& [tid,name]:store.thread_names()) {
-        if(name!=application)continue;
-        if(const auto* pid=store.process_id(tid);pid&&*pid==tid)application_pids.insert(*pid);
+        const auto* pid=store.process_id(tid);
+        if(!pid||*pid!=tid)continue;
+        if(name.size()>facts::package_comm_length)packages.add(name);
+        if(facts::same_application(name,application))application_pids.insert(tid);
     }
-    const I app_pid=application_pids.size()==1?*application_pids.begin():-1;
+    I app_pid=application_pids.size()==1?*application_pids.begin():-1;
+    if(app_pid>0) {
+        const auto resolved=packages.resolve(application);
+        if(resolved.empty()||packages.resolve(store.thread_names().at(app_pid))!=resolved)app_pid=-1;
+    }
     analysis::ResourceMeasurementIndex index(store);
     RunnableEvidence runnable(store);
     std::unique_ptr<LifecycleFactsSource> locks;
@@ -873,9 +882,12 @@ inline Value measure(const facts::Store& store,const Value& configuration,const 
         windows.emplace_back(Object{{"id",window.at("id")},{"start_ns",lo},{"end_ns",hi},
             {"families",std::move(families)},{"frames",std::move(frames)}});
     }
-    return Object{{"schema","native-operation-resource-windows/1"},{"source_id",source.at("source_id")},
+    Object result{{"schema","native-operation-resource-windows/1"},{"source_id",source.at("source_id")},
         {"platform",platform},{"layer",layer},{"application_pid",app_pid<0?Value():Value(app_pid)},
         {"capture_coverage",captures},{"trace_integrity",integrity},{"windows",std::move(windows)}};
+    if(app_pid>0&&store.thread_names().at(app_pid)!=application)
+        result["application_comm"]=store.thread_names().at(app_pid);
+    return result;
 }
 
 inline Value compare(const Value& request,const ControlView& control) {

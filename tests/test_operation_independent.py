@@ -205,6 +205,7 @@ def test_default_comparison_explains_distinct_frames_and_folds_secondary_measure
     assert review['support_indices'] == [2,4] and len(summary['items']) == 5
     assert '6.000 ms' in review['examples'][1] and '12.000 ms' in review['examples'][3]
     assert '尚未核实哪些差异导致新增丢帧' in review['text']
+    assert '2 帧对应正常基线（其中 2 帧在下文列出的具体环节耗时增加）' in review['text']
     assert '1 帧缺少直接对照' in review['text'] and '基线另有 1 个丢帧' in review['text']
     comparison_focus(row,dict(evidence,focus_questions=[dict(id='Q1')]),summary,facts)
     assert 'jank_review' not in summary

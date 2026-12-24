@@ -49,3 +49,39 @@ assert.equal(api.reopen(incomplete),false);
 api.beginFramePage();
 assert.equal(api.reopen(panels[3]),false);
 console.log('Collapsed Trace panels reuse only completed renders on the same page and evict the oldest');
+
+require('node:test')('online Trace retry discards the failed pair and reloads the same card',async()=>{
+  const bridge=fs.readFileSync('src/perfsage/workbench/online_view.py','utf8').split('BRIDGE = """')[1].split('""".encode()')[0];
+  const reader=fs.readFileSync('static/frame_trace_evidence.js','utf8');
+  const listeners=new Set();
+  let requests=0,retry;
+  const parent={postMessage(data){
+    assert.equal(data.key,'codrax-trace-window-8');
+    assert.equal(data.extra,'codrax-trace-window-9');
+    const reply={...data,type:'perfsage.report-part-result'};
+    if(++requests===1)Object.assign(reply,{error:'HTTP 503',retryable:true});
+    else reply.body=JSON.stringify({[data.key]:{label:'4559'},[data.extra]:{label:'4201'}});
+    for(const fn of listeners)fn({source:parent,data:reply});
+  }};
+  const ctx={parent,location:{search:'?load_id=test'},URLSearchParams,setTimeout,clearTimeout,queueMicrotask,
+    document:{getElementById:()=>null,createElement:()=>({addEventListener:(_,fn)=>{retry=fn;}})},
+    window:{addEventListener:(_,fn)=>listeners.add(fn),removeEventListener:(_,fn)=>listeners.delete(fn)},
+    frSide:{value:'target'},baselineOptions:()=>[],codraxBaseline:()=>null,candidateIndex:()=>0,drawingTimeline:()=>''};
+  vm.createContext(ctx);
+  vm.runInContext(reader.slice(reader.indexOf('const lazyEvidence='),reader.indexOf('function cropStartup('))
+    .replace("if(!node)throw new Error('报告证据数据缺失');",bridge),ctx);
+  ctx.PerfSageFrameTraceEvidence={resolveEvidence:ctx.resolveEvidence,renderEvidence:v=>v.target.label+'/'+v.baseline.label};
+  vm.runInContext(source.slice(source.indexOf('  async function renderFrameThumbnail('),
+    source.indexOf("  frlist?.addEventListener('click',async event=>",source.indexOf('  async function renderFrameThumbnail('))),ctx);
+  const trace={isConnected:true,insertAdjacentHTML(){},append(){},removeAttribute(){}};
+  const panel={dataset:{},firstElementChild:trace};
+  await ctx.renderFrameThumbnail(panel,{trace_evidence:{target:{_codrax_lazy_window:'codrax-trace-window-8'},
+    baseline:{_codrax_lazy_window:'codrax-trace-window-9'}}});
+  assert.match(trace.textContent,/HTTP 503/);
+  assert.equal(panel.dataset.thumbnailReady,undefined);
+  await retry();
+  assert.equal(trace.innerHTML,'4559/4201');
+  assert.equal(panel.dataset.thumbnailReady,'1');
+  assert.equal(requests,2);
+  assert.equal(listeners.size,0);
+});

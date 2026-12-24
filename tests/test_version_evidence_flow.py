@@ -96,6 +96,21 @@ def test_finding_links_survive_order_change_but_not_replacement():
     assert 'fact' not in ir(tool)['bindings']['T7']
 
 
+def test_fallback_shows_only_bound_findings_for_verified_increase():
+    from perfsage.vnext.finding_evidence import operation_key
+    rows=[sample('启动'),sample('滑动')]
+    first,second=map(operation_key,rows)
+    account=dict(status='verified',comparable_operations=[dict(operation_id=first,delta=7),dict(operation_id=second,delta=0)])
+    citations=[dict(operation_id=first,origin='operation_finding',title='I/O 等待增加 <文件未定位>'),
+               dict(operation_id=second,origin='operation_finding',title='其他问题'),
+               dict(operation_id=first,origin='published_text',title='未经核实')]
+    preview=version._saved_findings_preview(account,rows,citations)
+    assert 'data-version-operation-row="0"' in preview and '净增 7 帧' in preview
+    assert 'I/O 等待增加 &lt;文件未定位&gt;' in preview and '尚未核实' in preview
+    assert '其他问题' not in preview and '未经核实' not in preview
+    assert not version._saved_findings_preview(dict(account,status='unverified'),rows,citations)
+
+
 def test_same_display_name_distinct_version_sources(monkeypatch):
     rows=[sample(app=app) for app in ('one','two')]
     async def request(settings,facts,prior,check,catalog):

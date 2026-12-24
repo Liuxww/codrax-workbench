@@ -11,6 +11,51 @@ from perfsage.vnext.summary_scan import SummaryFrameScans
 from test_native_parallel_1_sources_scopes import _config
 
 
+@pytest.mark.parametrize('platform', ['guest', 'aosp', 'harmony'])
+def test_resource_main_uses_unique_package_comm_per_source(tmp_path, platform):
+    from contextlib import nullcontext
+    from perfsage.vnext.resource_review import operation_review
+    app, comm = 'com.ss.android.ugc.aweme.lite', '.ugc.aweme.lite'
+    sources, bounds = {}, {}
+    scope = dict(status='confirmed')
+    for side, tid in [('target', 12), ('baseline', 18)]:
+        path = tmp_path / (side+'.ftrace')
+        path.write_text(
+            f'idle-0 (0) [000] .... 0.999: sched_switch: prev_comm=idle prev_pid=0 prev_prio=120 prev_state=R ==> next_comm={comm} next_pid={tid} next_prio=120\n'
+            f'{comm}-{tid} ({tid}) [000] .... 1.000: tracing_mark_write: B|{tid}|Layout\n'
+            f'{comm}-{tid} ({tid}) [000] .... 1.009: tracing_mark_write: E|{tid}\n'
+            f'{comm}-{tid} ({tid}) [000] .... 1.010: sched_switch: prev_comm={comm} prev_pid={tid} prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120\n',
+            encoding='utf8')
+        sources[side] = dict(source_id=side, side=side, format='text_ftrace', platform=platform, path=str(path))
+        bounds[side] = [1_000_000_000, 1_008_000_000]
+        scope[side] = dict(status='confirmed', application=comm, layer=platform, main_thread=dict(thread_id=tid))
+    inputs = SimpleNamespace(sources=sources, configuration=dict(_config(), frame_platform=platform),
+                             borrow=lambda ids, check: nullcontext(sources))
+    stage = dict(index=0, execution_id='run', windows=bounds, application=app, layer=platform)
+    execution = dict(status='comparable', execution_id='run', stages=[stage], event_scope_complete=False,
+        observed_windows=dict(bounds), behavior=dict(application_scope=scope,
+        captures=[dict(side=s, source_id=s, platform=platform) for s in sources]))
+    def measure():
+        return operation_resources.collect(inputs, None, dict(stages=[stage], executions=[execution]),
+            lambda: None, include_frame_evidence=False, application=app)
+    packet = measure()
+    assert [s['application_pid'] for s in packet['sources'].values()] == [12, 18]
+    assert {s['application_comm'] for s in packet['sources'].values()} == {comm}
+    families = packet['stages'][0]['families']
+    assert 'running_ns' in {m['metric'] for m in families['application_cpu']['shared_metrics']}
+    if platform == 'guest':
+        assert not families['system_cpu']['shared_metrics']
+        assert '仅核实客体主线程，宿主资源未知' in operation_review(packet['stages'], single=False)['limits']
+        execution['observed_windows']['baseline'] = [1_000_000_001, 1_008_000_000]
+        assert 'main_thread_id' not in measure()['stages'][0]['coverage']['target']
+        execution['observed_windows'] = bounds
+        scope['baseline']['application'] = 'other.ugc.aweme.lite'
+        assert 'main_thread_id' not in measure()['stages'][0]['coverage']['target']
+    with open(sources['target']['path'], 'a', encoding='utf8') as stream:
+        stream.write(f'{comm}-19 (19) [000] .... 1.011: tracing_mark_write: B|19|Other\n')
+    assert measure()['sources']['target']['application_pid'] is None
+
+
 def test_summary_light_scan_and_selected_window(tmp_path):
     from perfsage.vnext.operation_summary_tools import evidence_tools
 

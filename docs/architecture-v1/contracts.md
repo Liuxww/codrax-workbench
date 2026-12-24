@@ -1245,10 +1245,14 @@ group_id 查询候选，再按完整签名核验，唯一精确匹配才沿用 p
 保留覆盖该段的调度记录起止行。单侧片段仍可查，只有两侧完整才生成这两项的
 `shared_metrics`。未知时不补零，不扣减可比阶段分母，不推导工作线程、I/O 或体感。
 
-安卓与鸿蒙沿用同平台原生层比较。卓易通在完整执行范围中按来源、侧别和阶段复用
+安卓与鸿蒙沿用同平台原生层比较。三平台的资源查询均按来源匹配应用主线程，要求
+TID 等于 PID。完整包名与 15 字节 comm 经 `PackageIndex` 唯一关联且只有一个候选
+主线程时，`operation_resource_windows` 随 `application_pid` 返回名称不同的
+`application_comm`。同后缀歧义或多 PID 不准入。卓易通按来源、侧别和阶段复用
 已核实的客体应用身份，两侧主线程分别匹配本侧资源量测的 PID 且无采集丢失时，
 `operation_resource_pairs.guest_main_pair` 仅准入主线程运行与就绪等待。阶段凭证
-`main_thread_layer`、`main_thread_id` 与资源层分列，保留宿客关联未知。
+`main_thread_layer`、`main_thread_id` 与资源层分列，保留宿客关联未知。截断执行仅允许
+双侧均落在已观测窗口内且应用身份一致的共同阶段。
 主 Agent 在 `focus_coverage.gaps` 记录缺证的执行、阶段、侧别、来源和原因，
 无双侧对齐阶段时单独说明。历史报告依据原凭证，不按新规则补写。
 

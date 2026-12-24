@@ -8,6 +8,13 @@ vm.runInContext(source.slice(source.indexOf('  function groupLockEvents('),sourc
 vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),ctx);
 vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  const issueFramesByKey')),ctx);
 const ledger={duration_us:8000,totals_us:{load:8000},breakdown_us:{load:{main:8000}}};
+const sparseDelta=ctx.frameAttributionRows({targetDurationUs:153097,
+  targetLedger:{sparse_work:{main:{root_cause_id:'unknown_cpu_execution',coverage_ratio:2387/151483}}},
+  frame_attribution_difference:{status:'measured',duration_us:29889,totals_us:{load:41569},
+    breakdown_us:{load:{main:41569}},function_changes:[{role:'main',name:'lcom',delta_us:-17131,target_us:2483,baseline_us:19614}]}
+},true);
+assert.equal(sparseDelta[0].impact_us,58700);
+assert.match(sparseDelta[0].evidence,/净变化 \+41\.569 ms.*已标记函数合计变化 -17\.131 ms.*无法定位到具体函数.*1\.58%/);
 const fn={role:'main',name:'Work',calls:1,load_us:8000};
 const item={component:'<Card>',calls:2,running_us:4200,load_us:3200};
 const single=specialty=>ctx.frameAttributionRows({frame_attribution:{...ledger,functions:[
@@ -58,6 +65,16 @@ const wDelta=ctx.frameAttributionRows({frame_attribution_difference:{...workerLe
   wait_rows:{sleep:[{...groupedWorker,target_us:9000,baseline_us:1000,
     function_changes:[{name:'lcom',target_load_members:[member],baseline_load_members:[{...member,name:'Lcom/b;'}]}]}]}}},true);
 assert.match(ctx.analysisResultList(wDelta,'对比',[],true),/目标帧 lcom 负载明细.*Lcom\/a;.*基线帧 lcom 负载明细.*Lcom\/b;/s);
+const many=n=>Array.from({length:n},(_,i)=>({...member,name:'point-'+i,load_us:i}));
+const largeGroups=ctx.frameAttributionRows({frame_attribution_difference:{...workerLedger,status:'measured',
+  wait_rows:{sleep:[{...groupedWorker,target_us:9000,baseline_us:1000,
+    function_changes:[{name:'lcom',target_load_members:many(279),baseline_load_members:many(148)},
+                      {name:'lx',target_load_members:many(56)}]}]}}},true);
+const expanded=ctx.analysisResultList(largeGroups,'对比',[],true);
+assert.equal(expanded.match(/<summary>负载明细/g).length,1);
+assert.match(expanded,/目标帧 lcom 负载明细（279 项）.*point-278.*point-274.*其余 274 项.*point-273.*基线帧 lcom 负载明细（148 项）.*其余 143 项.*目标帧 lx 负载明细（56 项）.*其余 51 项/s);
+assert.equal(expanded.match(/<td>point-/g).length,483);
+assert.equal(expanded.replace(/<details><summary>其余 .*?<\/details>/gs,'').match(/<td>point-/g).length,15);
 const grouped={...fn,name:'graphics_api_work',specialty:'graphics_api_work',execution_call_indices:[11,13,17],
   execution_windows_us:[[0,5000],[5000,6500],[6500,8000]],execution_member_names:['glFinish','glFlush','glDrawArrays'],
   load_members:['glFinish','glFlush','glDrawArrays'].map((name,i)=>({name,calls:1,load_us:i?1500:5000,running_us:i?1500:5000})),

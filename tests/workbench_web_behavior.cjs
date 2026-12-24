@@ -116,6 +116,19 @@ async function checkReportPlatform() {
   assert.equal(partUrl.searchParams.get('view'),part.token);
   assert.equal(reply.body,'{"id":12}');
   assert.equal(reply.type,'perfsage.report-part-result');
+  for(const [status,message] of [[401,'登录'],[403,'无权'],[404,'找不到'],[409,'报告版本已变化'],[503,'HTTP 503']]){
+    viewer.fetch=async()=>({ok:false,status,headers:{get:()=>null}});
+    await receiveReportMessage(part);
+    assert.equal(reply.body,undefined);
+    assert(reply.error.includes(message));
+    assert.equal(reply.retryable,status===503);
+  }
+  viewer.fetch=async()=>{throw new Error('offline');};
+  await receiveReportMessage(part);
+  assert(reply.retryable&&reply.error.includes('连接中断'));
+  viewer.fetch=async()=>({ok:true,headers:{get:()=> 'json'}});
+  await receiveReportMessage({...part,bundle:true});
+  assert(reply.error.includes('格式不匹配'));
   viewer.fetch=originalFetch;
   receiveReportMessage({...switchPlatform,load_id:guestReportUrl.searchParams.get('load_id'),platform:'harmony',page:'overview'});
   const harmonyReportUrl=new URL(reportFrame.src,'http://testserver');

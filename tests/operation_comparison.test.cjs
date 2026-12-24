@@ -1160,6 +1160,18 @@ test('operation notes keep distinct examples and avoid repeating the headline',(
  assert.doesNotMatch(html,/同类问题目标涉及/);
 });
 
+test('net jank, pattern and model overview share one paragraph above the evidence',()=>{
+ const operation_summary={presentation:'evidence_details',finding_ir:{},overview:{text:'I/O 文件尚未定位。'},
+   jank_review:{text:'净增 7 帧。',support_indices:[]},pattern_overview:['高负载帧均 +76.819 ms。'],
+   show_operation_overview:true,items:[{priority:'P1',title:'主线程等待',text:'等待变长。',refs:[]}]};
+ const report=fixture([{...rows[0],operation_statistics:{html:'<body></body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
+ report.open(0);
+ const html=report.answer.srcdoc;
+ assert(html.includes('<p><span data-jank-review>净增 7 帧。</span><span data-operation-pattern>高负载帧均 +76.819 ms。</span><span data-operation-overview>I/O 文件尚未定位。</span></p>'));
+ assert.equal(html.match(/I\/O 文件尚未定位/g).length,1);
+});
+
 test('net jank keeps primary comparisons visible and folds minor findings together',()=>{
  const operation_summary={presentation:'evidence_details',finding_ir:{},overview:{text:'绘制变慢。'},
    jank_review:{text:'净增 2 帧。',support_indices:[0],examples:{1:'目标 VSync 123 对基线 456，该项增加 8 ms。'}},
