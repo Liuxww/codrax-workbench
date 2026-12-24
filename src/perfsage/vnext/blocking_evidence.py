@@ -13,11 +13,18 @@ _NAMES = dict(load='高负载', frequency_ramp='提频慢', priority_inversion='
 _ROLES = dict(main='主线程', render='渲染线程', rs_main='RS 主线程', rs_render='RS 渲染线程')
 
 
+def waiter_label(row):
+    if row.get('business_grouped'):
+        return _ROLES[row['role']]
+    return row.get('display_waiter') or row.get('waiter') or _ROLES.get(row['role'], row['role'])
+
+
 def _part(row, part, us):
     label = _NAMES.get(part, '原因待确认')
     text = f'{label} {us/1000:.3f} ms'
     if part == 'priority_inversion' and row.get('priority_pairs'):
-        pair = row['priority_pairs'][0]
+        pairs = row['priority_pairs']
+        pair = next((p for p in pairs if p.get('blocker_tid') == row.get('representative_tid')), pairs[0])
         text += f'（阻塞线程优先级 {pair["blocker_priority"]}，主线程优先级 {pair["main_priority"]}）'
     if part == 'load' and row.get('other_functions'):
         fn = row['other_functions'][0]
@@ -46,7 +53,7 @@ def wait_increases(delta):
             part = r['part'].removeprefix('blocker_')
             if part not in _NAMES:
                 continue
-            waiter = r.get('waiter') or _ROLES.get(r['role'],r['role'])
+            waiter = waiter_label(r)
             worker = r.get('display_thread_name') or r['thread_name']
             amounts = (f"目标 {r['target_us']/1000:.3f} ms，基线 {r['baseline_us']/1000:.3f} ms")
             change = '新增' if r['baseline_us']==0 else '增加'

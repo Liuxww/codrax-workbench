@@ -3,7 +3,7 @@ import json
 from functools import lru_cache
 
 
-VERSION = "card-ledger-heads/16"
+VERSION = "card-ledger-heads/17"
 
 
 @lru_cache(maxsize=1)
@@ -50,7 +50,8 @@ _SELECT_HEADS = """
         if(group==='load'&&role&&row.root_cause_id==='unknown_cpu_execution')return [['load',role,'unknown_cpu_execution']];
         if(lock)return [['lock',lock.role,...lock.lock_group]];
         if(worker){
-          const key=[group,worker.role,worker.process_name??null,worker.worker_key??worker.thread_name,worker.part];
+          const identity=worker.single_worker_key??worker.worker_key??worker.thread_name;
+          const key=[group,worker.role,worker.process_name??null,identity,worker.part];
           if(workerFn)key.push(workerFn.name);
           else if(workerRemainder)key.push(workerRemainder.root_cause_id||'unassigned');
           return [key];

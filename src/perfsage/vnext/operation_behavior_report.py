@@ -66,7 +66,7 @@ def issue_deltas(detail, new):
 
 def issue_operands(target, baseline, delta):
     """Retain the two operands of the native ledger, including equal observations."""
-    from .blocking_evidence import _NAMES, _ROLES
+    from .blocking_evidence import _NAMES, _ROLES, waiter_label
     new = delta['status']=='new_frame'
     values = {}
     def record(key, title, current, prior, detail=''):
@@ -113,8 +113,9 @@ def issue_operands(target, baseline, delta):
             mechanism = _NAMES.get(r['part'].removeprefix('blocker_'))
             if not mechanism or not r.get('thread_name'):
                 continue
-            key = (group,r['role'],r.get('process_name'),r.get('worker_key',r['thread_name']),r['part'])
-            who = r.get('display_waiter') or r.get('waiter') or _ROLES.get(r['role'],r['role'])
+            identity = r.get('single_worker_key') or r.get('worker_key', r['thread_name'])
+            key = (group,r['role'],r.get('process_name'),identity,r['part'])
+            who = waiter_label(r)
             worker = r.get('display_thread_name') or r['thread_name']
             relation = who+'被'+worker+'阻塞，'
             if r['part']=='blocker_load' and 'blocker' in r.get('load_remainders', {}):
@@ -122,7 +123,8 @@ def issue_operands(target, baseline, delta):
                     label = work_title(fn).removeprefix('高负载·')
                     if not fn.get('is_remainder'):
                         label = re.sub(r'(?:高负载|占用关键帧|耗时)$', '', label) + '高负载'
-                    record((*key,fn['name']),relation+label,
+                    representative = fn.get('display_thread_name') or worker
+                    record((*key,fn['name']),who+'被'+representative+'阻塞，'+label,
                            fn['load_us' if new else 'target_us'],0 if new else fn['baseline_us'])
                 continue
             record(key,relation+mechanism,
