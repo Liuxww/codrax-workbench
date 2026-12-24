@@ -3196,6 +3196,16 @@
       ],
       "implementation": "src/perfsage/vnext/trace_frame_analysis.py; src/perfsage/vnext/run_publication.py; static/report.js"
     },
+    "OperationForecast": {
+      "kind": "service",
+      "implementation": "src/perfsage/vnext/operation_forecast.py",
+      "members": [
+        "forecast_session owns OperationDraft tasks for fresh medium/high version-goal/14 paired runs. Low intensity never enters admission.",
+        "completed consumes released case receipts in completion order. Project native counts per report partition, admit three near 70 percent and refresh five from 80 percent. draft_limit grows by one per doubling above five distinct observed operations, independently of the shared writer pool.",
+        "Release the first answer before frame investigation finishes. match checks formal platform, operation, input_id and prepared evidence digest.",
+        "match_investigation checks the formal operation, windows, frame questions and strategy. match_revision requires the revised model input identity. Retain adopted receipts in place and clean unused directories after workers exit."
+      ]
+    },
     "CurrentOperationSummary": {
       "kind": "service",
       "members": [
@@ -5537,6 +5547,7 @@
       "id": "operation-framewise-standard-20261116",
       "title": "Current operation summary: aligned Trace intervals and shared frame results",
       "nodes": [
+        "OperationForecast",
         "CurrentOperationSummary",
         "OrdinaryTraceFrameAnalysis",
         "FramewisePlan",
@@ -5548,6 +5559,24 @@
         "TraceContextPlanner"
       ],
       "edges": [
+        [
+          "OperationForecast",
+          "CurrentOperationSummary",
+          "dependency",
+          "run first pass, investigation and revision without publishing or changing formal admission"
+        ],
+        [
+          "OperationForecast",
+          "FramewisePlan",
+          "dependency",
+          "use paired frame decisions, existing endpoint capacity and isolated investigation receipts"
+        ],
+        [
+          "OperationForecast",
+          "SummarySourceInputs",
+          "dependency",
+          "borrow released sources under shared source locks and job capacity"
+        ],
         [
           "OrdinaryTraceFrameAnalysis",
           "FramewisePlan",

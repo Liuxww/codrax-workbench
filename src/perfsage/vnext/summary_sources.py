@@ -65,7 +65,7 @@ def load_frame_catalogues(inputs, application, ranges, catalogues, check):
 
 
 class SummarySourceInputs:
-    def __init__(self, run, manifest, lifecycle=None, *, compute_admission=None):
+    def __init__(self, run, manifest, lifecycle=None, *, compute_admission=None, source_locks=None):
         self.run = Path(run)
         self.sources = {row['source_id']: row for row in manifest['sources']}
         self.configuration = manifest['config']
@@ -75,7 +75,7 @@ class SummarySourceInputs:
         # the query returns, including when a second capture shares that identity.
         self._source_keys = {sid: row.get('acquisition_ref') or row.get('acquired_ref') or row.get('path') or sid
                              for sid, row in self.sources.items()}
-        self._source_locks = {key: Lock() for key in self._source_keys.values()}
+        self._source_locks = source_locks if source_locks is not None else {key: Lock() for key in self._source_keys.values()}
         self._receipt_lock = Lock()
         self.query_pool = None
         self._query = None

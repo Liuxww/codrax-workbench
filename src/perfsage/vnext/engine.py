@@ -193,14 +193,20 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                     from .run_publication import resume_frame_investigation
                     return resume_frame_investigation(context,dict(existing,findings=rows),rows,cancelled=cancelled or (lambda:False))
                 return publish_trace(context,dict(existing,findings=rows),[],cancelled=cancelled or (lambda:False))
-        return run_trace(context.execution_input(),resume=resume,capture_case_receipt=capture_case_receipt,cancelled=cancelled,
-            load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
-                context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,
-                result_refs=context.config.get('history_result_refs'),
-                read_revision_catalog=context.catalog.selected_problem_revision_snapshot,
-                comparison_pairs=context.config.get('history_comparison_pairs')),
-            publish=partial(publish_trace,context,cancelled=cancelled or (lambda:False),
-                summarize_version=not capture_case_receipt))
+        from dataclasses import replace
+        from .operation_forecast import forecast_session
+        with forecast_session(context,cancelled,resume=resume,capture=capture_case_receipt) as forecast:
+            if forecast is not None:
+                context=replace(context,operation_forecast=forecast)
+            return run_trace(context.execution_input(),resume=resume,capture_case_receipt=capture_case_receipt,cancelled=cancelled,
+                load_history=partial(freeze_history,context.run,context.analysis_fingerprint,
+                    context.config.get('history_runs') or [],context.catalog.selected_problem_revisions,context.publication_guard,
+                    result_refs=context.config.get('history_result_refs'),
+                    read_revision_catalog=context.catalog.selected_problem_revision_snapshot,
+                    comparison_pairs=context.config.get('history_comparison_pairs')),
+                publish=partial(publish_trace,context,cancelled=cancelled or (lambda:False),
+                    summarize_version=not capture_case_receipt),
+                **({'forecast':forecast} if forecast is not None else {}))
     except NativeUnitCancelled as exc:
         raise AnalysisCancelled(str(exc)) from exc
 

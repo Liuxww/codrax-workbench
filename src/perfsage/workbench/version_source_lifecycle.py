@@ -2,7 +2,7 @@
 from .case_selection import selected_cases
 import json
 import logging
-from contextlib import ExitStack
+from contextlib import ExitStack,contextmanager
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event,Lock
@@ -267,6 +267,26 @@ class VersionSourceLifecycle:
             self.done+=1
             self.progress('download',downloaded_files=self.done,total_files=len(self.objects))
         return actual
+
+    @contextmanager
+    def summary_view(self,sources,stop):
+        """Borrow this job's pool and disk budget without touching batch progress or prefetch."""
+        from copy import copy
+        view=copy(self)
+        view.prefetcher=None
+        view.cancelled=lambda:stop.is_set() or self.cancelled()
+        view.download_bytes=view.released_bytes=0
+        view.progress=lambda *args,**kwargs:None
+        view.objects={ref:dict(self.objects[ref]) for item in sources if (ref:=item.get('acquisition_ref'))}
+        try:
+            yield view
+        finally:
+            with self.lock:
+                self.download_bytes+=view.download_bytes
+                self.released_bytes+=view.released_bytes
+            logging.getLogger(__name__).info(
+                'stage=operation_forecast status=downloads job=%s downloaded_bytes=%d released_input_bytes=%d',
+                self.job['id'],view.download_bytes,view.released_bytes)
 
     def acquire(self,sources,check):
         if self.prefetcher is not None and self.prefetcher.contains(sources):

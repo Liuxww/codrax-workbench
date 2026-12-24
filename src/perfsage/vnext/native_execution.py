@@ -52,7 +52,7 @@ def _request(manifest, unit_id, fingerprint, implementation, *, kind='trace', ro
 
 def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=None,
                   parallel=True,can_admit=None,on_unit=None,on_checkpoint=None,stage_metrics=None,checkpoint_stream=False,marker_profiles=None,
-                  compute_admission=None):
+                  compute_admission=None,forecast=None):
     from .case_scheduler import prepared_batches
     from ..runtime_storage import run_storage
     # Operator-owned IO concurrency, independent of CPU/download leases.
@@ -410,6 +410,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     with reacquire(maximum=1) if reacquire is not None else nullcontext(1) as projection_slots:
                         with compute(projection_slots), timing.phase('frame_card_projection',request['unit_identity'],projection_slots,len(request['manifest']['sources'])):
                             outcome=prepare(outcome,request['manifest'])
+                            if forecast is not None:
+                                working['forecast_rows']=forecast.project(outcome['analysis'])
                             # Path-only version plans have no digest. Publish the original download
                             # receipt with the source, leaving the frozen plan and checkpoint key intact.
                             downloads={s['source_id']:s['sha256'] for s in working['sources']
@@ -594,6 +596,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         def retire_sources(job):
             if prefetch is not None:prefetch.release(job)
             if shared_prefetch is not None and shared_prefetch.contains_job(job):shared_prefetch.release(job)
+            if forecast is not None and 'forecast_result' in job:
+                forecast.completed(order[id(job)],*job.pop('forecast_result'))
         # Spend a bulk lease on independent units before nested source loading.
         # Most unit stages run on the calling thread; reserving four workers
         # throughout execute limited a 32-worker batch to eight such stages.
@@ -626,6 +630,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         try:
             for job,working in completed:
                 check();completed_references[order[id(job)]]=working['reference']
+                if forecast is not None:
+                    # The scheduler retires the source lease after yielding this result.
+                    job['forecast_result']=(working['reference'],working.get('forecast_rows'))
                 if stage_metrics is not None:completed_metrics[order[id(job)]]=working['stage_metric']
                 append_event(run,run_id=working['manifest']['run_id'],stage=stage,status='completed',
                              finished=len(completed_references),total=len(jobs),unit_identity=working['unit_id'])
@@ -707,7 +714,7 @@ def _close_findings(result):
     if close:close()
 
 
-def run_trace(context, *, load_history, publish, resume=False, capture_case_receipt=False,cancelled=None):
+def run_trace(context, *, load_history, publish, resume=False, capture_case_receipt=False,cancelled=None,forecast=None):
     """Finalize each case natively, then publish its completed frame records."""
     from .case_batches import source_batches, batch_metrics
     from .importer import partition_parse_sources
@@ -812,9 +819,13 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                 jobs.append(job)
 
             stage_metrics=list(planning_metrics)
+            predicting=forecast is not None and forecast.start(batches,implementation)
             references=_execute_jobs(run,jobs,context.config,context.workers,context.publication_guard,
                 lambda: (check_compute() or False),resume=resume,lifecycle=context.source_lifecycle,
-                parallel=manifest.get('cache_scope')=='run',can_admit=lambda:sample_memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True,marker_profiles=collect_markers,**compute_options)
+                parallel=manifest.get('cache_scope')=='run',can_admit=lambda:sample_memory_headroom(context.run,context.workers),stage_metrics=stage_metrics,checkpoint_stream=True,marker_profiles=collect_markers,
+                **({'forecast':forecast} if predicting else {}),**compute_options)
+            if predicting:
+                forecast.end_preanalysis()
             check_compute.finish()
         except DeliveryCutoffReached as stop:
             check()

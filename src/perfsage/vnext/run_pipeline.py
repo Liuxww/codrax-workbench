@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Protocol, TYPE_CHECKING
 if TYPE_CHECKING:
     from .source_lifecycle import BatchSourceLifecycle
+    from .operation_forecast import OperationForecast
 
 
 class RunCatalog(Protocol):
@@ -56,6 +57,7 @@ class AnalysisContext:
     compute_admission: Optional[ComputeAdmission] = field(default=None,repr=False,compare=False)
 
     report_platform: Optional[str] = None
+    operation_forecast: Optional['OperationForecast'] = field(default=None,repr=False,compare=False)
 
     def execution_input(self):
         """Borrow frozen input and execution resources, without exposing Catalog."""

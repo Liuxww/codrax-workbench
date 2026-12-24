@@ -13,10 +13,15 @@ from perfsage.vnext.configuration import load_configuration
 
 
 @pytest.mark.parametrize('same_case,resume,paired,cpu,downloads',[
-    (False,False,False,2,2),(True,False,False,2,2),(False,True,False,2,2),(True,False,True,2,2),
+    (False,False,False,2,2),(True,False,False,2,2),(False,'retained',False,2,2),
+    (False,'immediate',False,2,2),(True,False,True,2,2),
     (True,False,False,1,4)])
 def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_committed_raw(tmp_path,local_tool,download_server,monkeypatch,same_case,resume,paired,cpu,downloads):
     import test_workbench_version_paths
+    if resume=='retained':
+        monkeypatch.setenv('CODRAX_TRACE_RECOVERY_HOURS','72')
+    elif resume=='immediate':
+        monkeypatch.delenv('CODRAX_TRACE_RECOVERY_HOURS',raising=False)
     payload=TRACE.replace(b'demo-10',b'com.example.app-10').replace(b'|doFrame',b'|Choreographer#doFrame 123').replace(b'1.020001',b'1.080001')
     monkeypatch.setattr(test_workbench_version_paths,'TRACE',payload)
     state,url=download_server;configure_paths(local_tool,url)
@@ -37,7 +42,7 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
     if not external:
         catalog_script=catalog_script.replace("path_prefix='capture/')","path_prefix='capture/',size="+str(len(payload))+",sha256="+repr(hashlib.sha256(payload).hexdigest())+")")
     script.write_text(catalog_script)
-    app,client,headers,base=service(tmp_path.parent/('vp'+str(int(same_case))+str(int(resume))+str(int(paired))+
+    app,client,headers,base=service(tmp_path.parent/('vp'+str(int(same_case))+str(resume)[0]+str(int(paired))+
                                   '-'+str(cpu)+'-'+str(downloads)),local_tool)
     storage={}
     if external:
@@ -57,8 +62,12 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
     assert not any(path.endswith('.ftrace') for path in state['calls'])
     # After preparation, registration/import must never hash an analysis input.
     from perfsage.vnext import window_tasks,importer
-    # Bind the version summary's own digest before instrumenting Trace import.
+    # Bind generated evidence digest readers before instrumenting Trace import.
     import perfsage.vnext.version_summary
+    import perfsage.vnext.operation_agent_summary
+    import perfsage.vnext.operation_forecast
+    import perfsage.vnext.summary_framewise
+    import perfsage.vnext.summary_codrax
     from perfsage.workbench import artifacts
     registrations=[]
     publish=artifacts.publish_job
@@ -140,7 +149,14 @@ def test_real_pipeline_bounds_case_prefetch_parallel_download_and_deletes_commit
     assert 'operation_frame_observations' not in analysis
     assert {tool:(int(tool.with_suffix('.calls').read_text()) if tool.with_suffix('.calls').exists() else 0) for tool in tools}==calls
     assert len(analysis['findings'])>=2
-    assert len([path for path in state['calls'] if path.endswith('.ftrace')])==count
+    downloads_seen=[path for path in state['calls'] if path.endswith('.ftrace')]
+    if resume=='immediate':
+        # Only the failed batch needs another transfer. The committed case
+        # recovers from its completed frame results even after raw cleanup.
+        assert sorted(downloads_seen)==['/files/capture/camera_01/hitrace/b.ftrace']*2+[
+            '/files/capture/music_01/hitrace/a.ftrace']
+    else:
+        assert len(downloads_seen)==count
     if paired or external:
         verify_released_frame(app.state.store,job,analysis,state,'baseline' if paired else 'target',monkeypatch)
 

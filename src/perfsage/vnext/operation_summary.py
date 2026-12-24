@@ -2623,7 +2623,7 @@ def unavailable_operation_summary(row, attempt, *, has_baseline):
 
 
 def compose_operation_summary(row, settings, check, *, has_baseline, investigation=None, source_inputs=None, execution_coverage=None,
-                              force=False, request_observer=None, prepared_input=None):
+                              force=False, request_observer=None, prepared_input=None, predicted=None):
     from .summary_agent import request_report_json
     from .summary_llm import InvalidSummaryResponse
 
@@ -2645,6 +2645,10 @@ def compose_operation_summary(row, settings, check, *, has_baseline, investigati
     identity = prepared['input_id']
     if not force and existing.get('input_id') == identity:
         return row
+    if predicted is not None and not force:
+        summary = predicted(identity)
+        if summary is not None:
+            return dict(row, operation_evidence=dict(evidence, operation_summary=summary))
     payload = prepared['payload']
     facts, phase, coverage = (payload[key] for key in ('facts', 'phase', 'investigation'))
     single_story = prepared['single_story']

@@ -359,7 +359,7 @@ def _analysis(report,directory):
 
 
 def _run(context,operation,path,count,config,stopped,scans=None,investigations=None,on_progress=None,saved_investigation=None,
-         representative_targets=frozenset(),decision_row=None,frame_manifest=None):
+         representative_targets=frozenset(),decision_row=None,frame_manifest=None,draft=None):
     check=lambda:check_cancelled(stopped)
     check();checksum=digest(path)
     has_baseline=operation.get('has_baseline',True)
@@ -416,7 +416,26 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
         policy=policy_identity(comparison=has_baseline and not framewise),
         **(dict(strategy=strategy) if strategy else {}),
         investigation=investigations.identity() if investigations is not None else None))
-    directory=operation_artifact_directory(path.parent,operation,identity);directory.mkdir(parents=True,exist_ok=True)
+    forecast=getattr(context,'operation_forecast',None)
+    key=operation['operation_id']
+    if draft is not None or (forecast and (context.report_platform,key) in forecast.reused):
+        # Paired representative frames only affect scheduling order. The evidence,
+        # operation windows and questions used for frame decisions must all match.
+        evidence=decision_row['operation_evidence']
+        follow=evidence.get('frame_followup') or {}
+        investigation_id=stable_id('forecast-investigation',(
+            identity,{k:v for k,v in operation.items() if k!='rank'},
+            follow.get('reads',0),[{k:v for k,v in q.items() if k!='elapsed_ms'} for q in follow.get('questions',())],
+            evidence['operation_summary']['input_id']))
+        if draft is None:
+            if predicted:=forecast.match_investigation(context.report_platform,key,investigation_id):
+                check()
+                return predicted
+    if draft is not None:
+        directory=draft.begin(context,investigation_id)
+        LOG.warning('stage=operation_forecast status=deep_started op=%s platform=%s',key,context.report_platform)
+    else:
+        directory=operation_artifact_directory(path.parent,operation,identity);directory.mkdir(parents=True,exist_ok=True)
     marker=directory/'completed.json';frozen=directory/'input.jsonl'
     if frozen.exists() and digest(frozen)!=checksum:raise ValueError('operation frozen input changed')
     os.replace(str(path),str(frozen))
@@ -626,8 +645,10 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
                 context.manifest['config'].get('summary_architecture')==ARCHITECTURE and
                 result.get('kind')!='fence-gap'):
             from .summary_sources import SummarySourceInputs
+            forecast=getattr(context,'operation_forecast',None)
             inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
-                compute_admission=getattr(context,'compute_admission',None))
+                compute_admission=getattr(context,'compute_admission',None),
+                **({'source_locks':forecast.source_locks} if forecast else {}))
             # In automatic mode the publisher has already partitioned results.
             # The original manifest still says auto, not the observed report layer.
             platform=getattr(context,'report_platform',None)
@@ -1318,7 +1339,7 @@ def recover_frame_questions(row, key, inputs, check, limit):
 
 
 def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,source_inputs=None,resume_investigation=False,
-                   recovery=None):
+                   recovery=None,draft=None):
     from .operation_summary import compose_operation_summary
 
     if not version_summary._eligible(context.manifest,result) or result.get('kind')=='fence-gap':
@@ -1329,7 +1350,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     selected=select(result['overview'],has_baseline=has_baseline,
         intensity=context.manifest.get('config',{}).get('analysis_intensity','medium'))
     base=dict(result,overview=_clean(result['overview']))
-    version_requested=version_summary._version_scope(context.manifest)
+    version_requested=draft is None and version_summary._version_scope(context.manifest)
     from .summary_framewise import ARCHITECTURE
     framewise=context.manifest.get('config',{}).get('summary_architecture')==ARCHITECTURE
     operations=select(base['overview'],has_baseline=has_baseline,statistics_only=True) if framewise else []
@@ -1348,16 +1369,22 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     def stopped():return stop.is_set() or cancelled() or cancellation_requested(context.run)
     check=lambda:check_cancelled(stopped)
     staged_comparison=has_baseline and framewise
+    forecast=getattr(context,'operation_forecast',None)
     top_five=({op['operation_id'] for op in selected[:5]}
               if staged_comparison and not context.manifest['config'].get('analysis_parent') else set())
     focus=None
     custom=bool(context.manifest['config'].get('analysis_intent_id'))
-    if staged_comparison and (custom or (version_requested and context.manifest['config'].get('workbench_agent_policy'))):
+    if staged_comparison and (draft is not None or custom or (version_requested and context.manifest['config'].get('workbench_agent_policy'))):
         from . import analysis_focus
         receipt_key='analysis_focus' if custom else 'main_agent'
-        focus,selected=analysis_focus.plan(context,config,operations,selected,check,
-            result['overview'].get(receipt_key) if resume_investigation else None,
-            problem_groups=result['overview'].get('version_problem_groups'))
+        if draft is not None:
+            # Hypothesis only. The real planner still sees the entire catalogue.
+            focus=dict(custom=False,goal='comparison',questions=[],review_after_investigation=True,policy=context.config['workbench_agent_policy'],
+                       directions={op['operation_id']:'regression' for op in selected})
+        else:
+            focus,selected=analysis_focus.plan(context,config,operations,selected,check,
+                result['overview'].get(receipt_key) if resume_investigation else None,
+                problem_groups=result['overview'].get('version_problem_groups'))
         base['overview'][receipt_key]=focus
         for op in selected:
             if questions:=analysis_focus.questions_for(focus,op['operation_id']):
@@ -1386,7 +1413,9 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     # Later selections cannot change the staged facts on resume. _run binds the
     # final questions separately in the investigation strategy and request.
     staged_inputs=operations if focus and focus.get('review_after_investigation') else inputs.values()
-    if version_requested:
+    if draft is not None:
+        paths=_prepare(context,base,staged_inputs,check,root=draft.scratch,**prepare_options)
+    elif version_requested:
         paths,version_facts=_prepare(context,base,staged_inputs,check,include_version=True,**prepare_options)
     else:
         paths=_prepare(context,base,staged_inputs,check,**prepare_options);version_facts=None
@@ -1395,6 +1424,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     if staged_comparison:
         from .operation_execution_flow import has_reference_windows, operation_trace_comparable
         identities=set(paired)
+        if forecast is not None:
+            forecast.selected(context.report_platform,top_five,identities)
         snapshot=result if saved_quick_summary else _attach_statistics(context,base,operations,paths,check,investigate=True,
             allow_trace=False,source_inputs=source_inputs,behavior_only=True,behavior_operations=identities,
             application_settings=config,html_operations=identities)
@@ -1482,11 +1513,23 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 options.update(source_inputs=source_inputs, prepared_input=paths[key][0])
             elif (focus or {}).get('policy') in ('version-goal/13','version-goal/14'):
                 options['source_inputs'] = source_inputs
+            if forecast is not None and (context.report_platform,key) in forecast.tasks:
+                options['predicted']=lambda identity:forecast.match(context.report_platform,key,identity,paths[key][0])
             row=compose_operation_summary(row,config,check,has_baseline=True,
                 execution_coverage=overview.get('operation_execution_coverage'), **options)
             return analysis_focus.link_findings(row,config,check) if focus and custom else row
         saved_selection=identities.copy() if saved_quick_summary else set()
         rows=map_operation_rows(comparison.get('rows',()),edit_selected,candidates=len(identities),phase='first')
+        if draft is not None:
+            row,=rows
+            key=selected[0]['operation_id']
+            summary=(row.get('operation_evidence') or {}).get('operation_summary') or {}
+            if summary.get('last_attempt',{}).get('status')!='succeeded':
+                return
+            draft.first.set_result((summary,digest(paths[key][0])))
+            LOG.warning('stage=operation_forecast status=ready op=%s platform=%s elapsed_s=%.3f',
+                        key,context.report_platform,monotonic()-draft.started)
+            check()
         recovery['operation_comparison']['rows']=rows
         def available_flows(candidates):
             flows={}
@@ -1541,7 +1584,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 if queries and all(not observations(row,q)[1] for q in queries):
                     resolved.append(key)
             focus=dict(focus,statistics_only=resolved)
-        if focus and enabled and not saved_quick_summary and (
+        if draft is None and focus and enabled and not saved_quick_summary and (
                 'operation_limit' in focus or (not custom and eligible_flows)):
             focus=analysis_focus.refine(focus,rows,config,check,eligible=eligible_flows)
             if extra:=focus.get('added'):
@@ -1574,7 +1617,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             overview.update(version_execution_account=account,agent_version_summary=summary)
         overview['operation_summary_completed_stages']=COMPARISON_SUMMARY_STAGES
         recovery['operation_summary_completed_stages']=COMPARISON_SUMMARY_STAGES
-        if focus:
+        if draft is None and focus:
             # This snapshot precedes both admission and version synthesis.
             analysis_focus.publish(overview,focus,final=focus.get('policy') not in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14') and not (eligible_flows and enabled))
         snapshot=dict(snapshot,overview=overview)
@@ -1630,7 +1673,13 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 admitted.append(dict(operation,execution_flow=flow,focused_investigation=True,
                     **(dict(single_frame_only=True) if flow is None else {})))
         selected=admitted
+        if forecast:
+            deep={op['operation_id'] for op in selected}
+            for (platform,key),item in forecast.tasks.items():
+                if platform==context.report_platform and (key not in deep or (platform,key) not in forecast.reused):
+                    item.stop.set()
         if not selected or not (configuration.get('codrax') or {}).get('executables'):
+            if draft is not None:return
             if focus:
                 analysis_focus.publish(base['overview'],focus,final=True)
             if focused_summary:
@@ -1708,6 +1757,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                     frame_manifest=investigation_manifest(context.manifest,result)
                 kwargs['frame_manifest']=frame_manifest
             if decisions:kwargs['decision_row']=decision_rows[operation['operation_id']]
+            if draft is not None:kwargs['draft']=draft
             if resume_investigation or staged_comparison:
                 kwargs['saved_investigation']=saved_analyses[operation['operation_id']]
             futures[pool.submit(_run,context,operation,path,count,config,stopped,scans,investigations,**kwargs)]=operation
@@ -1741,6 +1791,13 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
 
         def revise(row,identity,receipt):
             check()
+            if draft is not None:
+                if (receipt.get('status')!='succeeded' or receipt.get('synthesis_status','complete')!='complete'
+                        or receipt.get('generation_in_progress')):
+                    return row
+                draft.analysis=receipt
+                LOG.warning('stage=operation_forecast status=deep_ready op=%s platform=%s elapsed_s=%.3f',
+                            identity,context.report_platform,monotonic()-draft.started)
             row=_attach_analysis(row,receipt,ranks[identity])
             analysis=row['agent_analysis']
             if focus and focus.get('policy') in ('version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
@@ -1754,9 +1811,18 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 evidence = row['operation_evidence']
                 review = with_paired_evidence(evidence['resource_review'], analysis, identity)
                 row = dict(row, operation_evidence=dict(evidence, resource_review=review))
+            options={}
+            if forecast and (context.report_platform,identity) in forecast.reused:
+                options['predicted']=lambda input_id:forecast.match_revision(context.report_platform,identity,input_id)
             row=compose_operation_summary(row, config, check, has_baseline=True, investigation=analysis,
                                           execution_coverage=overview.get('operation_execution_coverage'),
-                                          source_inputs=scans.source_inputs)
+                                          source_inputs=scans.source_inputs,**options)
+            if draft is not None:
+                revision=row['operation_evidence']['operation_summary']
+                if revision.get('phase')=='revised' and revision.get('last_attempt',{}).get('status')=='succeeded':
+                    draft.revision=revision
+                    LOG.warning('stage=operation_forecast status=revised_ready op=%s platform=%s elapsed_s=%.3f',
+                                identity,context.report_platform,monotonic()-draft.started)
             if focus and custom:
                 row=analysis_focus.link_findings(row,config,check)
             if ranked:=rank_investigations(analysis.get('frame_comparisons') or (),compare=True):
@@ -1784,6 +1850,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             combined=_attach(base,selected,analyses,revise=framewise)
         if staged_comparison:
             combined=investigate_and_revise(pending,revision_only)
+            if draft is not None:return
             adaptive=(focus or {}).get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14')
             review_next=not post or (adaptive and post.get('admitted') and not focus.get('final'))
             while focus and focus.get('review_after_investigation') and focus['status']=='planned' and review_next:
