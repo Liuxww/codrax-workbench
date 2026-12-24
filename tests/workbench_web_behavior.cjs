@@ -382,6 +382,18 @@ async function main() {
   assert.equal(run("jobStatus({status:'completed',progress:{execution_progress:{stage:'summary_finalization'}}})"),'已完成');
   run('registrationForm(true)');assert.equal(get('login-form').hidden,true);
   run('registrationForm(false)');assert.equal(get('login-form').hidden,false);
+  const beforeLoginRoute=route;
+  route=async()=>({status:401,body:{error_code:'invalid_credentials'}});
+  get('login-username').value='personal';get('login-password').value='typed-password';
+  const submitLogin=submitter=>get('login-form').listeners.submit({preventDefault(){},target:get('login-form'),submitter});
+  await submitLogin(get('default-login'));
+  assert.equal(calls.at(-1).path,'/login');
+  assert.deepEqual(JSON.parse(calls.at(-1).body),{username:'guest',password:'guest123'});
+  assert.match(get('notice').textContent,/默认账号不可用/);
+  await submitLogin();
+  assert.deepEqual(JSON.parse(calls.at(-1).body),{username:'personal',password:'typed-password'});
+  assert.match(get('notice').textContent,/用户名或密码不正确/);
+  route=beforeLoginRoute;
   run("state.user={id:'me',admin:false};state.datasets=[{id:'other',creator:'someone',creator_name:'同事',status:'ready'}];renderDatasetManager()");
   assert.match(text(get('data-manager')),/同事/);
   assert.doesNotMatch(text(get('data-manager')),/删除/);
