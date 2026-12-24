@@ -1061,7 +1061,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
             notice=selection_notice(initial_report,initial_resources)
             if notice:await events.put(dict(type='status',phase='selecting_frame',message=notice))
             if configuration['mcp_servers'] and not frame_scope['frame'].get('cause_scope'):
-                await events.put(dict(type='result',result=references.finish('报告未保存该帧原根因的事件绑定，无法核验深入方向；请补建索引或指定已保存的根因，本轮未启动MCP。')))
+                await events.put(dict(type='result',result=references.finish('报告未保存该帧原根因的事件绑定，无法核验深入方向。可指定已保存的根因，本轮未启动MCP。')))
                 return
             if configuration['mcp_servers'] and frame_scope['frame'].get('cause_scope'):
                 from .agent_evidence import EvidenceGate
@@ -1149,8 +1149,8 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                   '回答只保留正文中的简短引用编号，不在末尾附加“任务ID · 报告摘录”、来源清单或展开重复原文。'
                   '工具索引truncated=true时不得声称查全；补充证据按工具返回的来源标注，不编造本地报告引用。'
                   '帧/线程/时间窗查询使用read_report.filters；vsync_id是原始VSYNC整数，唯一匹配后直接使用observations中的线程、来源和原始半开纳秒窗，不让用户重复提供线程。多条匹配才澄清，不能只取第一条。'
-                  '使用原始observation_id和thread_id，不把展示序号猜成帧ID；旧索引未保存vsync ID时需离线补建，不从根因名称或函数名称猜帧号。'
-                  '分页返回next_after时可继续查询，未保存记录不等于Trace中不存在；index_required时说明需离线补建索引。'
+                  '使用原始observation_id和thread_id，不把展示序号猜成帧ID；旧索引未保存vsync ID时不从根因名称或函数名称猜帧号。'
+                  '分页返回next_after时可继续查询，未保存记录不等于Trace中不存在。索引缺失或版本较旧时根据已核验的帧卡和报告原文回答，说明证据缺口，不要求用户重建索引。'
                   '模式=' + mode + '。' + ('按需组合任务查询、进度、统计与报告读取。查询无需准备操作。仅用户要求操作工作台、创建或变更任务时，最后调用 prepare_task，由服务端按原话生成建议，等待界面确认。不得声称已执行。' if mode=='task' and harness
                   else '任务操作请求必须调用prepare_task，操作仍需界面确认。' if mode == 'task'
                   else '用户要在当前报告抽查一个机制。用 read_report 一次，question 仅填最有区分度的报告证据词和同义事件名，如“锁竞争 monitor contention futex”，不传 after 或帧号。只使用返回的 frame_candidates。优先选有机制线索的帧；若 sample_basis 为 exploratory，说明未命中机制线索，从有限候选中选较长的异常帧探索。原因待确认、耗时长或 Sleeping 都不能证实等锁。保留原机制的每项待验证条件，一次调用 request_frame_investigation；候选为空时说明证据不足。' if mechanism_sample

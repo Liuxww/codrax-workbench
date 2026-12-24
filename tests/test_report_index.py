@@ -1,6 +1,7 @@
 """Offline large-report index and saved frame/thread queries, without Trace data."""
 import hashlib
 import json
+import os
 import threading
 import time
 
@@ -388,6 +389,82 @@ def test_saved_frame_thread_windows_pagination_and_missing_facts(reports,monkeyp
         source.write_text('changed',encoding='utf8')
         with pytest.raises(WorkbenchError,match='artifact_changed'):query.read(job,'变化',filters={'thread_id':7})
     finally:query.close()
+
+
+@pytest.mark.parametrize('section',['report','harmony','guest'])
+def test_historical_card_recovers_unchanged_files_without_reindex(reports,monkeypatch,section):
+    from contextlib import closing
+    from perfsage.workbench import artifacts, report_index
+    from perfsage.workbench.report_frame_table import card_reference
+    from perfsage.workbench.storage import Store
+    from test_report_frame_table import card,html
+    app,_,_,project,*_=reports
+    store=app.state.store
+    job,path=publish(store,project,'d',html([dict(card(10,3),frame_key='frame-2')],section))
+    source=saved_findings(store,project,job)
+    index=backfill(store,job)
+    key=card_reference(artifacts._digest(path),section,'target',0)
+    with closing(ReportQuerySession(store,lambda *_:None)) as session:
+        initial=session.read(job,'这帧',key)
+        filters=dict(after=-1,**initial['frame_filters'])
+        expected=session.read(job,'证据',filters=filters)
+        assert expected['excerpts']
+    before=index.read_bytes()
+    # A move can preserve both the timestamp and the content of the SQLite file.
+    with store.db(write=True) as db:
+        if section=='guest':
+            db.execute('DELETE FROM report_indexes')
+        else:
+            saved=json.loads(db.execute('SELECT identities FROM report_indexes').fetchone()[0])
+            saved[NAME][1]+=1
+            db.execute('UPDATE report_indexes SET identities=?',(json.dumps(saved),))
+    for item in (path,source):
+        stat=item.stat()
+        os.utime(item,ns=(stat.st_atime_ns,stat.st_mtime_ns+2_000_000_000))
+    monkeypatch.setattr(report_index,'build',lambda *a,**kw:pytest.fail('rebuilt index'))
+    for _ in range(2):
+        with closing(ReportQuerySession(store,lambda *_:None)) as session:
+            assert session.read(job,'这帧',key)==initial
+            assert session.read(job,'证据',filters=filters)==expected
+        with store.db() as db:
+            assert json.loads(db.execute('SELECT identities FROM report_indexes').fetchone()[0])==report_index.seal(
+                {'report.html':path,'analysis.json':source,NAME:index})
+        store=Store(store.root)
+        monkeypatch.setattr(artifacts,'_digest',lambda *a,**kw:pytest.fail('hashed again'))
+    assert index.read_bytes()==before
+
+
+def test_cancelled_reverification_does_not_update_index_receipt(reports):
+    from perfsage.workbench.report_index import query_published
+    app,_,_,_,job,_,_=reports
+    store=app.state.store
+    index=backfill(store,job)
+    with store.db() as db:
+        report=db.execute("SELECT * FROM artifacts WHERE name='report.html' AND job_id=?",(job,)).fetchone()
+        before=db.execute('SELECT identities FROM report_indexes').fetchone()[0]
+    stat=index.stat()
+    os.utime(index,ns=(stat.st_atime_ns,stat.st_mtime_ns+2_000_000_000))
+    with pytest.raises(WorkbenchError,match='cancelled'):
+        query_published(store,dict(id=job,project_id=report['project_id']),report,'布局',cancelled=lambda:True)
+    with store.db() as db:
+        assert db.execute('SELECT identities FROM report_indexes').fetchone()[0]==before
+
+
+def test_index_rejects_same_size_tampering_without_updating_receipt(reports):
+    app,_,_,_,job,_,_=reports
+    store=app.state.store
+    index=backfill(store,job)
+    with store.db() as db:
+        before=db.execute('SELECT identities FROM report_indexes').fetchone()[0]
+    stat=index.stat()
+    with index.open('r+b') as stream:stream.write(b'X')
+    os.utime(index,ns=(stat.st_atime_ns,stat.st_mtime_ns+2_000_000_000))
+    query=ReportQuerySession(store,lambda *_:None)
+    try:
+        with pytest.raises(WorkbenchError,match='artifact_changed'):query.read(job,'布局')
+    finally:query.close()
+    with store.db() as db:
+        assert db.execute('SELECT identities FROM report_indexes').fetchone()[0]==before
 
 
 def test_index_identity_authorization_cancel_and_explicit_legacy_upgrade(reports):

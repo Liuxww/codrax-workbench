@@ -103,7 +103,11 @@ class ReportQuerySession:
         except FileNotFoundError:return dict(status='missing',job_id=job_id,excerpts=[])
         identity=(artifact['id'],artifact['sha256'],str(path),stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
         if job_id in self.reports and self.reports[job_id]['identity']!=identity:
-            raise WorkbenchError('artifact_changed',409)
+            if self.reports[job_id]['identity'][:3]!=identity[:3]:
+                raise WorkbenchError('artifact_changed',409)
+            from .artifact_reads import verify_content
+            verify_content(self.store,artifact,path,[stat.st_dev,stat.st_ino,*identity[3:]],self.cancelled.is_set)
+            self.reports[job_id]['identity']=identity
         if job_id not in self.reports and len(self.reports)>=2:
             return dict(status='budget_exceeded',job_id=job_id,excerpts=[],message='本轮最多查询两份报告，请分轮查询。')
         if trace_frames is not None:
@@ -119,7 +123,7 @@ class ReportQuerySession:
             from .artifact_reads import verified_file
             from .report_document import read_document
             self.reports.setdefault(job_id,dict(identity=identity))
-            path,stamp=verified_file(self.store,artifact)
+            path,stamp=verified_file(self.store,artifact,cancelled=self.cancelled.is_set)
             # Concurrent tool calls can reopen the same pinned card. Reuse only its
             # parsed excerpt after authorization and revision checks, never the grant.
             pinned=reference and reference['card'] and document is None
@@ -211,7 +215,7 @@ class ReportQuerySession:
                           else overview[:12]+indexed['excerpts'])
                     indexed['excerpts']=[dict(row,reference=i) for i,row in enumerate(rows[:24],1)]
                 else:
-                    indexed['message']='旧报告索引缺少任务总览，报告超过本轮读取预算，可离线补建报告索引以查询总结。'
+                    indexed['message']='旧报告索引缺少任务总览，报告超过本轮读取预算，无法确认完整总结。'
             cores=[row for row in indexed.get('excerpts',[]) if row['text'].startswith('概览核心问题：')]
             for row in cores:
                 row['text']=row['text'].replace('；应用：','；主要应用：',1)
@@ -228,7 +232,7 @@ class ReportQuerySession:
                     row['text']=replacement or row['text']+'；完整应用归属尚未取得，不能根据主要应用推断全部归属'
             return indexed
         if filters:
-            return dict(status='index_required',job_id=job_id,excerpts=[],message='旧报告尚无结构化查询索引，请离线补建；未扫描或重新分析Trace。')
+            return dict(status='index_required',job_id=job_id,excerpts=[],message='旧报告缺少结构化查询索引，可按已选帧卡或报告原文回答。未扫描或重新分析 Trace。')
         if 'truncated' not in self.reports.get(job_id,{}):
             if stat.st_size>MAX_REPORT_BYTES-self.bytes_read:
                 return dict(status='budget_exceeded',job_id=job_id,excerpts=[],message='本轮最多两份报告，共用64MiB读取预算；请缩小范围或分轮查询。')

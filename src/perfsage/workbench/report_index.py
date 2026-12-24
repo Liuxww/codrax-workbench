@@ -211,10 +211,36 @@ def source_paths(rows):
     return {row['name']: Path(row['path']) for row in rows if row['name'] in ('report.html', 'analysis.json', 'result.json', NAME)}
 
 
+def _refresh_seal(store, rows, paths, saved, observed, cancelled=None):
+    """Rebind identical published bytes after a move. Hash outside the catalog write lock."""
+    from .artifact_reads import record_stamp, verify_content
+    from .storage import encode
+    changed={name for name,identity in observed.items() if saved.get(name)!=identity}
+    for row in rows:
+        name=row['name']
+        if name in changed:
+            verify_content(store,row,paths[name],observed[name],cancelled)
+    if changed.difference(paths):
+        # The detached frame payload is authenticated by the analysis manifest.
+        from ..vnext.result_store import ResultReader
+        def check():
+            if cancelled and cancelled():raise WorkbenchError('cancelled',409)
+        ResultReader(paths['analysis.json']).verify_frame_payload(check=check)
+    if seal(paths)!=observed:raise WorkbenchError('artifact_changed',409)
+    index=next(row for row in rows if row['name']==NAME)
+    with store.db(write=True,cancelled=cancelled) as db:
+        current=[dict(row) for row in db.execute("SELECT * FROM artifacts WHERE job_id=? ORDER BY name",(index['job_id'],))
+                 if row['name'] in (NAME,'report.html','analysis.json','result.json')]
+        if current!=rows:raise WorkbenchError('artifact_changed',409)
+        for row in rows:
+            if row['name'] in changed:
+                record_stamp(db,row['id'],row['path'],row['sha256'],observed[row['name']][2:4])
+        db.execute('INSERT OR REPLACE INTO report_indexes VALUES(?,?)',(index['id'],encode(observed)))
+
+
 def refresh_restored_seals(store):
     """Offline full-backup restoration: verify hashes before trusting new file IDs."""
-    from .artifacts import _controlled,_digest
-    from .storage import encode
+    from .artifacts import _controlled
     with store.db() as db:
         jobs=[row[0] for row in db.execute("SELECT job_id FROM artifacts WHERE name=? AND state='published'",(NAME,))]
     for job in jobs:
@@ -223,18 +249,7 @@ def refresh_restored_seals(store):
                   if row['name'] in (NAME,'report.html','analysis.json','result.json')]
         if any(row['state']!='published' for row in rows):continue
         paths={row['name']:_controlled(store,row['project_id'],row['path']) for row in rows}
-        before=seal(paths)
-        for row in rows:
-            if _digest(paths[row['name']])!=row['sha256']:raise WorkbenchError('artifact_changed',409)
-            if row['name']=='analysis.json':
-                from ..vnext.result_store import ResultReader
-                ResultReader(paths[row['name']]).verify_frame_payload()
-        if seal(paths)!=before:raise WorkbenchError('artifact_changed',409)
-        with store.db(write=True) as db:
-            current=[dict(row) for row in db.execute("SELECT * FROM artifacts WHERE job_id=? ORDER BY name",(job,)) if row['name'] in paths]
-            if current!=rows:raise WorkbenchError('artifact_changed',409)
-            index=next(row for row in rows if row['name']==NAME)
-            db.execute('INSERT OR REPLACE INTO report_indexes VALUES(?,?)',(index['id'],encode(before)))
+        _refresh_seal(store,rows,paths,{},seal(paths))
 
 
 def backfill(store, job_id, *, check=lambda: None):
@@ -593,17 +608,20 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                 side=apply_role(dict(side=asset['side']),request,asset['dataset_id'])['side']
                 eligible_sources.append((asset['sha256'],side))
     if not index:return None
-    if not receipt or any(row['state']!='published' for row in rows):
-        return dict(status='index_unavailable',job_id=job['id'],excerpts=[],message='报告索引未就绪，请先离线补建或恢复结果。')
+    if any(row['state']!='published' for row in rows):
+        return dict(status='index_unavailable',job_id=job['id'],excerpts=[],message='关联结果暂不可用，当前只能核对已发布的报告原文。')
     if next((row for row in rows if row['name']=='report.html'),None)!=dict(report):
         raise WorkbenchError('artifact_changed',409)
     if resolve_path is None:
         resolve_path=artifact_path_resolver(store,job['project_id'])
     paths={row['name']:resolve_path(row['path']) for row in rows}
-    identities=json.loads(receipt['identities'])
+    saved=json.loads(receipt['identities']) if receipt else {}
     try:
-        if seal(paths)!=identities:raise WorkbenchError('artifact_changed',409)
-    except FileNotFoundError:raise WorkbenchError('artifact_changed',409) from None
+        identities=seal(paths)
+        if saved!=identities:
+            _refresh_seal(store,rows,paths,saved,identities,cancelled)
+    except (FileNotFoundError,ValueError) as error:
+        raise WorkbenchError('artifact_changed',409) from error
     db=sqlite3.connect(paths[NAME].resolve().as_uri()+'?mode=ro&immutable=1',uri=True)
     deadline=time.monotonic()+2
     db.set_progress_handler(lambda:int(cancelled() or time.monotonic()>deadline),1000)
@@ -612,8 +630,10 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         db.execute('PRAGMA trusted_schema=OFF');db.execute('PRAGMA cache_size=-2048')
         metadata=dict(db.execute('SELECT name,value FROM metadata'))
         expected={row['name']:row['sha256'] for row in rows if row['name']!=NAME}
-        if metadata.get('schema')!=SCHEMA or json.loads(metadata['hashes'])!=expected:
+        if json.loads(metadata['hashes'])!=expected:
             raise WorkbenchError('artifact_changed',409)
+        if metadata.get('schema')!=SCHEMA:
+            return None  # As with unindexed reports, retain the verified HTML card.
         if trace_frames is not None:
             result=_trace_scope(db,paths.get('analysis.json') or paths.get('result.json'),trace_frames,
                                 frame_cache,cancelled,charge_read)
@@ -651,10 +671,10 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         cause_selection=None
         if filters and 'cause' in filters and (metadata.get('cause_selection')!=causes.CAPABILITY
                 or metadata.get('cause_bindings')!=causes.BINDING_CAPABILITY):
-            return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],message='旧索引未保存根因关联或事件绑定，请离线补建；未启动MCP。')
+            return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],message='旧索引未保存根因关联或事件绑定，未启动MCP。')
         if filters and ('vsync_id' in filters or 'application' in filters or 'directory' in filters) and not frame_identity:
             return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],
-                message='该报告旧索引尚未保存vsync ID，请离线补建索引；未读取或重新分析Trace。')
+                message='旧索引未保存 vsync ID，无法按帧号确认对应关系。未读取或重新分析 Trace。')
         directory=bool(filters and filters.get('directory'))
         clauses=[];arguments=[]
         requested=int(excerpt_id.split(':')[1]) if excerpt_id else None
@@ -734,7 +754,7 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
         found=list(unique.values())
         if not found and filters and 'vsync_id' in filters and metadata.get('frame_card_identity')!=FRAME_CARD_IDENTITY:
             return dict(status='index_upgrade_required',job_id=job['id'],excerpts=[],
-                message='该任务使用旧版帧身份索引，当前ID未命中。请维护人员用reindex-report仅升级此任务的查询索引；无需重新分析Trace。')
+                message='旧版帧身份索引未命中当前 ID，无法据此判断报告中是否包含该帧。')
         page_size=12 if cause_selection and filters and 'after' in filters else 24
         frame_rows=found[:page_size]
         if cause_selection:

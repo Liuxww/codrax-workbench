@@ -1224,7 +1224,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                         report['preview_vsync']=value['preview_vsync']
                 if (selecting or workspace_turn and job_id==selected_job) and filters and 'after' in filters and not excerpt_id and report.get('status')=='ready':
                     if report.get('excerpts') and not report.get('frame_candidates'):
-                        return dict(status='index_upgrade_required',message='当前索引没有可用于自动选帧的身份，请补建本报告的查询索引。',excerpts=[])
+                        return dict(status='index_upgrade_required',message='当前索引没有可用于自动选帧的身份，只能核对已选帧卡和报告原文。',excerpts=[])
                     if len(json.dumps(report,ensure_ascii=False).encode('utf-8'))>47*1024:
                         return dict(status='too_large',message='候选页超过读取预算，请用对比侧、应用或线程限定范围。',excerpts=[])
                     scope={k:v for k,v in filters.items() if k!='after'}

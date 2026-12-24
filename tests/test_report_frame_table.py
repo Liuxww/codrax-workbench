@@ -164,13 +164,18 @@ def test_reopen_previous_card_uses_its_revision_and_preserves_current_pin(servic
 @pytest.mark.parametrize('section,side,index,expected',[
     ('report','target',1,'目标 B VSync 10'), ('harmony','baseline',0,'基线 A VSync 80'),
     ('guest','target',1,'卓易通客体')])
-def test_frame_chat_reopens_exact_card_on_each_turn(service,fake_model,section,side,index,expected):
+def test_frame_chat_reopens_exact_card_on_each_turn(service,fake_model,monkeypatch,section,side,index,expected):
     import hashlib
+    from perfsage.workbench import report_index
     app,browser,headers,project=client(service)
-    report=html([card(10,3),card(10,8,source='B',match=False)],section)
+    report=html([card(10,3),dict(card(10,8,source='B',match=False),frame_key='legacy-b')],section)
     if section=='guest':
         report=html([card(10,1),card(10,2)],'harmony')+report
     job,path=publish(app.state.store,project,'e',report)
+    if section=='guest':
+        with monkeypatch.context() as patch:
+            patch.setattr(report_index,'SCHEMA','codrax-report-query/0')
+            report_index.backfill(app.state.store,job)
     frame=dict(revision=hashlib.sha256(path.read_bytes()).hexdigest(),section=section,side=side,index=index)
     payload=dict(message='为什么这帧慢？',selected_job_id=job,report_frame=frame)
     url='/api/workbench/v1/chat?stream=false'
@@ -236,7 +241,11 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
     sha=hashlib.sha256(case['report'].read_bytes()).hexdigest()
     with case['store'].db(write=True) as db:
         db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='report.html'",(sha,case['job']))
-    backfill(case['store'],case['job'])
+    index=backfill(case['store'],case['job'])
+    if action=='report_only':
+        import os
+        stamp=index.stat()
+        os.utime(index,ns=(stamp.st_atime_ns,stamp.st_mtime_ns+2_000_000_000))
     install,AI=fake_model
     question='这帧的根因还有哪些调用证据？'
     expected_failure={'query_trace_failure':'选帧数据库查询失败，未打开 Trace',

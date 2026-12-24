@@ -171,7 +171,7 @@ def test_online_reuses_sealed_projection_and_caches_refresh_after_viewer_change(
     store,result=registered(service)
     _,client,_,_,_=service
     calls=[]
-    def render(path,source,kind,projection,gap_status,**kwargs):
+    def render(path,source,kind,projection,gap_status,reads,**kwargs):
         url=projection({'trace_url':'https://saved.example/trace'})['trace_url']
         calls.append(url)
         yield '<html><p>'+url
@@ -205,7 +205,7 @@ def test_final_online_projection_survives_restart_and_preserves_download(service
     with store.db(write=True) as db:
         db.execute("UPDATE jobs SET request=? WHERE id='job'",(encode(dict(kind='trace',frame_platform=platform)),))
     calls=[]
-    def render(path,source,kind,projection,gap_status,**kwargs):
+    def render(path,source,kind,projection,gap_status,reads,**kwargs):
         calls.append(source)
         data=projection(dict(trace_url='https://example.org/target',baseline_trace_url='https://example.org/base',
                              trace_path='file:///local.ftrace'))
@@ -315,6 +315,7 @@ def test_large_generated_html_download_keeps_exact_bytes(service,monkeypatch):
 def test_direct_online_sandbox_and_download_is_attachment(service,monkeypatch):
     from os import utime
     from pathlib import Path
+    from perfsage.workbench import artifacts
 
     from perfsage.vnext import frame_explanation_assets
     from perfsage.vnext.result_store import write_result
@@ -328,7 +329,8 @@ def test_direct_online_sandbox_and_download_is_attachment(service,monkeypatch):
     utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
     publish_job(store,'job',result,attempt=1)
 
-    def unexpected_hash(path):
+    digest=artifacts._digest
+    def unexpected_hash(path,**kwargs):
         pytest.fail(f'published artifact was hashed on read: {path}')
     monkeypatch.setattr('perfsage.workbench.artifacts._digest',unexpected_hash)
 
@@ -367,6 +369,10 @@ def test_direct_online_sandbox_and_download_is_attachment(service,monkeypatch):
     path=Path(result['artifacts']['report.html'])
     stamp=path.stat()
     utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+    monkeypatch.setattr(artifacts,'_digest',digest)
+    assert client.get(url+'/download').status_code==200
+    with path.open('r+b') as stream:stream.write(b'X')
+    utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 4_000_000_000))
     assert client.get(url+'/download').status_code==409
     client.cookies.clear()
     assert client.get(url+'/download').status_code==409

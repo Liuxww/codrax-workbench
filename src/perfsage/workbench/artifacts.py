@@ -97,10 +97,12 @@ def _controlled(store,project,path,*,db=None):
     return artifact_path_resolver(store,project,db=db)(path)
 
 
-def _digest(path):
+def _digest(path, *, cancelled=None):
     digest=hashlib.sha256()
     with path.open('rb') as stream:
-        for block in iter(lambda:stream.read(1024*1024),b''):digest.update(block)
+        for block in iter(lambda:stream.read(1024*1024),b''):
+            if cancelled and cancelled():raise WorkbenchError('cancelled',409)
+            digest.update(block)
     return digest.hexdigest()
 
 
@@ -261,7 +263,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                 before=time.monotonic()
                 projected_digest=hashlib.sha256()
                 with os.fdopen(fd,'wb') as stream:
-                    for chunk in _report_chunks(candidate,source,kind,projection,gap_status):
+                    for chunk in _report_chunks(candidate,source,kind,projection,gap_status,store.artifact_reads):
                         payload=chunk.encode('utf-8')
                         stream.write(payload)
                         projected_digest.update(payload)
@@ -324,7 +326,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             target=_online_path(report,projection_id,source_rows['report.html'][1],sha)
             before=time.monotonic()
             try:
-                staged=_stage_online(target,_report_chunks(report,source,kind,projection,gap_status,
+                staged=_stage_online(target,_report_chunks(report,source,kind,projection,gap_status,store.artifact_reads,
                                       verified_source_sha256=sha),cleanup,check_index)
             except WorkbenchError as error:
                 if error.code=='publication_cancelled':return
@@ -575,7 +577,7 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
         if not (cached and target.is_file() and json.loads(cached[0])==[target.name,file_identity(target)]):
             def refresh():
                 with ExitStack() as cleanup:
-                    chunks=_report_chunks(path,source,kind,projection,_online_gap_status(store,row['job_id']),
+                    chunks=_report_chunks(path,source,kind,projection,_online_gap_status(store,row['job_id']),store.artifact_reads,
                                           verified_source_sha256=source_row['sha256'])
                     staged=_stage_online(target,chunks,cleanup)
                     with store.db(write=True) as db:
@@ -584,7 +586,7 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
         return serve_report(target)
     gap_status=_online_gap_status(store,row['job_id']) if kind=='trace' else None
     report=store.online_report_reads.get((report_stamp,source_stamp,projection_id),lambda:OnlineReport(
-        store.root/'tmp',_report_chunks(path,source,kind,projection,gap_status,
+        store.root/'tmp',_report_chunks(path,source,kind,projection,gap_status,store.artifact_reads,
                                         verified_source_sha256=source_row['sha256'])))
     headers={'Content-Disposition':download.headers['content-disposition']} if download else ONLINE_REPORT_HEADERS
     return StreamingResponse(report.chunks(),media_type='text/html',
@@ -611,12 +613,15 @@ def _online_gap_status(store,job_id):
                     reason='gap_collection_status_unavailable',error=type(exc).__name__)
 
 
-def _report_chunks(path,source,kind,projection,gap_collection_status,*,verified_source_sha256=None):
+def _report_chunks(path,source,kind,projection,gap_collection_status,reads,*,verified_source_sha256=None):
     """Shared projection for publication, online viewing and legacy OBS downloads."""
     if kind=='trace':
         from ..vnext.frame_explanation_assets import prepare
         from ..vnext.report import render_saved_chunks
-        prepare(source,verified_source_sha256=verified_source_sha256)
+        from .report_index import file_identity
+        # Concurrent views of one legacy analysis share its single explanation file.
+        reads.get(('prepare-explanations',str(source),*file_identity(source)),
+                  lambda:prepare(source,verified_source_sha256=verified_source_sha256),retain=False)
         yield from render_saved_chunks(source,projection=projection,
             gap_collection_status=gap_collection_status,verified_source_sha256=verified_source_sha256)
     else:

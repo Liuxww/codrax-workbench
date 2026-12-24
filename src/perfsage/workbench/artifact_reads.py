@@ -55,8 +55,20 @@ def record_stamp(db, artifact_id, path, sha256, stamp):
                (artifact_id, str(path), sha256, *stamp))
 
 
-def verified_file(store, artifact, *, db=None):
-    from .artifacts import _controlled, _digest
+def verify_content(store, artifact, path, identity, cancelled=None):
+    """Share a digest between the card and index checks of the same file generation."""
+    from .artifacts import _digest
+    from .report_index import file_identity
+    def verify():
+        if _digest(path, cancelled=cancelled) != artifact['sha256'] or file_identity(path) != identity:
+            raise WorkbenchError('artifact_changed', 409)
+    key = ('content', artifact['id'], str(path), artifact['sha256'], *identity)
+    store.artifact_reads.get(key, verify)
+
+
+def verified_file(store, artifact, *, db=None, cancelled=None):
+    from .artifacts import _controlled
+    from .report_index import file_identity
 
     path = _controlled(store, artifact['project_id'], artifact['path'], db=db)
     observed = file_stamp(path)
@@ -72,22 +84,17 @@ def verified_file(store, artifact, *, db=None):
             expected = registered_stamp(connection)
     else:
         expected = registered_stamp(db)
-    if expected is None:
-        def verify_legacy():
-            with store.db() as connection:
-                saved = registered_stamp(connection)
-            if saved is not None:
-                return saved
-            if _digest(path) != artifact['sha256'] or file_stamp(path) != observed:
-                raise WorkbenchError('artifact_changed', 409)
-            with store.db(write=True) as db:
-                db.execute('INSERT OR IGNORE INTO artifact_file_stamps '
-                           'SELECT id,path,sha256,?,? FROM artifacts '
-                           "WHERE id=? AND path=? AND sha256=? AND state='published'",
-                           (*observed, *artifact_key))
-            return observed
-
-        expected = store.artifact_reads.get(('legacy-stamp', *artifact_key, *observed), verify_legacy)
     if expected != observed:
-        raise WorkbenchError('artifact_changed', 409)
+        identity = file_identity(path)
+        verify_content(store, artifact, path, identity, cancelled)
+        with store.db(write=True, cancelled=cancelled) as writer:
+            if file_identity(path) != identity:
+                raise WorkbenchError('artifact_changed', 409)
+            observed = tuple(identity[2:4])
+            saved = writer.execute('INSERT OR REPLACE INTO artifact_file_stamps '
+                                   'SELECT id,path,sha256,?,? FROM artifacts '
+                                   "WHERE id=? AND path=? AND sha256=? AND state='published'",
+                                   (*observed, *artifact_key))
+            if not saved.rowcount:
+                raise WorkbenchError('artifact_changed', 409)
     return path, (*artifact_key, *observed)

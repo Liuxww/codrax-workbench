@@ -107,6 +107,26 @@ def test_cross_volume_preview_copy_is_verified_before_publication(service, monke
         report_index.backfill(store, 'job')
 
 
+def test_query_revalidates_detached_frame_payload_after_restore(service):
+    from perfsage.workbench.contracts import WorkbenchError
+    store, result, _, _ = preview(service)
+    assert publish_job(store, 'job', result, attempt=1, progressive=True)
+    payload = published(store).frame_payload
+    with store.db() as db:
+        job = dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+        report = dict(db.execute("SELECT * FROM artifacts WHERE name='report.html'").fetchone())
+    stamp = payload.stat()
+    os.utime(payload, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+    filters = dict(observation_id='obs-1')
+    evidence = report_index.query_published(store, job, report, '证据', filters=filters)
+    assert evidence['status'] == 'ready' and evidence['excerpts']
+    assert published(store).frame_payload == payload
+    payload.write_bytes(payload.read_bytes().replace(b'unique-evidence', b'broken-evidence'))
+    os.utime(payload, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 4_000_000_000))
+    with pytest.raises(WorkbenchError, match='artifact_changed'):
+        report_index.query_published(store, job, report, '证据', filters=filters)
+
+
 def test_publication_follows_copied_manifest_when_engine_advances(service, monkeypatch):
     from perfsage.workbench import artifacts
     store, result, source, value = preview(service)

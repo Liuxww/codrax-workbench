@@ -14,6 +14,7 @@ def setup_archive(service,tmp_path,indexed=False):
     store,result=registered(service)
     if indexed:
         from perfsage.vnext.result_store import write_result
+        Path(result['artifacts']['report.html']).write_text('<p>保存结果</p>',encoding='utf8')
         path=Path(result['artifacts']['analysis.json'])
         write_result(path,json.loads(path.read_text(encoding='utf8')))
     publish_job(store,'job',result,attempt=1)
@@ -53,14 +54,15 @@ def test_report_query_index_is_resealed_after_verified_archive_restore(service,t
             report=dict(db.execute("SELECT * FROM artifacts WHERE name='report.html'").fetchone())
             index=dict(db.execute('SELECT * FROM artifacts WHERE name=?',(NAME,)).fetchone())
             before=db.execute('SELECT identities FROM report_indexes WHERE artifact_id=?',(index['id'],)).fetchone()[0]
-        assert query_published(store,job,report,'保存结果')['status']=='ready'
+        initial=query_published(store,job,report,'保存结果')
+        assert initial['status']=='ready' and initial['excerpts']
         manager.submit(job,'archive',actor);assert wait(manager,store)=='archived'
         assert not Path(index['path']).exists()
         manager.submit(job,'load-results',actor);assert wait(manager,store)=='local'
         with store.db() as db:
             after=db.execute('SELECT identities FROM report_indexes WHERE artifact_id=?',(index['id'],)).fetchone()[0]
         assert after!=before
-        assert query_published(store,job,report,'保存结果')['status']=='ready'
+        assert query_published(store,job,report,'保存结果')==initial
     finally:manager.pool.shutdown(wait=True)
 
 
@@ -256,7 +258,9 @@ def test_old_schema_migrates_without_losing_artifacts_and_interruption_can_retry
     store,result,remote,manager,job,actor=setup_archive(service,tmp_path)
     manager.pool.shutdown(wait=True)
     with store.db(write=True) as db:
-        db.execute('DROP TABLE result_archives');db.execute('PRAGMA user_version=1')
+        db.execute('DROP TABLE result_archives')
+        db.execute('DROP TABLE dataset_manifest_summaries')  # Introduced in schema 9.
+        db.execute('PRAGMA user_version=1')
     Store(store.root).initialize()
     with store.db(write=True) as db:
         assert db.execute('SELECT COUNT(*) FROM artifacts').fetchone()[0]==3
