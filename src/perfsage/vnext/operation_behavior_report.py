@@ -240,16 +240,11 @@ def aligned_operation_statistics(row, evidence, document):
     for (platform, domain), targets in sorted(groups.items(), key=lambda item:str(item[0])):
         label = escape(platforms.get(platform, platform or '')+' '+(domain or '').upper())
         sections.append(f'<h4>目标丢帧单帧根因统计 · {label} · {len(targets)} 帧</h4>')
-        if any('trace_truncated' in (f.get('target_totals_us') or {}) for f in targets):
-            sections.append('<p>按单帧影响时长取前 5 项。Trace 截断按帧头和帧尾缺失时长之和统计，排在前 5 项之外也会列出。其余根因按帧内已采集时长的 5% 筛选。同一根因在同一帧只计一次，帧均按该根因影响的帧数计算。</p>')
-        else:
-            sections.append('<p>按目标单帧展示的根因统计，每帧最多 5 项，单项影响至少占帧长的 5%。同一根因在同一帧只计一次，帧均按该根因影响的帧数计算。</p>')
         sections.append(_ledger_table(targets,'target'))
         sample = [f for f in targets if f.get('frame_attribution_difference')]
         net = sum(f['frame_attribution_difference']['duration_us'] for f in sample)
         duration = f' · 帧长差 {net/1000:+.3f} ms' if sample else ''
         sections.append(f'<h4>目标比基线劣化统计 · {label} · {len(sample)} 帧{duration}</h4>')
-        sections.append('<p>只统计帧卡“差异分析”中展示的根因。每行按展示该根因的帧数计算两侧帧均值，点击帧数查看对应帧。</p>')
         unmatched = sum(f['status']=='unmatched' for f in sample)
         if unmatched:
             sections.append(f'<p>其中 {unmatched} 帧未选定基线，基线按 0 记账。</p>')

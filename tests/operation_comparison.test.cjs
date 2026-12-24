@@ -927,7 +927,7 @@ assert.match(drawingOnly.body.innerHTML,/未生成分析/);
 assert.doesNotMatch(drawingOnly.body.innerHTML,/查看分析/);
 drawingOnly.open(0);
 assert.match(drawingOnly.answer.srcdoc,/绘制记录/);
-assert.match(drawingOnly.answer.srcdoc,/本报告未提供该操作的小结/);
+assert.doesNotMatch(drawingOnly.answer.srcdoc,/本报告未提供该操作的小结/);
 assert(notGenerated.body.innerHTML.includes('未生成分析')&&!notGenerated.body.innerHTML.includes('>—</span>'));
 notGenerated.click('next');assert(notGenerated.body.innerHTML.includes('未纳入总结范围'));
 assert(!notGenerated.body.innerHTML.includes('未纳入 TOP5'));

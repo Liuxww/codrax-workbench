@@ -5,7 +5,6 @@
   <div class="page-heading">
     <div>
       <h1>总览</h1>
-      <p>快速识别目标版本问题集中位置、主要根因及整体应用分布。</p>
     </div>
   </div>
 
@@ -172,19 +171,11 @@
   {% set summary_title = summary_title ~ ' · ' ~ target_name ~ (' vs ' ~ baseline_name if layout.has_baseline | default(true) else '') %}
   {% endif %}
   <section class="panel version-summary-panel" id="versionSummaryPanel" aria-label="{{ summary_title }}">
-    <div class="panel-header"><div><h2>{{ summary_title }}</h2>
-      {% if not execution_account and agent_summary.schema | default('') != 'single-version-summary/1' %}
-      <p>{% if agent_summary.generation_mode | default('') == 'deterministic_no_correspondence' %}按已保存的执行与操作对应关系生成，未调用 LLM；{% elif agent_summary.codrax_investigations | default([]) %}结合 Trace 自主调查与已保存事实生成；{% else %}基于已保存分析结果生成；{% endif %}逐帧根因与统计保持原有口径。</p>
-      {% endif %}
-    </div></div>
+    <div class="panel-header"><div><h2>{{ summary_title }}</h2></div></div>
     {% if focus_gap %}<p role="status">{{ focus_gap | e }}</p>{% endif %}
     {% if agent_summary.status == 'succeeded' %}
-    {% if agent_summary.preliminary | default(false) %}
-    <p role="status">当前为初步分析，尚未完成版本归纳。</p>
-    {% elif agent_summary.synthesis_reason | default('') in ('no_model','no_evidence') %}
-    <p role="status">未生成版本归纳。{{ '未配置总结模型。' if agent_summary.synthesis_reason == 'no_model' else '缺少可用的操作证据。' }}</p>
-    {% endif %}
-    {% if agent_summary.synthesis_status | default('complete') != 'complete' %}<p role="status" style="font-size:13px;color:#59687c;margin:0 0 12px">{{ '模型未完成归纳，以下内容来自已保存的分析结果。' if agent_summary.synthesis_reason | default('') in ('invalid_response','model_failed') else '调查部分完成，已保留可核验结果。' if agent_summary.synthesis_status == 'partial' else '尚未形成可靠归纳，请查看分析范围与失败说明。' }}</p>{% endif %}
+    {% if agent_summary.preliminary | default(false) %}<p role="status">初步结果</p>
+    {% elif agent_summary.synthesis_status | default('complete') != 'complete' %}<p role="status">部分结果</p>{% endif %}
     {% set fit_version_summary -%}
     <style>
       body:has(.version-result){margin:0;font:14px/1.55 "Microsoft YaHei","PingFang SC",Arial,sans-serif;color:#35465d;font-variant-numeric:tabular-nums}
@@ -321,11 +312,8 @@
     <iframe title="{{ summary_title }}" sandbox="allow-scripts" data-fit-version-summary
       srcdoc="{{ agent_summary.html|forceescape }}{{ summary_problem_styles|forceescape }}{{ fit_version_summary|forceescape }}"
       style="display:block;width:100%;height:1px;border:0"></iframe>
-    {% if agent_summary.version_agent | default(none) %}
-    <small style="display:block;margin-top:8px;color:#536782">版本 Agent 归纳 · 调阅 {{ agent_summary.version_agent.evidence_reads | sum(start=[]) | length }} 条证据{% if agent_summary.version_input_coverage.omitted_facts %} · {{ agent_summary.version_input_coverage.omitted_facts }} 条记录未进入本轮索引{% endif %}</small>
-    {% endif %}
-    {% elif agent_summary.status | default('') == 'pending' %}<p role="status">结论生成中，已有操作统计与逐帧结论仍可查看。</p>
-    {% elif agent_summary.status | default('') in ['failed', 'unavailable', 'timeout'] %}<p role="status">版本总结生成失败，已保存的操作统计与逐帧结论仍可在操作分析页查看。</p>
+    {% elif agent_summary.status | default('') == 'pending' %}<p role="status">结论生成中</p>
+    {% elif agent_summary.status | default('') in ['failed', 'unavailable', 'timeout'] %}<p role="status">版本总结生成失败</p>
     {% else %}<p role="status">总结未生成</p>{% endif %}
   </section>
   {% endif %}
@@ -350,21 +338,18 @@
 
 
   {% set sort_distribution_by_delta = layout.has_baseline and layout.report_kind | default('') != 'fence_window' %}
-  {% set distribution_order_note = '按目标与基线的差值降序，' if sort_distribution_by_delta else '' %}
   <section class="distribution-grid">
     {% if layout.show_application_distribution | default(true) %}<article class="panel chart-panel">
       <div class="panel-header">
-        {% if not layout.has_baseline and report_data.overview.problem_aggregation_version | default("") == "card-ledger-heads/3" %}
-        <div><h2>根因分布</h2><p>每个丢帧按单帧分析首条根因计一次，展示前5项及其他。</p></div>
-        {% elif report_data.overview.root_cause_distribution_basis | default("") == "single_frame_first_conclusion" %}
-        <div><h2>根因分布</h2><p>目标和基线各按单帧分析的首条结论统计，不计差异结论。饼图显示目标占比，图例附基线帧数。{{ distribution_order_note }}展示前5项及其他。</p></div>
-        {% elif report_data.overview.problem_aggregation_basis | default("") == "frame_primary_conclusion" %}<div><h2>主要影响问题分布</h2><p>主要影响问题，{{ distribution_order_note }}展示前5项及其他，图例附基线数量</p></div>{% else %}<div><h2>根因分布</h2><p>目标版本问题根因占比，{{ distribution_order_note }}展示前5项及其他，图例附基线数量</p></div>{% endif %}
+        {% set primary = report_data.overview.problem_aggregation_basis | default("") == "frame_primary_conclusion" %}
+        {% set first_cause = report_data.overview.root_cause_distribution_basis | default("") == "single_frame_first_conclusion" or (not layout.has_baseline and report_data.overview.problem_aggregation_version | default("") == "card-ledger-heads/3") %}
+        <div><h2>{{ '主要影响问题分布' if primary and not first_cause else '根因分布' }}</h2></div>
       </div>
       <div id="rootCauseChart" class="distribution-donut"{% if sort_distribution_by_delta %} data-sort-by-delta="true"{% endif %}></div>
     </article>
     <article class="panel chart-panel">
       <div class="panel-header">
-        <div><h2>应用分布</h2><p>目标版本丢帧构成，{{ distribution_order_note }}展示前5项及其他，图例附基线数量</p></div>
+        <div><h2>应用分布</h2></div>
       </div>
       <div id="applicationChart" class="distribution-donut"{% if sort_distribution_by_delta %} data-sort-by-delta="true"{% endif %}></div>
     </article>{% endif %}
@@ -381,12 +366,7 @@
       <label>测试用例 <select id="sequenceCase"></select></label>
       <input type="search" id="sequenceFilter" placeholder="筛选执行 ID 或原始采集" aria-label="筛选执行 ID 或原始采集">
     </div>
-    <p>按任务操作目录中的序号排列，包含没有丢帧的操作。目录记录不代表已在 Trace 中核实执行。缺少序号的操作单独列出。</p>
-    {% if executions | selectattr('capture_label', 'defined') | first is defined %}
-    <p>标为「原始采集」的记录未提供独立执行 ID，按原始版本和采集目录查找。</p>
-    {% endif %}
     <div class="core-issue-pager" aria-label="用例操作序列分页">
-      {% if layout.has_baseline %}<span class="muted">两侧分别排序，同页展示不代表执行已匹配。</span>{% endif %}
       <button type="button" class="pager-btn" id="sequencePrev">上一页</button>
       <span class="pager-status" id="sequencePage" aria-live="polite"></span>
       <button type="button" class="pager-btn" id="sequenceNext">下一页</button>
@@ -398,13 +378,13 @@
   {% set operation_title = '操作丢帧数量对比' if layout.has_baseline else '操作丢帧数量' %}
   <section class="panel" id="operationComparisonPanel" aria-label="{{ operation_title }}">
     <div class="panel-header">
-      <div><h2>{{ operation_title }}</h2><p>{% if layout.has_baseline %}差值 = 目标丢帧数 − 基线丢帧数，按差值降序排列，差值相同时按基线丢帧升序排列。正值表示增加，负值表示减少。{% else %}按应用、测试用例和操作统计丢帧数量，按丢帧数量降序排列。{% endif %}</p></div>
+      <div><h2>{{ operation_title }}</h2></div>
     </div>
-    {% if not layout.has_baseline and not operation_comparison.count_comparison_available | default(false) %}<p class="muted">统计仅覆盖已保存的丢帧，不代表完整版本数量。</p>{% endif %}
+    {% if not layout.has_baseline and not operation_comparison.count_comparison_available | default(false) %}<p class="muted">统计范围不完整</p>{% endif %}
     {% if operation_comparison.status | default('unavailable') == 'available' %}
-    {% if layout.has_baseline and not operation_comparison.count_comparison_available | default(false) %}<p class="muted">操作差值仅覆盖可核对的记录，不代表完整版本变化。</p>{% endif %}
+    {% if layout.has_baseline and not operation_comparison.count_comparison_available | default(false) %}<p class="muted">操作差值覆盖不完整</p>{% endif %}
     <div class="table-wrap"><table class="data-table">
-        <thead><tr><th>应用</th><th>测试用例</th><th>操作</th>{% if layout.has_baseline %}<th>目标丢帧</th><th>基线丢帧</th><th>差值 ↓</th>{% else %}<th>丢帧数量 ↓</th>{% endif %}<th>操作分析</th></tr></thead>
+        <thead><tr><th>应用</th><th>测试用例</th><th>操作</th>{% if layout.has_baseline %}<th>目标丢帧</th><th>基线丢帧</th><th>差值（目标 − 基线）↓</th>{% else %}<th>丢帧数量 ↓</th>{% endif %}<th>操作分析</th></tr></thead>
       <tbody id="operationComparisonRows"></tbody>
     </table></div>
     <div id="operationComparisonPager" class="core-issue-pager" aria-label="操作对比分页"></div>
@@ -424,7 +404,7 @@
   {% if report_data.overview.page_distribution | default([]) %}
   <section class="panel" id="pageDistributionPanel">
     <div class="panel-header"><div><h2>丢帧页面分布</h2>
-      <p>目标已关联 {{ report_data.overview.page_coverage.target_count | int }} 帧 / 总计 {{ report_data.overview.version_comparison.target_frame_count | int }} 帧；按目标丢帧数排序。</p>
+      <p>目标已关联 {{ report_data.overview.page_coverage.target_count | int }} 帧 / 总计 {{ report_data.overview.version_comparison.target_frame_count | int }} 帧</p>
     </div></div>
     <div class="table-wrap"><table class="data-table">
       <thead><tr><th>应用</th><th>页面</th><th>目标丢帧</th>{% if layout.has_baseline | default(true) %}<th>基线丢帧</th>{% endif %}</tr></thead>
@@ -442,9 +422,7 @@
       <div>
         <div class="panel-kicker">核心问题</div>
         <h2>本批次主要问题</h2>
-        {% if layout.report_kind | default("") == "fence_window" %}<p>统计每个分析区间的首条结论，包含长帧与短帧，共 {{ report_data.overview.version_comparison.target_frame_count | int }} 个区间；每个区间只计一次。</p>{% elif report_data.overview.problem_aggregation_version | default("") == "card-ledger-heads/3" %}
-        <p>按{% if layout.has_baseline %}目标版本{% endif %}丢帧的单帧分析首条根因统计，按影响帧数降序排列。</p>
-        {% elif report_data.overview.problem_aggregation_basis | default("") == "frame_primary_conclusion" %}<p>按主要根因的影响帧数排序。</p>{% endif %}
+        {% if layout.report_kind | default("") == "fence_window" %}<p>共 {{ report_data.overview.version_comparison.target_frame_count | int }} 个区间</p>{% endif %}
       </div>
       <div class="core-issue-count">共 <span id="coreIssueCount">0</span> 项</div>
     </div>
@@ -458,9 +436,6 @@
       <div>
         <div class="panel-kicker">问题传递</div>
         <h2>问题清单</h2>
-        {% if report_data.overview.problem_aggregation_version | default("") == "supported-mechanism-overview/1" %}
-        <p>与本批次主要问题一致，补充涉及应用、操作与关键证据。</p>
-        {% else %}<p>同名问题合并展示，汇总涉及应用、操作与关键证据。</p>{% endif %}
       </div>
       <div class="issue-toolbar">
         <input id="issueSearch" type="search" placeholder="搜索应用 / 场景 / 根因 / 领域">

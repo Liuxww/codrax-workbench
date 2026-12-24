@@ -884,27 +884,6 @@ def _goal_evidence(row, single):
     return goals
 
 
-def _post_note(receipt,rows,final):
-    decision=receipt.get('post_review') or {}
-    if decision.get('reason')=='supplement':
-        count=len(decision['admitted'])
-        text=f'根据首批调查的新证据，已追加调查 {count} 项操作。' if final else f'根据新证据，正在补查 {count} 项操作。'
-        for key in decision['admitted'][:3]:
-            source=rows[decision['triggers'][key]['operation_id']]
-            target=rows[key]
-            origin=' / '.join(str(source[k]) for k in ('app_name','test_scene_name','atom_scene_operation'))
-            label=' / '.join(str(target[k]) for k in ('app_name','test_scene_name','atom_scene_operation'))
-            text+=f'从「{escape(origin)}」的线索出发，补查「{escape(label)}」，{FOLLOWUP[receipt["followups"][key]]}。'
-            if final and (target.get('agent_analysis') or {}).get('status')=='failed':
-                text+='该项补查未完成。'
-        return text
-    return {'review_failed':'深查后的复核未完成，结论限于已有证据。',
-            'invalid_selection':'补查建议缺少有效的证据关联，已保留原调查范围。',
-            'no_window':'补查候选缺少可用窗口，未追加深查。',
-            'no_new_evidence':'深查未产生可用于追加调查的新证据。',
-            'budget_exhausted':'已用完本次操作深查名额。'}.get(decision.get('reason'),'')
-
-
 def review(overview, receipt, *, final):
     """Check the published revision against the plan without inferring cause from counts."""
     rows={operation_id(r):r for r in (overview.get('operation_comparison') or {}).get('rows',())}
@@ -980,46 +959,15 @@ def review(overview, receipt, *, final):
     if receipt.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
         from .goal_review import review_defaults
         review_defaults(overview['main_agent'],rows,version)
-    note=''
-    if receipt['status']=='no_operations':
-        note='没有可供调查的操作，无法判断具体操作的性能表现。'
-    elif receipt['status']=='unavailable':
-        note='主 Agent 未能完成规划，本次按常规规则选择调查操作。'
-    elif receipt.get('review_error'):
-        note='首轮复核未完成，深入调查沿用原定目标。'
-    if note and audit['version_available'] and not ('observation' in audit and checks):
-        notice=f'<p role="status">{note}</p>'
-        if notice not in version['html']:
-            version=dict(version,html=version['html']+notice)
-            overview['agent_version_summary']=version
-    if 'operation_limit' in receipt and checks and audit['version_available']:
-        text=f'本次重点核对 {len(checks)} 项操作。'
-        if 'observation' in audit:
-            text+=note+escape(audit['observation'])
-        else:
-            measured=sum(c['goals']['measurement']['status']=='partial' for c in checks)
-            causes=sum(c['goals']['frame_cause']['status']=='partial' for c in checks)
-            if receipt['goal']=='comparison':
-                deltas=[c['comparable_delta'] for c in checks if c['comparable_delta'] is not None]
-                text+=(f'其中 {len(deltas)} 项有双侧丢帧记录，减少 {sum(d<0 for d in deltas)} 项，'
-                       f'增加 {sum(d>0 for d in deltas)} 项，持平 {deltas.count(0)} 项。'
-                       '丢帧数持平仍可能存在局部变慢，不能单凭帧数判断体验。')
-            text+=f'操作小结中有 {measured} 项引用了{"双侧" if receipt["goal"]=="comparison" else "目标侧"}实测，{causes} 项引用了已确认的目标帧原因。'
-        if final and (coverage:=audit.get('frame_coverage')):
-            text+=(f"候选 {coverage['total']} 帧，已处理 {coverage['finished']} 帧，其中失败 {coverage['failed']} 帧。"
-                   f"另有 {coverage['deferred']} 帧仅保留预分析。")
-            if coverage.get('stop_reason')=='rate_limited':
-                text+='模型连续限流，后续深查已暂停，可从保存的进度继续。'
-        text+=_post_note(receipt,rows,final)
+    # Keep review status in the task receipt. Replace the old appendix on resume.
+    if audit['version_available']:
         marker='<!-- goal-review -->'
-        body,_,tail=version['html'].partition(marker)
-        resource = ''
-        if summary := audit.get('resource_summary'):
-            resource = '<p><strong>系统资源</strong> · '+escape(summary)+'</p>'
-        gap = audit.get('gap_summary')
-        notice = '<p role="status"><strong>分析目标部分完成</strong> · '+escape(gap)+'</p>' if gap else ''
-        overview['agent_version_summary']=dict(version,html=body+marker+notice+resource+'<p>'+text+'</p><!-- end-goal-review -->'
-                                                +tail.partition('<!-- end-goal-review -->')[2])
+        body,previous,tail=version['html'].partition(marker)
+        resource=''
+        if summary:=audit.get('resource_summary'):
+            resource=marker+'<p><strong>系统资源</strong> · '+escape(summary)+'</p><!-- end-goal-review -->'
+        if previous or resource:
+            overview['agent_version_summary']=dict(version,html=body+resource+tail.partition('<!-- end-goal-review -->')[2])
 
 
 def _local_signal(evidence):
@@ -1214,18 +1162,9 @@ def publish(overview, receipt, *, final):
     for key,parts in by_operation.items():
         sections.extend(dict.fromkeys(parts))
         local[key]=list(dict.fromkeys(local[key]))
-    if compact and receipt.get('review_error'):
-        sections.append('<p>模型复核未完成，本次判断仅限于已取得的证据。</p>')
-    skipped=[rows[key] for key in receipt['deferred'] if key not in local]
-    if skipped:
-        labels='、'.join(' / '.join(str(row[k]) for k in ('app_name','test_scene_name','atom_scene_operation'))
-                        for row in skipped)
-        sections.append(f'<p>受调查预算限制，仅保留统计的常规候选有 {escape(labels)}。</p>')
     if not sections:
         sections.append('<p>'+{'no_operations':'未找到对应操作。','low':'低强度仅生成基础统计，未运行定向调查。'}.get(
             receipt['status'],'定向规划未完成，以下为常规分析结果。')+'</p>')
-    if note:=_post_note(receipt,rows,final):
-        sections.append(f'<p>{note}</p>')
     if local:
         updated=[]
         for key,row in rows.items():

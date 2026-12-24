@@ -29,7 +29,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const active=['pending','queued','running','not_started','summarizing'].includes(status)||
       (inProgress===true&&!['succeeded','compared','failed','timed_out','cancelled'].includes(status));
     return {active,label:active?(hasAnswer?'部分结论已生成，其他结论生成中':'结论生成中'):
-      ({succeeded:'分析完成',compared:'已完成对比',partial:'部分完成',inconclusive:'证据不足',not_investigated:'仅保留预分析，未单独深查',failed:'分析失败',timed_out:'分析失败（超时）',cancelled:'分析已取消'})[status]||'状态未确认'};
+      ({succeeded:'分析完成',compared:'已完成对比',partial:'部分完成',inconclusive:'证据不足',not_investigated:'预分析',failed:'分析失败',timed_out:'分析失败（超时）',cancelled:'分析已取消'})[status]||'状态未确认'};
   };
   const codraxReportDocument = html => {
     const policy='<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:">';
@@ -491,7 +491,6 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         ?renderOperationSummary(revision,parts[0],totals||'',background)
         :'';
       const depth=depthRows.length?'<details class="operation-frame-depth"><summary>工作台逐帧耗时核对</summary>'+
-        '<p>各项量测用于定位耗时。剩余时间包含缺测，不等于可优化时长。帧对差异使用已选定的基线帧。</p>'+
         depthRows.map(row=>'<p><strong>'+esc((row.scope==='paired_frame'?'帧对 · 目标 ':'单帧 ')+(row.vsync??'未记录帧号'))+
           '</strong>　'+esc(row.text)+'</p>').join('')+'</details>':'';
       const content=stats=>(evidence.focus_html||'')+summaryHtml+depth+'<section>'+title+stats.replace(title,'')+
@@ -647,7 +646,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
               '<div><span>'+esc(f.root_cause)+'</span><b>'+esc(f.recorded_impact)+'</b></div>').join('')+'</div></div>':'';
           });
           panels.push('<div class="issue-locks">'+lanes.join('')+
-            '<small>各处影响时长可能重叠，不能相加</small></div>');
+            '</div>');
         }
         const absentWait=waits.some(w=>facts.some(f=>f.scope==='observed_frame_series'&&f.side==='baseline'&&
           f.function===w.saved_wait.site&&f.selected===f.complete&&f.selected!=='0 帧'&&f.calls===0));
@@ -706,7 +705,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const intent=story.intent;
       const cue=intent.description?'<div class="op-script" title="'+esc(intent.raw)+'">'+
         (intent.script_step||intent.type_hint?'脚本预期':'操作描述')+' · '+esc(intent.description)+
-        '<small> 仅作定位线索，实际行为以 Trace 记录为准</small></div>':'';
+        '</div>':'';
       const pointLabel=(item,point)=>{
         const title=revision.items[item].title;
         const prefix=title.split('（'+point+'）');
@@ -738,7 +737,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
             (peak/1e6).toFixed(3)+'</text><text x="48" y="162">0</text><text x="374" y="162">'+calls+
             '</text><text x="180" y="175">帧内调用次数</text></g>'+points+'</svg><div>'+
             '<div><b class="seq-slow">◆ 丢帧</b>　'+sample(high)+'</div><div><b class="seq-task">● 未列为丢帧</b>　'+sample(other)+'</div>'+
-            '<small>仅展示已保存的 '+examples.length+' 个高负载样本。该反例说明次数不能单独解释丢帧，不能据此推算发生率。</small></div></div></figure>';
+            '<small>高负载样本 '+examples.length+' 个</small></div></div></figure>';
         }
         const columns=view.columns,tracks=view.tracks;
         const start=Math.max(0,columns.findIndex(c=>c.status==='normal'));
@@ -771,9 +770,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const platform={aosp:'Android',harmony:'OpenHarmony',guest:'卓易通客体',host:'卓易通宿主'}[view.platform]||view.platform;
         return '<figure class="op-pattern op-sequence"><figcaption>丢帧回放 · '+esc(platform)+
           '　执行 '+esc(view.execution)+'　'+columns.length+(hasBaseline?' 个目标丢帧':' 个丢帧')+'</figcaption>'+
-          '<div class="seq-ruler">'+pin+'</div><small>上方按真实时间排列，零点为本组首个丢帧起点。下方等距展开，点击任一列查看。</small>'+
+          '<div class="seq-ruler">'+pin+'</div>'+
           '<div class="seq-scroll"><div>'+head+'</div>'+cells+'</div>'+
-          '<small><b class="seq-task">●</b> 点位出现　<b class="seq-slow">◆</b> 问题现场　同列仅表示共现，空白表示未标注。</small>'+
+          '<small><b class="seq-task">●</b> 点位出现　<b class="seq-slow">◆</b> 问题现场</small>'+
           '<div class="seq-detail"><div aria-live="polite">'+cards+'</div><nav><button type="button" data-prev>← 上一处</button> '+
           '<button type="button" data-next>下一处 →</button></nav></div></figure>';
       });
@@ -895,7 +894,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const items=ordered.map(item=>{
         if(item.stage_observation){
           observations.push('<details data-operation-stage><summary>'+esc(item.title||'共同阶段量测')+
-            '</summary><p>'+esc(item.text)+'</p><small>按阶段统计，不能归到单帧。</small></details>');
+            '</summary><p>'+esc(item.text)+'</p></details>');
           return '';
         }
         const link=item.frame_link;
@@ -1023,7 +1022,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         observations.push('<details data-operation-distribution><summary>跨帧量测 · '+esc(point)+
           ' 帧均负载'+difference(load,' ms')+'，帧均调用次数'+difference(calls,' 次')+'，涉及目标 '+t.jank_vsyncs.length+' 个丢帧、基线 '+b.jank_vsyncs.length+
           ' 个丢帧</summary><div class="op-reading"><p>目标执行该点位的帧数'+change(frames)+(frames?' 帧':'')+
-          '。两侧独立统计，帧均差异不能说明单次调用变慢。</p>'+
+          '。</p>'+
           '<p>目标 '+detail(t,nt)+'。基线 '+detail(b,nb)+'。</p></div></details>');
       }
       const measurements=observations.length?'<div class="op-secondary"><h3>补充量测</h3>'+observations.join('')+'</div>':'';
@@ -1241,11 +1240,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           }).join('');
           const comparisonHeaders=hasBaseline?'<th>基线帧数</th><th>差值</th>':'';
           documentHtml=`<!doctype html><meta charset="utf-8"><section><h2>预分析根因统计</h2>
-            <p>同一帧可涉及多类根因，各行帧数不可相加。</p>
             <table><thead><tr><th>根因</th><th>目标帧数</th>${comparisonHeaders}</tr></thead><tbody>${rows}</tbody></table></section>`;
         }
-        documentHtml||=`<!doctype html><meta charset="utf-8"><p>${esc(analysis?.conclusion||
-          (!analysis&&!evidence?'本报告未提供该操作的小结，仅保留绘制观测。':''))}</p>`;
+        documentHtml||=`<!doctype html><meta charset="utf-8">${analysis?.conclusion?'<p>'+esc(analysis.conclusion)+'</p>':''}`;
         const single=!hasBaseline&&evidence?.schema==='single-version-summary/1';
         const group=single&&(ov.trace_frame_analysis?.groups||[]).find(item=>
           item.app_name===row.app_name&&item.test_scene_name===row.test_scene_name&&item.atom_scene_operation===row.atom_scene_operation);
@@ -1254,7 +1251,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           group?.agent_analysis?.frame_comparisons||row.agent_analysis?.frame_comparisons||[],single,originalReports,row,stagedComparison,
           group?.agent_analysis?.depth_rows||row.agent_analysis?.depth_rows):withOperationEvidence(documentHtml,evidence);
         const drawing=!html.includes('data-operation-alignment')&&row.drawing_observations?.length
-          ? '<details '+(!analysis&&!evidence?'open':'')+'><summary>操作绘制分布与阶段</summary><p>时间从各自操作窗口起算。对应组只在同一行内有效，未观察到绘制不代表应用阻塞。</p>'+
+          ? '<details '+(!analysis&&!evidence?'open':'')+'><summary>操作绘制分布与阶段</summary>'+
             row.drawing_observations.map(line=>'<p>'+esc(line)+'</p>').join('')+'</details>' : '';
         const source=row.supplemental_analysis?' · 补充分析（未纳入版本总结）':'';
         openAnalysis(row,`${row.app_name} · ${row.test_scene_name} · ${row.unbound_executions?.length?'未绑定操作':row.atom_scene_operation}${source}`,html+drawing,originalReports);
@@ -1410,8 +1407,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         if(interval){
           const context=document.createElement('p');
           const baselineIds=[...new Set(baselines.map(frame=>frame.vsync_id??'未记录'))];
-          context.textContent=`当前帧属于本次区间调查；结论由该区间内的关联帧共用。目标关联 VSync：${related.target.map(frame=>frame.vsync_id??'未记录').join('、')}${baselineInterval?'；基线关联 VSync：'+(baselineIds.length?baselineIds.join('、'):'未建立逐帧对照'):''}。`;
-          if(result.context_basis==='original_traces')context.textContent+='未取得可信的对齐事件区间或同执行操作窗口；本次使用各自整份原始 Trace，不能据此声称逐帧对应。';
+          context.textContent=`区间调查 · 目标关联 VSync：${related.target.map(frame=>frame.vsync_id??'未记录').join('、')}${baselineInterval?'；基线关联 VSync：'+(baselineIds.length?baselineIds.join('、'):'未建立逐帧对照'):''}。`;
+          if(result.context_basis==='original_traces')context.textContent+='整份 Trace 对照，未确认逐帧对应。';
           section.appendChild(context);
           const seconds=value=>Number.isFinite(value)?(value/1e9).toFixed(9):'未提供';
           for(const window of intervalWindows){
@@ -1628,10 +1625,6 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(count)count.textContent=baseline&&!frame.baseline_items_available?'不可用':items.length;
     const observed=document.getElementById('frameObservedCount');
     if(observed)observed.hidden=baseline;
-    const description=document.getElementById('frameViewDescription');
-    if(description)description.textContent=baseline
-      ?'展示已保存的基线丢帧自身根因及 Trace 证据，包含未与目标帧配对的记录。'
-      :'已匹配帧按目标减基线计算，未匹配目标帧的单帧根因按新增劣化计入。';
     if(evidenceCount)evidenceCount.textContent=items.filter(i=>i.trace_evidence).length;
     if(codraxCount)codraxCount.textContent=items.filter(frameHasCodraxAnalysis).length;
     cascadeFrame();
@@ -2882,7 +2875,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         <p><b>怎么验：</b><span title="${esc(verify)}">${esc(compact(verify))}</span></p>
         ${boundaries.length?`<details><summary>适用边界与风险</summary>${boundaries.map(v=>`<p>${esc(v)}</p>`).join('')}</details>`:''}
         <small>具备实施条件；未记录实施和收益验证。</small></article>`;
-    }).join('')}${rows.length>2?'<p class="muted">其余具体方案保留在已保存结果中，此处仅列前两项。</p>':''}</section>`;
+    }).join('')}</section>`;
   }
 
   function sourceCodeGuidance(cause){
@@ -2893,7 +2886,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const locations=(guide.implementation_locations||[]).filter(row=>
         /^https:\/\/(?:github\.com|android\.googlesource\.com)\//.test(row.url||''));
       if(!locations.length)return '';
-      return `<details class="analysis-result-evidence"><summary>源码依据</summary><p class="muted">固定上游源码参考，尚未核验为设备源码位置；机制所在位置不等于缺陷位置。</p>${locations.map(row=>`<p><a href="${esc(row.url)}" target="_blank" rel="noopener noreferrer">${esc(row.symbol||row.path)}${row.line?` · L${esc(row.line)}`:''}</a><br><small>${esc(row.path)} · ${esc((row.commit||'').slice(0,12))}</small></p>`).join('')}${SHOW_OPTIMIZATION_SOLUTIONS&&guide.direction?`<p>${esc(guide.direction)}</p>`:''}${SHOW_OPTIMIZATION_SOLUTIONS&&guide.verification?`<p><strong>验证：</strong>${esc(guide.verification)}</p>`:''}</details>`;
+      return `<details class="analysis-result-evidence"><summary>源码依据（上游参考）</summary>${locations.map(row=>`<p><a href="${esc(row.url)}" target="_blank" rel="noopener noreferrer">${esc(row.symbol||row.path)}${row.line?` · L${esc(row.line)}`:''}</a><br><small>${esc(row.path)} · ${esc((row.commit||'').slice(0,12))}</small></p>`).join('')}${SHOW_OPTIMIZATION_SOLUTIONS&&guide.direction?`<p>${esc(guide.direction)}</p>`:''}${SHOW_OPTIMIZATION_SOLUTIONS&&guide.verification?`<p><strong>验证：</strong>${esc(guide.verification)}</p>`:''}</details>`;
     }).join('');
   }
 
@@ -2943,11 +2936,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           '<table class="paired-evidence-table cpu-occupants"><thead><tr><th>候选核</th><th>目标</th><th>基线</th></tr></thead><tbody>'+
           [...byCpu].slice(0,5).map(([cpu,cell])=>'<tr><td>CPU '+esc(cpu)+'</td><td>'+(cell['目标帧'].join('<br>')||'未提供')+
             '</td><td>'+(cell['基线帧'].join('<br>')||'未提供')+'</td></tr>').join('')+'</tbody></table></div>'+
-          '<div class="muted">每核列出实测重叠时长前三名。不同核的重叠时长不能相加为供给损失。</div></div>';
+          '</div>';
       }
       const tables=participants?.length?participants.map(p=>
         `<div class="root-cause-evidence-title">${p.side||''}${p.role==='blocker'?'阻塞线程':p.role==='main'?'主线程':'渲染线程'}（TID ${esc(p.thread_id)}）核簇供给损失 ${(p.loss_us/1000).toFixed(3)} ms</div>`+occupantTable(p)
-      ).join('')+'<div class="muted">不同候选核可同时被占用，重叠时长不能相加为供给损失。</div>':idle?'':occupantTable(detail);
+      ).join(''):idle?'':occupantTable(detail);
       const ranking=tables?`<div class="root-cause-evidence">${tables}</div>`:'';
       if((!idle&&mechanism!=='cpu_higher_capacity_occupied')||!detail?.placements?.length)
         return original+(participants?.length?ranking:'');
@@ -3062,7 +3055,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
               ${frequencyCapEvidence(r)}
               ${dependencyOccupancy&&r.attribution_group?'<div class="analysis-result-evidence">影响时长 '+esc(r.amount)+'</div>':''}
               ${dependencyOccupancy?
-                `<div class="analysis-result-evidence">等待方 TID ${esc(r.investigation_parent.waiting_thread_id)} 与依赖线程 ${esc(r.investigation_parent.worker_name||'')} TID ${esc(r.investigation_parent.worker_tid)} 关联的等待共 ${displayNumber(r.investigation_parent.contribution_ns/1e6)} ms。其中 ${displayNumber(r.impact_duration_ns/1e6)} ms 内，依赖线程运行在低算力核，允许切入的高算力核均忙。重叠时长不代表可节省时间。</div>`:
+                `<div class="analysis-result-evidence">等待方 TID ${esc(r.investigation_parent.waiting_thread_id)} 与依赖线程 ${esc(r.investigation_parent.worker_name||'')} TID ${esc(r.investigation_parent.worker_tid)} 关联的等待共 ${displayNumber(r.investigation_parent.contribution_ns/1e6)} ms。其中 ${displayNumber(r.impact_duration_ns/1e6)} ms 内，依赖线程运行在低算力核，允许切入的高算力核均忙。</div>`:
                 r.evidence?`<div class="analysis-result-evidence">${esc(r.evidence)}</div>`:""}
         ${waits.slice(0,3).join('')}
         ${waits.length>3?'<details class="analysis-result-evidence"><summary>其余 '+(waits.length-3)+' 项阻塞增量</summary>'+waits.slice(3).join('')+'</details>':''}
@@ -3126,7 +3119,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const rows=frame?.stage_context;
     if(!Array.isArray(rows)||!rows.length)return '';
     const duration=row=>typeof row.stage_elapsed_ns==='number'&&Number.isFinite(row.stage_elapsed_ns)?(row.stage_elapsed_ns/1e6).toFixed(3):'未提供';
-    return `<details class="analysis-result-group"><summary>${esc(label)}关联阶段上下文</summary><p class="muted">阶段耗时仅作上下文，不参与根因排序。CPU执行根因按函数排他 Running 计量。</p><table><thead><tr><th>阶段</th><th>线程</th><th>阶段耗时（ms）</th></tr></thead><tbody>${rows.slice(0,5).map(row=>`<tr><td>${esc(row.root_cause)}</td><td>${esc(row.thread_id??'未提供')}</td><td>${esc(duration(row))}</td></tr>`).join('')}</tbody></table></details>`;
+    return `<details class="analysis-result-group"><summary>${esc(label)}关联阶段上下文</summary><table><thead><tr><th>阶段</th><th>线程</th><th>阶段耗时（ms）</th></tr></thead><tbody>${rows.slice(0,5).map(row=>`<tr><td>${esc(row.root_cause)}</td><td>${esc(row.thread_id??'未提供')}</td><td>${esc(duration(row))}</td></tr>`).join('')}</tbody></table></details>`;
   }
   function frameKeyEvidence(i){
     if(!SHOW_FRAME_KEY_EVIDENCE)return '';
@@ -3136,7 +3129,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const labels={cnt:'调用次数',running_time:'Running',total_time:'总时长',cost:'阻塞时长',runnable_time:'Runnable',sleep_time:'Sleep',d_time:'D',io_time:'IO',caller:'caller',count:'次数',cpu_load:'等效大核运行时长'};
     const factDiff=(i.key_evidence||[]).map(f=>(f.comparison_tables||[]).map(t=>`<h4>根因 ${esc(f.rank)} · ${esc(t.title)}对比</h4><div class="table-wrap"><table><thead><tr><th>对象</th><th>指标</th><th>目标</th><th>基线</th><th>差值（目标−基线）</th></tr></thead><tbody>${t.rows.slice(0,5).map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(labels[r.metric]||r.metric)} ${esc(r.unit)}</td><td>${val(r.target)}</td><td>${val(r.baseline)}</td><td>${r.delta==null?'不可计算':val(r.delta)}</td></tr>`).join('')}</tbody></table></div>`).join('')).join('');
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
-    return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">仅展示直接支撑当前结论的核心函数、线程或文件；完整明细请打开 Trace 查看。累计统计不表示阶段先后顺序或唤醒关系。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.slice(0,5).map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
+    return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary>${factDiff}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.slice(0,5).map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
   }
   function targetFrameAnalysis(target, title, evidence, attribution=frameAttributionRows(target)){
     if(attribution?.[0]?.root_cause_id==='trace_truncated'&&attribution[0].impact_us==null){
@@ -3289,10 +3282,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }else if(!results?.length){
       parts.push(status==='no_regression'?'目标帧时长不高于基线，未观察到帧时长劣化。':
         status==='no_material_regression'?'两帧时长增量很小。':
-        status==='not_investigated'?'两帧已配对，但目标或基线尚未完成深度取证，本次未完成双帧差异调查。':
+        status==='not_investigated'?'已配对，差异未核实。':
         investigation.diagnostics?.some(d=>d.reason==='incomplete_scheduler_coverage')?'两帧的调度状态覆盖不完整，暂不能可靠归因执行增量。':'现有证据尚不能解释差异。');
     }
-    if(results?.length)parts.push('以下是已定位的局部差异，不能相加作为整帧差额。');
     const summary=parts.map(line=>`<div class="analysis-result-evidence">${line}</div>`).join('');
     return analysisResultList(results,"差异分析",[],true,summary);
   }
@@ -3725,9 +3717,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       <div class="drawing-scroll"><svg viewBox="0 -26 ${canvas} 413" ${focus?`style="width:${canvas/994*100}%;min-width:${canvas/994*780}px" data-center="${(x(t)+x(b))/2/canvas}"`:''} role="img" aria-label="操作内目标与基线的绘制帧长、阶段和原始选帧位置">${parts.join('')}</svg></div>
       ${captureNotes.length?'<p>'+esc(captureNotes.join('　·　'))+'</p>':''}
       ${shortStages.length?'<p>'+esc(shortStages.join('　·　'))+'</p>':''}
-      ${eventNotes.size?`<div class="drawing-events">${Array.from(eventNotes.values(),({detail,role,times})=>`<span><b>${esc(detail)}</b>　${esc(times.join(' / '))} · ${esc(role)}</span>`).join('')}</div>
-      <p>两侧都能观察到事件前后的帧时，按事件先后顺序选帧。${Array.from(eventNotes.values()).some(n=>n.detail.includes('DispatchTouchEvent'))?'触点方向取按下到抬起的主要位移方向，原地触摸表示采样坐标未变。':''}${Array.from(eventNotes.values()).some(n=>n.detail.includes('动效'))?'动效起止标记场景持续时间。':''}</p>`:''}
-      <p>帧长按帧卡分析窗口计算（对数刻度）　·　横轴从各自操作起点计时${focus?'，可横向滚动查看全程':''}${preview?'　·　预览保留原始选帧位置':''}</p>
+      ${eventNotes.size?`<div class="drawing-events">${Array.from(eventNotes.values(),({detail,role,times})=>`<span><b>${esc(detail)}</b>　${esc(times.join(' / '))} · ${esc(role)}</span>`).join('')}</div>`:''}
+      <p>帧长（对数刻度）　·　操作相对时间</p>
       ${item.baseline_match?.reason?'<p>'+esc(item.baseline_match.reason==='Same key event: first subsequent frame'?'两侧都是同一关键事件后的首帧。':item.baseline_match.reason)+'</p>':''}</section>`;
   }
   function frameCard(i,idx,index,side){
@@ -3805,7 +3796,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       </div>
       <div class="frame-body">
         ${i.execution_check&&!['执行证据不足，仅对比已对齐阶段','执行观测差异'].includes(i.execution_check.status)
-          ?`<details><summary>执行核对 · ${esc(i.execution_check.status)}。原始匹配仅表示帧对应关系。</summary>${esc(i.execution_check.detail)}</details>`:''}
+          ?`<details><summary>执行核对 · ${esc(i.execution_check.status)}</summary>${esc(i.execution_check.detail)}</details>`:''}
         ${i.matching_review&&i.matching_review.review_origin!=='native_saved'?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'保留原匹配',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${i.difference_investigation?.status==='matching_review_withdrawn'?' 原匹配的双帧差异结论已撤下，保留单帧原生事实。':''}</p>`:''}
         ${verified?.reason?`<p class="muted">${esc(verified.reason)}</p>`:''}
         <div class="compare-grid">
@@ -3827,8 +3818,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
             `<details class="analysis-result-group"><summary>预分析差异${i.baseline?.vsync_id!=null?' · 基线 VSync '+esc(i.baseline.vsync_id):''}</summary>
               ${frameDifferenceAnalysis(i)}</details>`:''}
           ${i.target?.optimization_proposals?.length?optimizationProposalList(i.target?.optimization_proposals):''}
-          ${[['target',side==='baseline'?'基线帧':'目标帧'],['baseline','基线帧']].map(([side,label])=>{const frame=i[side],agent=frame?.agent_investigation;return (agent?`<p class="muted">${label} codrax agent：${esc(agent.status==='succeeded'?(agent.reason_code==='valid_model_root_cause_selection_unavailable'?'已完成调查，但未提交结构化根因':agent.reason_code?'已完成调查，结构化结果不可用':agent.result_status==='unknown'?'已完成调查，未确认目标帧根因':'已完成调查'):agent.status==='failed'?'调查失败':'状态未确认')}${agent.error?'；'+esc(agent.error):''}</p>${agent.answer_markdown?`<details class="analysis-result-group"><summary>${label} codrax agent 分析结果</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(agent.answer_markdown)}</pre></details>`:''}`:'')+(frame?.llm_candidates?.length?`<details class="analysis-result-group"><summary>${label}模型候选解释（待验证）</summary><p>引用已有证据不代表因果已被证明；以下候选不计入已确认影响统计。</p>${frame.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:'');}).join('')}
-          ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}<p class="muted">应用完成与显示侧呈现分别记录；当前操作目标及可见性仍需验证，原始检测和根因保留。</p></details>`:''}
+          ${[['target',side==='baseline'?'基线帧':'目标帧'],['baseline','基线帧']].map(([side,label])=>{const frame=i[side],agent=frame?.agent_investigation;return (agent?`<p class="muted">${label} codrax agent：${esc(agent.status==='succeeded'?(agent.reason_code==='valid_model_root_cause_selection_unavailable'?'根因未确认':agent.reason_code?'结构化结果不可用':agent.result_status==='unknown'?'未确认目标帧根因':'已完成调查'):agent.status==='failed'?'调查失败':'状态未确认')}${agent.error?'；'+esc(agent.error):''}</p>${agent.answer_markdown?`<details class="analysis-result-group"><summary>${label} codrax agent 分析结果</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(agent.answer_markdown)}</pre></details>`:''}`:'')+(frame?.llm_candidates?.length?`<details class="analysis-result-group"><summary>${label}模型候选解释（待验证）</summary>${frame.llm_candidates.map(c=>`<p><strong>${esc(c.conclusion)}</strong>：${esc(c.reason)}<br>引用：${esc((c.evidence_ids||[]).join("、"))}</p>`).join("")}</details>`:'');}).join('')}
+          ${i.presentation_validation?.frames?.length?`<details class="analysis-result-group"><summary>图层呈现证据</summary>${i.presentation_validation.frames.flatMap(f=>f.layers||[]).map(p=>`<p><strong>${esc(p.layer_name||'未命名图层')}</strong>：${esc(p.presentation_status==='presented'?'FrameTimeline 已关联显示侧呈现记录':p.presentation_status==='dropped'?'FrameTimeline 标记为丢弃':'呈现关联待确认')}；${esc(p.timeliness==='late'?'FrameTimeline 标记为延迟呈现':p.timeliness==='on_time_or_early'?'显示记录为按时或提前呈现':'及时性待确认')}</p>`).join('')}</details>`:''}
           ${cpuStageContext(i.target,'目标')}${cpuStageContext(activeBaseline?.baseline||i.baseline,'基线')}
           ${i.trace_evidence||activeBaseline||i.drawing_timeline?`<button type="button" class="pager-btn" data-frame-thumbnail="${index}" aria-expanded="false"
             aria-controls="frame-thumbnail-${index}">展开 Trace 缩略图</button>

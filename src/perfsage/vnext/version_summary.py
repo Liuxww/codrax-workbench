@@ -516,7 +516,7 @@ def _saved_slow_points(operations, citations, *, supporting=None):
     return (f'<section class="slow-points" lang="zh-CN"><div class="slow-title"><strong>{title}</strong>{link}</div>'
             '<table><thead><tr><th>慢点</th><th>目标 · 累计</th><th>基线 · 累计</th><th>累计差</th>'
             '<th>函数独占 CPU · 调查窗口</th></tr></thead><tbody>'+''.join(items)+'</tbody></table>'
-            '<p>各项按两侧实际涉及的帧分别统计。累计差受帧数影响，不能当作单帧差值。参考窗口只说明样本表现。</p></section>')
+            '</section>')
 
 
 def published_operation_findings_html(operations, counts, *, citations=None, single=False):
@@ -882,11 +882,10 @@ def saved_operation_rollup(result,error):
     if not available:
         return dict(status='failed',schema=SCHEMA,error='version_summary_investigation_failed',
             synthesis_status='unavailable',operation_coverage=coverage,error_type=type(error).__name__)
-    notice='跨操作综合生成失败。以下仅汇集已保存的操作小结，未形成新的版本级根因判断；缺失项已标明。'
     return dict(status='succeeded',schema=SCHEMA,synthesis_status='partial',
         generation_mode='saved_operation_rollup',input_coverage='available_saved_operation_summaries',
         operation_coverage=coverage,available_operations=available,unavailable_operations=len(coverage)-available,
-        error_type=type(error).__name__,html='<section><h3>版本总结（部分结果）</h3><p>'+notice+'</p><ul>'+''.join(sections)+'</ul></section>')
+        error_type=type(error).__name__,html='<section><h3>版本总结（部分结果）</h3><ul>'+''.join(sections)+'</ul></section>')
 
 def _group_side_text(label, side):
     parts=[f'{label} {side["frames"]} 帧',f'{side["sources"]} 份 Trace',
@@ -922,7 +921,7 @@ def publish_problem_groups(summary, directory, rows, index, *, single=False):
                if (row:=operations.get(source['operation_id'])) is not None)
         ir['observation_groups']=observation_group_bindings(directory,index,cited)
         ir['problem_directory_id']=directory['id']
-    if not order and not directory['unassigned']:
+    if not order:
         return
     links=defaultdict(list)
     shown=set(order[:10])
@@ -948,16 +947,10 @@ def publish_problem_groups(summary, directory, rows, index, *, single=False):
         items.append(f'<li data-problem-group="{escape(key)}">{level} · {escape(name)}'
                      f'（{escape(group["environment"])}）{counts}，涉及 {group["operations"]} 项操作'
                      +('，如 '+examples if examples else '')+'。'+detail+'</li>')
-    limit='，列出覆盖靠前的 10 组' if len(order)>10 else ''
-    note=''
-    if statistics_id:
-        note='每组按逻辑帧去重，同帧多次命中取最大有效影响时长。只统计已观测范围，'
-        note+=('不代表整体发生率。' if single else '两侧分别统计，不能据此推断配对变化或优化收益。')
+    limit='（前 10 组）' if len(order)>10 else ''
     summary['html']=summary.get('html','')+('<details class="version-problem-groups"><summary>帧问题分组 · '
         f'{len(order)} 组{limit}</summary><p>已归组 {directory["assigned"]} 条观察，'
-        f'未归组 {directory["unassigned"]} 条。机制和调用路径可重叠，组内观察数不能相加。'
-        f'同组只表示匹配同一规则，仍需核实共同根因。{note}</p>'
-        +('<ol>'+''.join(items)+'</ol>' if items else '')+'</details>')
+        f'未归组 {directory["unassigned"]} 条</p><ol>'+''.join(items)+'</ol></details>')
 
 
 def add_investigation(context,result,facts,settings,*,cancelled=lambda:False,scans=None,investigations=None,
@@ -1050,8 +1043,7 @@ def _add_investigation(context,result,facts,settings,*,cancelled=lambda:False,sc
         summary=dict(status='succeeded',schema=SCHEMA,transport='saved-operation-statistics/1',
             generation_mode='no_operation_investigations',input_coverage='saved_operation_statistics_only',
             operation_count=len(operation_rows),investigated_operation_count=0,
-            html='<section><h3>调查范围说明</h3><p>本轮没有已保存的操作调查结果，仅展示预分析统计：'+escape(text)+
-                '。</p><p>未生成逐帧根因汇总，不能据此判断没有性能问题。</p></section>')
+            html='<section><h3>丢帧统计</h3><p>'+escape(text)+'</p></section>')
         return dict(result,overview=dict(overview,agent_version_summary=summary))
     comparison={key:value for key,value in (overview.get('operation_comparison') or {}).items() if key!='rows'}
     global_overview=dict(version_comparison=overview.get('version_comparison'),operation_comparison=comparison)

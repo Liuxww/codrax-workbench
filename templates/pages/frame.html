@@ -19,7 +19,6 @@
   <div class="page-heading">
     <div>
       <h1>帧分析</h1>
-      <p id="frameViewDescription">{% if layout.has_baseline | default(true) %}目标版本展示丢帧及匹配到的基线帧；可切换查看基线自身的丢帧根因。{% else %}展示当前数据中的丢帧及其 Trace 证据。{% endif %}</p>
       <button id="frameReturnToOperationSummary" type="button" class="pager-btn" hidden>← 返回操作小结</button>
     </div>
   </div>
@@ -28,7 +27,7 @@
     <article class="metric-card">
       <div class="metric-label" id="frameViewCountLabel">可展示 UI 目标帧</div>
       <div class="metric-value" id="frameViewCount">{{ report_data.frame.overview.target_frame_count }}</div>
-      {% if report_data.frame.overview.observed_jank_count | default(none) is not none %}<div class="metric-footnote" id="frameObservedCount">检测记录 {{ report_data.frame.overview.observed_jank_count | int }} 帧；此处为已定位的逐帧记录，包含原因未明确的帧。</div>{% endif %}
+      {% if report_data.frame.overview.observed_jank_count | default(none) is not none %}<div class="metric-footnote" id="frameObservedCount">检测记录 {{ report_data.frame.overview.observed_jank_count | int }} 帧</div>{% endif %}
     </article>
     {% if layout.has_baseline | default(true) %}<article class="metric-card" data-target-frame-only>
       <div class="metric-label">已匹配基线</div>
@@ -45,7 +44,6 @@
       <div class="metric-footnote">{{ "%.1f%%"|format(unmatched_count / target_count * 100 if target_count else 0) }}</div>
     </article>{% endif %}
   </section>
-  {% if report_data.frame.operation_matching_applied | default(false) %}<p class="muted">已完成操作小结复核的帧使用复核结果，一对多按一个目标帧计数。</p>{% endif %}
 
   <section class="panel filters-panel">
     <div class="filters frame-filters">

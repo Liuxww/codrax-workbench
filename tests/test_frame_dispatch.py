@@ -54,7 +54,8 @@ def test_automatic_followup_samples_without_reusing_or_cutting_deadline(tmp_path
     overview=output['overview']
     overview['agent_version_summary'].update(html='结论',status='succeeded')
     analysis_focus.review(overview,receipt,final=True)
-    assert '另有 2 帧仅保留预分析' in overview['agent_version_summary']['html']
+    assert overview['main_agent']['review']['frame_coverage']['deferred']==2
+    assert '另有 2 帧仅保留预分析' not in overview['agent_version_summary']['html']
     assert overview['main_agent']['review']['operations'][0]['investigation']=='succeeded'
 
 

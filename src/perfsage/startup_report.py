@@ -105,7 +105,7 @@ def analysis_diagnostic_html(row):
     if diagnostic.get('status')=='supported':
         unresolved=diagnostic.get('unresolved') or []
         if not unresolved:return ''
-        return '<section class="startup-analysis-diagnostic"><h4>尚未定位的线索</h4><p>以下记录不是已确认根因，不参与根因选择或统计。</p>'+table(
+        return '<section class="startup-analysis-diagnostic"><h4>尚未定位的线索</h4>'+table(
             ['线索','内核候选值（非已确认影响）','未确认原因'],[
                 [e(c['title']),'未量化' if c.get('impact_duration_ns') is None else fmt(c['impact_duration_ns']/1e6,' ms'),e(c['reason'])]
                 for c in unresolved])+'</section>'
@@ -114,11 +114,11 @@ def analysis_diagnostic_html(row):
         'scheduler_facts_missing':'缺少调度状态事实',
         'source_or_scope_evidence_unavailable':'来源或分析范围证据不可用',
         'thread_identity_lifecycle_ambiguous':'线程归属存在歧义'}
-    gaps={}
+    gaps={'scheduler_state_coverage_incomplete':'调度状态覆盖不完整'}
     duration=lambda value:'未量化' if value is None else '%.3f ms'%(value/1e6)
     candidates=diagnostic.get('candidates') or []
-    body='<p>根因尚未确认。以下为已测调查候选，不作为已确认根因，也不计入根因统计。</p>'
-    if not candidates:return '<section class="startup-analysis-diagnostic">'+body+'<p>记录未提供可展示的调查候选。</p></section>'
+    body='<h4>根因尚未确认</h4>'
+    if not candidates:return '<section class="startup-analysis-diagnostic">'+body+'</section>'
     rows=[]
     for candidate in candidates:
         reason=reasons.get(candidate.get('reason'),'现有证据未通过根因准入')
@@ -300,7 +300,7 @@ def _harmony_process_html(row):
     early=value.get('early_initialization') or {}
     reasons={'process_incarnation_not_proven':'缺少本次进程生命周期证据','early_marker_not_observed':'未采集到对应点位'}
     return ('<h3>鸿蒙启动过程</h3><p class="sub">时间起点：'+e(origin)+'；首帧上报：'+e(report)+
-        '。首帧上报独立于既有提交／Fence 指标，不表示内容全部就绪。</p>'+
+        '</p>'+
         ('<p class="sub">早期初始化未确认：'+e(reasons.get(early.get('reason'),'证据不足'))+'</p>' if early.get('status')!='observed' else '')+
         ('<p class="sub">阶段证据未完整覆盖，保留已观测区间。</p>' if not value.get('complete') else '')+
         table(['过程阶段','耗时','证据状态'],rows))
@@ -332,7 +332,6 @@ def _causal_detail_markup(hypothesis,depth=0):
                  fmt(item['exclusive_running_ns']/1e6,' ms'),
                  fmt(item['inclusive_running_ns']/1e6,' ms'),item.get('calls','—')]
                 for item in work]))
-        output.append('<p class="sub">路径取自已记录调用，负载按函数独占 Running 计量；明细不能与父级或等待影响重复相加。未记录的更深调用无法推断。</p>')
     priority=hypothesis.get('priority_detail') or {}
     if priority:
         output.append('<h4>Runnable 优先级与 CPU 调度</h4><p>'+e(wait_evidence_text(hypothesis))+'</p>')
@@ -671,11 +670,11 @@ def _paired_startup_html(row):
                  'incompatible_startup_boundaries':'两侧启动边界口径不一致，不能进行确定性差异调查。',
                  'raw_startup_facts_unavailable':'缺少双侧原始事实，不能进行确定性差异调查。',
                  'startup_comparison_query_budget':'本次调查预算未覆盖启动差异取证。',
-                 'startup_comparison_query_failed':'双侧差异取证未完成，以下保留目标启动分析。'}
+                 'startup_comparison_query_failed':'双侧差异取证未完成。'}
         status=investigation.get('status')
-        text=('目标启动没有耗时增加，以下保留目标启动分析。' if status=='no_regression' else
-              '耗时增量不足以形成主要差异根因，以下保留目标启动分析。' if status=='no_material_regression' else
-              reasons.get(comparison.get('reason'),'当前证据不能解释启动耗时差异，以下保留目标启动分析。'))
+        text=('目标启动没有耗时增加。' if status=='no_regression' else
+              '耗时增量不足以形成主要差异根因。' if status=='no_material_regression' else
+              reasons.get(comparison.get('reason'),'当前证据不能解释启动耗时差异。'))
         content='<p class="sub">'+e(text)+'</p>'
     return '<h3>启动差异调查</h3>'+content
 

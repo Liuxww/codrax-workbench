@@ -88,4 +88,4 @@ def test_rendered_overview_explains_one_conclusion_per_window():
     payload=build_fence_window_payload(dict(schema='native-analysis-unit-analysis/1',windows=rows,trace_count=2))
     assert_visible_accounting(payload,2)
     html=ReportRenderer().render(payload,report_title='controlled mixed Fence windows')
-    assert '统计每个分析区间的首条结论，包含长帧与短帧，共 2 个区间；每个区间只计一次。' in html
+    assert '共 2 个区间' in html and '每个区间只计一次' not in html

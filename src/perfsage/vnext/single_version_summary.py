@@ -586,7 +586,7 @@ def _render_observed_io(observation, *, version, ref=None):
 def _render(packet, *, version=False, version_issues=''):
     # Keep measured evidence separate from the reviewed narrative.
     count = f'共 {packet["total_frames"]} 帧丢帧'
-    coverage = '以下结论覆盖已保存帧，采集或统计范围未完整对账。' if not packet['complete'] else ''
+    coverage = '采集或统计覆盖不完整。' if not packet['complete'] else ''
     out = [] if version else [f'<section><h2>操作总结</h2><p><strong>{count}。</strong></p>']
     unexplained = packet['unexplained_frames']
     gap = f'<p>另有 {unexplained} 帧的原因仍缺少足够 Trace 信息。</p>' if unexplained else ''
@@ -635,7 +635,7 @@ def _render(packet, *, version=False, version_issues=''):
         out.append(sample_text)
         out.append('</li>')
     if packet['findings']:
-        out.append('</ol><p>各问题按物理帧去重。同一帧可同时出现在多项问题中，各项帧数和时长不可相加推算净影响。</p>')
+        out.append('</ol>')
     if details:
         out.append('</details>')
     if version:
@@ -933,7 +933,6 @@ def finalize_version(context, result, check):
         if saved:
             mode='deterministic_published_operation_findings'
             version.update(operation_citations=citations,synthesis_status='partial')
-            saved='<p>版本归纳未完成，以下为已保存的操作小结。</p>'+saved
         version.update(html=_render(packet,version=True,version_issues=saved),generation_mode=mode,
                        synthesis_reason=composition['reason'],editor_receipt=dict(status='deterministic_fallback'))
         if composition.get('error'):

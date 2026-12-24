@@ -2031,7 +2031,7 @@ def _render_frame_cpu(rows):
             +''.join(table_rows)+'</tbody></table></details>')
     note = f'目标 {len(rows)} 个丢帧中，{coverage}。'
     return note, ('<details><summary>全部目标丢帧的 CPU 对照</summary>'
-        f'<p>{note}候选组对每帧等权取均值。共有点位可能嵌套，各行单独看。</p>'
+        f'<p>{note}</p>'
         +''.join(tables)+'</details>')
 
 
@@ -2202,7 +2202,7 @@ def _milestone_cpu_work(rows):
                      for key, label in labels.items() if totals[0][key] or totals[1][key])
     table += table_row('合计', *(sum(side.values()) for side in totals), total=True)
     table += '</tbody></table>'
-    table += f'<p>覆盖 {len(covered)} 对帧。嵌套点位只计最内层的 CPU 执行时间。'
+    table += f'<p>覆盖 {len(covered)} 对帧。'
     if any(window['operation_scheduler']['covered_ns']<window['end_ns']-window['start_ns']
            for pair in covered for window in pair):
         table += '两侧按已观测时长对账，调度覆盖缺口另计入正文差额下界。'
@@ -2902,7 +2902,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         startup_notes = list(system_startup_notes(execution_flow['executions']))
         if startup_notes:
             execution_details += ('<details><summary>系统启动画面阶段对照（仅供参考）</summary>'
-                                  '<p>时长为系统线程 doFrame 区间，不计入应用丢帧或严格帧对。</p><ul>'
+                                  '<ul>'
                                   + ''.join(f'<li>{escape(note)}</li>' for note in startup_notes)
                                   + '</ul></details>')
         if application_checks or comparison_details:
@@ -2945,17 +2945,13 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                 scope = '已有局部参照，尚未核实造成丢帧差异的原因'
             elif any((item.get('behavior') or {}).get('alignment_basis')=='drawing'
                      for item in execution_flow['executions']):
-                scope = '无法按共同绘制区间归因，单帧对应以帧卡的独立证据为准'
-            elif any({capture['side'] for capture in item.get('operation_captures',())
-                      if capture.get('events') or capture.get('applications')} == set(_SIDES)
+                scope = '无法按共同绘制区间归因'
+            elif covered_operations or any({capture['side'] for capture in item.get('operation_captures',())
+                     if capture.get('events') or capture.get('applications')} == set(_SIDES)
                      for item in execution_flow['executions']):
-                scope = '同次操作两侧的已录观测可供对照，共同阶段和逐帧对应尚未核实'
-            elif covered_operations:
                 scope = '共同阶段和逐帧对应尚未核实'
             elif recorded_on_both:
                 scope = '同次操作两侧均有录制覆盖，共同阶段和逐帧对应尚未核实'
-            else:
-                scope += '，无法判断哪些丢帧由版本变化引起'
             observations.append((reason + '，' if reason else '') + scope)
             if review_fact:
                 out.append(section_html('frames',[review_fact]))
@@ -2969,7 +2965,6 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         mechanism_facts, mechanism_details = _mechanism_comparison_facts(grouped['groups'])
         if mechanism_details:
             execution_details += ('<details><summary>配对机制证据</summary>'
-                                  '<p>同一帧可能出现在多组，组间帧数和时长不可相加。</p>'
                                   +mechanism_details+'</details>')
     conclusions = defaultdict(dict)
     paired_baselines = defaultdict(dict)
@@ -3279,7 +3274,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
         if points:
             headers = ('本侧帧','对侧参考帧','已对齐点位','本侧','对侧','差额')
             ledger_details += ('<details><summary>共有点位的耗时</summary>'
-                '<p>以下仅比较能核实起止的点位。整帧对应及丢帧变化待核实。</p><table><thead><tr>'
+                '<p>整帧对应及丢帧变化待核实。</p><table><thead><tr>'
                 +''.join(f'<th scope="col">{header}</th>' for header in headers)
                 +'</tr></thead><tbody>'+''.join(points)+'</tbody></table></details>')
         dependency_rows = []
@@ -3324,7 +3319,7 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
             dependency_rows.append(f'<li>{escape(label)}。{escape(description)}{breakdown}</li>')
         if dependency_rows:
             ledger_details += ('<details><summary>依赖链耗时去重</summary>'
-                '<p>按帧等待线程的墙钟区间去重。被等待线程的耗时作为链路分解。</p><ul>'
+                '<ul>'
                 +''.join(dependency_rows)+'</ul></details>')
     top_findings = []
     incomplete_comparison = False
@@ -3763,16 +3758,12 @@ def render_sections(packet=None, *, preanalysis_statistics=(), operation=None, c
                             *behavior_facts,_AGENT_CONCLUSIONS,*statuses,'</ol>'))
             if ranked_note:
                 ledger_details += f'<details><summary>配对证据覆盖</summary><p>{escape(ranked_note)}</p></details>'
-            if ranked_evidence is not None and sum(item.source == 'scenario-difference' for item in visible) > 1:
-                out.append('<p>同一帧可能涉及多项差异，以上帧数和耗时不可相加。</p>')
         if incomplete_comparison:
-            note = '<p>基线根因记录不完整，记录数差只用于核对样本。</p>'
+            note = '<p>基线根因记录不完整。</p>'
             if comparison_prose:
                 execution_details += note
             else:
                 out.append(note)
-    else:
-        out.append('<p>本次操作的丢帧统计见下方。</p>')
     if background and not frame_cpu:
         out.append(background)
         background = ''

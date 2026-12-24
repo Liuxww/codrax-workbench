@@ -256,7 +256,7 @@ def test_replan_uses_one_vacant_slot_and_dispatches_only_reviewed_windows(tmp_pa
     if custom:
         assert receipt['answers'][0]['status']=='insufficient'
     else:
-        assert output['overview']['agent_version_summary']['html'].count('本次重点核对')==1
+        assert '本次重点核对' not in output['overview']['agent_version_summary']['html']
     sent.clear()
     restored=ops.add_summaries(context,early[0],resume_investigation=True)
     assert restored['overview'][field]['deep_operations']==receipt['deep_operations']
@@ -286,7 +286,7 @@ def test_goal_review_rejects_wrong_scope_and_stale_findings(platform):
     assert goals['comparable_jank']['status']=='answered' and goals['comparable_jank']['comparable_delta']==0
     assert goals['measurement']['status']=='partial' and goals['measurement']['input_id']=='v1'
     assert goals['frame_cause']['status']==goals['experience']['status']=='insufficient'
-    assert '持平仍可能存在局部变慢' in overview['agent_version_summary']['html']
+    assert overview['agent_version_summary']['html']=='原文'
     assert any('同次操作丢帧差值 +0 帧' in text for _,_,_,text in project(None,dict(overview=overview)))
     row['operation_statistics']['comparison_coverage']['common_executions']=0
     facts['M']['scope']='reference'
@@ -296,7 +296,7 @@ def test_goal_review_rejects_wrong_scope_and_stale_findings(platform):
     assert assess()['measurement']['status']=='insufficient'
     revision['input_id']='v2'
     assert assess()['measurement']['status']=='insufficient'
-    assert overview['agent_version_summary']['html'].count('本次重点核对')==1
+    assert overview['agent_version_summary']['html']=='原文'
 
 
 def test_review_langchain_only_admits_delivered_operations_and_stops_at_budget(monkeypatch):
@@ -360,7 +360,7 @@ def test_single_v2_reviews_only_target_measurements(tmp_path,monkeypatch):
     goals=receipt['review']['operations'][0]['goals']
     assert set(goals)=={'observed_frames','measurement','frame_cause'}
     assert goals['observed_frames']['raw_target']==1
-    assert '目标侧实测' in output['overview']['agent_version_summary']['html']
+    assert '目标侧实测' not in output['overview']['agent_version_summary']['html']
 
 
 def test_default_version_rollup_keeps_preliminary_report_but_records_failed_synthesis(tmp_path,monkeypatch):
@@ -387,7 +387,8 @@ def test_default_version_rollup_keeps_preliminary_report_but_records_failed_synt
     assert out['main_agent']['completion']=='open'
     assert dict(operation_id=None,goal='version_fallback') in out['main_agent']['review']['open_goals']
     assert out['agent_version_summary']['synthesis_status']=='partial'
-    assert '版本总结未完整生成' in out['agent_version_summary']['html']
+    assert '版本总结未完整生成' in out['main_agent']['review']['gap_summary']
+    assert '版本总结未完整生成' not in out['agent_version_summary']['html']
     assert '仅含操作小结' not in out['agent_version_summary']['html']
 
 
@@ -409,7 +410,7 @@ def test_unprompted_comparison_measures_selected_operations(tmp_path,monkeypatch
     assert receipt['platform']==platform==calls[0]['platform']
     assert not receipt['custom'] and 'request' not in calls[0] and 'analysis_focus' not in overview
     assert all(c['stage_checks']['running_ns']['direction']=='unknown' for c in receipt['review']['operations'])
-    assert '未找到共同阶段' in receipt['review']['observation']
+    assert all(c['coverage_reason']=='未找到共同阶段' for c in receipt['review']['operations'])
     assert receipt['completion']=='open'
 
 
@@ -431,8 +432,11 @@ def test_unprompted_flat_count_keeps_opposite_stage_changes():
     assert review['goals']['measurement']['source']=='stage_checks'
     assert review['stage_checks']['running_ns']['direction']=='mixed'
     html=o['agent_version_summary']['html']
-    assert '评论加载的丢帧数持平，但' in html and '+14.000 ms' in html and '2/3' in html
-    assert '主线程调度记录未覆盖完整阶段' in html
+    risk,=o['main_agent']['review']['counterexamples']
+    assert risk['operation_id']==key and risk['difference']=='+14.000 ms'
+    assert (risk['measured'],risk['comparable'])==(2,3)
+    assert review['coverage_reason']=='主线程调度记录未覆盖完整阶段'
+    assert html=='原文'
     analysis_focus.publish(o,o['main_agent'],final=True)
     assert o['agent_version_summary']['html']==html
 
@@ -504,22 +508,20 @@ def test_default_failed_revision_keeps_evidence_until_successful_retry(platform)
     assert check['summary_attempt']==dict(phase='revised',status='unavailable',
          reason_code='summary_request_failed',error_type='ValueError',published_phase='first')
     html=o['agent_version_summary']['html']
-    assert '首页&lt;滑动&gt;' in html and '首稿' in html and 'private detail' not in html
+    assert html=='版本小结'
     assert publish()==result and o['agent_version_summary']['html']==html
     o['main_agent']['review_error']='TimeoutError'
     summary.update(phase='revised',last_attempt=dict(phase='revised',status='succeeded'))
     assert publish()['review']['open_goals']==[dict(operation_id=None,goal='initial_review')]
-    assert '首轮复核未完成' in o['agent_version_summary']['html']
+    assert o['agent_version_summary']['html']==html
     o['main_agent'].pop('review_error')
     o['main_agent']['post_review']=dict(reason='review_failed')
     assert publish()['review']['open_goals']==[dict(operation_id=None,goal='post_review')]
-    assert '首轮复核未完成' not in o['agent_version_summary']['html']
+    assert o['agent_version_summary']['html']==html
     o['main_agent']['post_review']=dict(reason='no_new_evidence')
     assert publish()['completion']=='answered'
     assert o['main_agent']['review']['open_goals']==[]
-    assert '首稿' not in o['agent_version_summary']['html']
-    assert o['agent_version_summary']['html'].count('<!-- goal-review -->')==1
-    assert '深查后的复核未完成' not in o['agent_version_summary']['html']
+    assert o['agent_version_summary']['html']==html
     summary.clear()
     summary['last_attempt']=dict(phase='first',status='unavailable',reason_code='summary_response_rejected')
     assert publish()['review']['open_goals']==[dict(operation_id=key,goal='summary_failed')]
@@ -630,13 +632,13 @@ def test_post_review_dispatch_and_resume_only_the_new_operation(tmp_path,monkeyp
     assert post['triggers'][post['added'][0]]['operation_id']==receipt['deep_operations'][0]
     if not window:
         assert post['reason']=='no_window' and sent==['Op0']
-        assert '补查候选缺少可用窗口' in output['overview']['agent_version_summary']['html']
+        assert '补查候选缺少可用窗口' not in output['overview']['agent_version_summary']['html']
         return
     assert sent==['Op0','Op5'] and len(receipt['deep_operations'])==2
     assert post['reason']=='supplement' and post['admitted']==post['added']
     body=output['overview']['agent_version_summary']['html']
-    assert body.count('已追加调查 1 项操作')==1 and '正在补查' not in body
-    assert '从「App / Case / Op0」的线索出发，补查「App / Case / Op5」' in body
+    assert '已追加调查' not in body and '正在补查' not in body
+    assert '从「App / Case / Op0」的线索出发' not in body
     checkpoint=next(s for s in snapshots if s['overview'][field].get('post_review'))
     assert not checkpoint['overview'][field]['final']
     sent.clear()
@@ -849,7 +851,7 @@ def test_large_focus_keeps_examples_in_overview_and_details_in_operation():
     receipt['review_error']='APIStatusError'
     analysis_focus.publish(overview,receipt,final=True)
     body=overview['agent_version_summary']['html']
-    assert '模型复核未完成' in body and '差值 -8 ms' in body and '差值 -1 ms' in body
+    assert '模型复核未完成' not in body and '差值 -8 ms' in body and '差值 -1 ms' in body
     assert '执行 999 阶段' not in body and body.count('分析关注点')==1
 
 

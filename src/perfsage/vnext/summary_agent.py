@@ -175,9 +175,7 @@ def _split_issues(value,statistics):
 
 
 def _boundary_answer():
-    return dict(summary='本次调查未形成通过证据校验的问题归纳，请结合已保存的帧分析与根因统计查看。',
-        summary_evidence_refs=[],highlights=[],issues=[],other_issues='',
-        limitations='自动总结未通过完整校验；此说明不代表没有性能问题，也不替代已保存的分析事实。')
+    return dict(summary='暂无已核实结论',summary_evidence_refs=[],highlights=[],issues=[],other_issues='',limitations='')
 
 
 def _merge_issues(value,statistics):
@@ -208,7 +206,6 @@ def partial_answer(candidate,previous,evidence,*,version=False,themes=False):
     """Keep validated content; an empty boundary makes no unverified claims."""
     if previous is not None:
         value=json.loads(_json(previous))
-        value['limitations']+=' 最终修订未通过校验，保留此前已通过引用校验的归纳，未完成最终复核。'
         return validate_answer(value,evidence,version=version,themes=themes),'partial'
     value=_boundary_answer()
     if isinstance(candidate,dict) and isinstance(candidate.get('issues'),list) and evidence.known:
@@ -218,7 +215,7 @@ def partial_answer(candidate,previous,evidence,*,version=False,themes=False):
             try:value=validate_answer(trial,evidence,version=version,themes=themes)
             except (ValueError,TypeError,KeyError):continue
     if value['issues']:
-        value['summary']='本次仅展示已通过引用校验的问题；其余归纳未通过校验，不能据此判断完整问题覆盖。'
+        value['summary']='部分结果'
         return validate_answer(value,evidence,version=version,themes=themes),'partial'
     return _boundary_answer(),'unavailable'
 
@@ -255,10 +252,7 @@ def validate_answer(value, evidence, *, version=False,themes=False):
             refs(pattern['evidence_refs'])
             refs(pattern['counterevidence_refs'],required=False)
     if not version and not themes:
-        split=_merge_issues(_split_issues(value,evidence.statistics),evidence.statistics)
-        if len(split['issues'])!=len(value['issues']):
-            split['limitations']+=' 问题已按保存根因组归并或拆分；各组详情仅保留可独立归属的场景，优化建议需另行验证。'
-        value=split
+        value=_merge_issues(_split_issues(value,evidence.statistics),evidence.statistics)
     if len(value['issues'])>(5 if version else 10):raise ValueError('summary split exceeds issue limit')
     supported_issues=[]
     for issue in value['issues']:
@@ -1334,7 +1328,6 @@ async def run_agent(settings, evidence, packet, check, deadline, directory, inve
         raise ValueError('summary agent returned no validated answer')
     if agent_failures or any(result.get('status')!='succeeded' for result in agent_results.values()):
         synthesis_status = 'partial' if answer.get('issues') else 'unavailable'
-        answer['limitations'] += ' codrax agent 深入调查未全部完成；现有内容包含保存事实归纳，不能视为完整Trace调查。'
     return answer, dict(model_calls=len(usage), model_timings=model_calls, tools=calls, usage=usage,
         codrax_investigations=list(agent_results.values()),
         codrax_investigation_failures=agent_failures,
@@ -1398,7 +1391,6 @@ def invoke_summary(settings, directory, packet, timeout, cancelled, *, task_name
             check()
             previous = json.loads(saved.read_text('utf-8'))
             answer = validate_answer(previous['answer'], evidence, version=packet['analysis_task']=='version_investigation_summary',themes=investigations is not None)
-            answer['limitations'] += ' 调查超时或模型临时故障重试耗尽，保留已校验草稿，最终复核未完成。'
             timings=json.loads((directory/'model-calls.json').read_text('utf8'))['calls'] if (directory/'model-calls.json').is_file() else []
             receipt = dict(model_calls=len(timings) if timings else previous['model_calls'],model_timings=timings,tools=[],usage=[],
                 final_evidence_review=False,correction_rounds=0,synthesis_status='partial',
@@ -1471,7 +1463,6 @@ def project_answer(answer, evidence, packet, *, version=False,themes=False):
             pattern['context_evidence_labels'] = [evidence_label(evidence.known[ref]) for ref in pattern['evidence_refs']
                 if evidence.statistics.observations.get(ref) not in members]
             pattern['counterevidence_labels'] = [evidence_label(evidence.known[ref]) for ref in pattern['counterevidence_refs']]
-    display['limitations'] += ' 场景分析仅覆盖已查证样本；根因统计覆盖保存事实，二者范围不同。累计影响可重叠，不代表整帧墙钟或可节省时长。'
     replacements={ref:evidence_label(scope) for ref,scope in evidence.known.items()}
     replacements.update({ref:root['name'] for ref,root in evidence.statistics.roots.items()})
     pattern=re.compile('|'.join(re.escape(ref) for ref in sorted(replacements,key=len,reverse=True))) if replacements else None

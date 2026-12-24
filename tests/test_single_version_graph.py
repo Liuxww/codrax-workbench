@@ -287,7 +287,8 @@ def test_single_version_fallback_publishes_only_bound_operation_findings(tmp_pat
     version=single_version_summary.finalize_version(context,result,lambda:None)['overview']['agent_version_summary']
     assert version['generation_mode']=='deterministic_published_operation_findings'
     assert version['synthesis_status']=='partial' and version['editor_receipt']['status']=='deterministic_fallback'
-    assert '版本归纳未完成' in version['html'] and '样本 0' in version['html'] and '样本 1' not in version['html']
+    assert '版本归纳未完成' not in version['html']
+    assert '样本 0' in version['html'] and '样本 1' not in version['html']
     assert '布局负载，影响15.000ms，2次丢帧' in version['html']
     assert '基线' not in version['html'] and 'single-version-themes' not in version['html']
     assert [source['input_id'] for source in version['operation_citations']]==['0']

@@ -178,7 +178,8 @@ def test_reopening_old_difference_overview_counts_standalone_cards(tmp_path,plat
         shown=json.loads(re.search(r'<script type="application/json" data-platform-payload>(.*?)</script>',html,re.S)[1])
     else:
         shown=payload(html)
-    assert '各按单帧分析的首条结论统计' in html
+    assert '各按单帧分析的首条结论统计' not in html
+    assert 'frameViewDescription' not in html and '图例附基线' not in html
     assert [(r['root_cause'],r['affected_frames'],r['baseline_count'])
             for r in shown['overview']['root_cause_distribution']]==[('cause target',1,0),('cause baseline',0,3)]
     assert shown['frame']['items'][0]['difference_results'][0]['root_cause']=='旧差异标题'

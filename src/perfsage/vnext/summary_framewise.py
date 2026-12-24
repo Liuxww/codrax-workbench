@@ -2079,16 +2079,13 @@ def wait_threads_html(records):
         relation='关联' if role=='唤醒关联线程' else '影响'
         lines.append(f'<li><strong>{escape(name)}</strong>　{role} · {relation} {len(frames)} 帧'
                      +(' · '+escape(scope) if scope else '')+'<br>'+'<br>'.join(details)+'</li>')
-    note='按线程名统计目标帧，同帧可涉及多个线程，帧数不可相加。'
-    if '唤醒关联线程' in roles:
-        note+='按等待结束时的唤醒关系推断疑似阻塞线程，不能确认持锁者身份。原始 owner TID 来自锁标记。'
     preview=''
     if len(roles)==1 and not context:
         preview='、'.join(f'{escape(key[3])}（{len(frames)} 帧）' for key,frames in ordered[:2])
         if len(ordered)>2:
             preview+='等'
     return (f'<details class="wait-threads"><summary>{labels}明细　{preview} · 覆盖目标 {len(covered)} 帧</summary>'
-            f'<p>{note}</p><ul>'+''.join(lines)+'</ul></details>')
+            '<ul>'+''.join(lines)+'</ul></details>')
 
 
 def _render_framewise(plan,frames,*,single_version_sections=False,include_markdown=True,include_html=True):
@@ -2194,7 +2191,6 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
         if include_markdown:
             cells=[group['title'],*impacts,*frame_text]
             lines.append('| '+' | '.join(value.replace('|','\\|').replace('\n','<br>') for value in cells)+' |')
-    statistics_note='同一帧可涉及多类根因，各行帧数不可相加。'
     statistic_body=[]
     for section,(rows,_) in statistic_sections.items():
         category=f'<th scope="rowgroup" rowspan="{len(rows)}" class="root-cause-category">{escape(section)}</th>'
@@ -2204,7 +2200,7 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
     widths=(16,28,14,14,8,20) if has_baseline else (20,38,18,24)
     columns='<colgroup>'+''.join(f'<col style="width:{width}%">' for width in widths)+'</colgroup>'
     statistics_html=('<details class="root-statistics-section"><summary><h3 style="display:inline">预分析根因统计</h3></summary>'
-        f'<p>{statistics_note}</p><div class="root-cause-table-wrap"><table class="root-cause-table">{columns}<thead><tr>'
+        f'<div class="root-cause-table-wrap"><table class="root-cause-table">{columns}<thead><tr>'
         +''.join(f'<th scope="col">{header}</th>' for header in headers)+'</tr></thead>'
         +''.join(statistic_body)+'</table></div></details><!-- operation-difference-details -->')
     blocks=[];frame_markdown=[];projected=[];shared_blocks={};linked_frames={}
@@ -2235,7 +2231,7 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
         shared=frame.get('investigation_id')
         if shared and shared in shared_blocks:
             linked_frames[shared].append(escape(label)+' · '+button)
-            frame_markdown.append('## '+label+'\n\n状态：'+state+'\n\n本帧共享区间调查 '+shared+' 的结论，原文见该区间首条结果。')
+            frame_markdown.append('## '+label+'\n\n状态：'+state+'\n\n区间调查：'+shared)
             continue
         if shared:
             shared_blocks[shared]=len(blocks);linked_frames[shared]=[escape(label)+' · '+button]
@@ -2254,17 +2250,7 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
     for identity,index in shared_blocks.items():
         links='<p>本区间关联帧：</p><ul>'+''.join('<li>'+value+'</li>' for value in linked_frames[identity])+'</ul>'
         blocks[index]=blocks[index].replace('<!--interval-links:'+identity+'-->',links)
-    scope_note=('本轮按 %d 个区间调查，关联 %d 个目标帧。'%(len(shared_blocks),len(frames)) if shared_blocks else '本轮调查 %d 个目标帧。'%len(frames))
     generation_in_progress=any(generation_state(f['status'],False,f.get('in_progress'))['in_progress'] for f in frames)
-    if generation_in_progress:scope_note+='结论生成中，已生成的逐帧结论持续更新。'
-    if plan.frame_decisions is not None:
-        scope_note+='本操作共 %d 个候选帧，工作台补查后按需选择 %d 帧。未选帧保留预分析。'%(
-            len(plan.frame_decisions['decisions']),len(plan.dispatch_targets))
-    elif plan.investigation_scope=='paired':
-        scope_note+='仅包含复核后的匹配/参考帧对，其他 %d 个目标帧未纳入本轮，不据此认定版本劣化原因。'%(len(plan.targets)-len(frames))
-    elif plan.investigation_scope=='eligible':
-        excluded=[i for i in plan.targets if plan.execution_difference(i) is not None]
-        scope_note+='已排除 %d 个测试执行覆盖不同的目标帧；其余目标帧全部调查，有可用对照时分析差异，没有对照时调查单帧。'%len(excluded)
     navigation="""<style>
 .root-cause-table-wrap{overflow-x:auto}
 .root-cause-table{table-layout:fixed;min-width:38rem;margin:0}
@@ -2296,7 +2282,7 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
         side:button.dataset.codraxSide},'*');
 });</script>"""
     section_title='Codrax 区间对比结论' if shared_blocks else 'Codrax 逐帧对比结论'
-    addition='' if plan.investigation_scope=='statistics_only' else '<section><h2>'+section_title+'</h2><p>'+scope_note+'</p>'+''.join(blocks)+'</section>'
+    addition='' if plan.investigation_scope=='statistics_only' else '<section><h2>'+section_title+'</h2>'+''.join(blocks)+'</section>'
     coverage,coverage_html,coverage_markdown=comparison_coverage(population,single_version_view=single_version_sections,
         include_markdown=include_markdown)
     def count_label(value):return str(value) if type(value) is int else '未提供'
@@ -2363,14 +2349,14 @@ def _render_framewise(plan,frames,*,single_version_sections=False,include_markdo
         return html,'',statistics,coverage,projected,generation_in_progress
     markdown_headers=['二级分类',*metric_labels,*(label for _,label in frame_columns)]
     markdown_header='| '+' | '.join(markdown_headers)+' |\n| '+' | '.join(['---']*len(markdown_headers))+' |\n'
-    statistics_markdown='### 预分析根因统计\n\n'+statistics_note+'\n\n'+''.join(
+    statistics_markdown='### 预分析根因统计\n\n'+''.join(
         f'#### {section}\n\n'+markdown_header+'\n'.join(lines)+'\n\n'
         for section,(_,lines) in statistic_sections.items())
     startup_markdown=f'**{startup_comparison}**\n\n' if startup_comparison else ''
     markdown=(coverage_markdown+statistics_markdown if single_version_sections else
         '# 辅助统计与快速分析\n\n'+' · '.join(totals+differences)+'\n\n'+startup_markdown+coverage_markdown+statistics_markdown+
         (escape(phase_text)+'\n\n' if phase_text else '')+difference_markdown+sequence_markdown+review_markdown)
-    if plan.investigation_scope!='statistics_only':markdown+='\n\n# '+section_title+'\n\n'+scope_note+'\n\n'+'\n\n'.join(frame_markdown)
+    if plan.investigation_scope!='statistics_only':markdown+='\n\n# '+section_title+'\n\n'+'\n\n'.join(frame_markdown)
     return html,markdown,statistics,coverage,projected,generation_in_progress
 
 
@@ -2393,9 +2379,6 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
     planning=receipt.get('operation_planning')
     if planning:
         from .operation_summary_tools import behavior_measurements
-        status={'full_path_fallback':'规划未完成，转入全帧调查','round_budget':'规划轮数已用尽',
-                'admitted_actions_exhausted':'所有候选帧均已批查并尝试单帧诊断',
-                'planner_finished':'规划器结束调查','no_eligible_frames':'没有准入帧'}[planning['status']]
         lines=[]
         for frame in frames:
             identity=frame['target_observation_id']
@@ -2407,19 +2390,10 @@ def assemble_framewise(directory,report,receipt,frames,plan,matching_complete,er
             items=[f'{row["layer"]}/{row["category"]} {row["count"]} 次（{row["coverage"]}）'
                    for row in measured.get('observations',())]
             lines.append(label+'：'+('，'.join(items) if items else '缺少可用的分类覆盖记录'))
-        reports=[frame for frame in frames if frame.get('report')]
-        note=f'{status}。候选 {len(frames)} 帧，已交付单帧报告 {len(reports)} 帧，取得批查回执 {len(lines)} 帧。'
-        unavailable=sum((frame.get('investigation_json') or {}).get('status') in ('unavailable','invalid')
-                        for frame in reports)
-        if unavailable:
-            note+=f'其中 {unavailable} 份单帧报告缺少可用的结构化诊断回执。'
-        if gaps:=planning.get('preanalysis_groups_without_diagnosis'):
-            uncovered={identity for group in gaps for identity in group['frames']}
-            note+=f'仍有 {len(gaps)} 类预分析线索没有代表帧完成诊断，涉及 {len(uncovered)} 个不同候选帧。'
-        detail=('<details><summary>工作台批查范围</summary><ul>'+
-                ''.join('<li>'+escape(line)+'</li>' for line in lines)+'</ul></details>') if lines else ''
-        html=html.removesuffix('</body></html>')+'<p>'+escape(note)+'</p>'+detail+'</body></html>'
-        markdown+='\n\n'+note+''.join('\n\n'+line for line in lines)
+        if lines:
+            detail='<details><summary>逐帧分类量测</summary><ul>'+''.join('<li>'+escape(line)+'</li>' for line in lines)+'</ul></details>'
+            html=html.removesuffix('</body></html>')+detail+'</body></html>'
+            markdown+=''.join('\n\n'+line for line in lines)
     if preview:
         # Match atomic_text followed by read_text, including embedded Windows
         # reports whose original CRLF is translated on write as well as read.

@@ -516,7 +516,7 @@ def test_single_version_caps_summaries_and_keeps_all_statistics(tmp_path,monkeyp
     assert summary['generation_mode']=='deterministic'
     assert '分布在 7 项操作' in summary['html']
     assert '增量' not in summary['html'] and '基线影响' not in summary['html']
-    assert ('未完整对账' in summary['html']) is partial
+    assert ('采集或统计覆盖不完整' in summary['html']) is partial
     rows=output['overview']['operation_comparison']['rows']
     assert [row['atom_scene_operation'] for row in rows if 'operation_evidence' in row]==[
         'Op1','Op3','Op4','Op2','Op5','Op0','Op6'][:expected]

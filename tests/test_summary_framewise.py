@@ -496,6 +496,8 @@ def test_original_answers_use_vsync_labels_and_exact_navigation(tmp_path):
     assert '目标 VSync 907 · 基线 VSync 906' in html and '帧 1' not in html
     assert 'data-codrax-frame="'+frame['comparison_id']+'"' in html and '查看帧分析' in html
     assert 'codrax-focus-frame' in html and 'unchanged original' in html
+    for body in (html,Path(result['markdown_path']).read_text('utf8')):
+        assert '本轮调查' not in body and '各行帧数不可相加' not in body
     assert '<details class="codrax-frame-result"><summary>' in html
     assert '<details open>' not in html
 

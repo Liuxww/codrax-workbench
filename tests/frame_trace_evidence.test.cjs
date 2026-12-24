@@ -58,7 +58,7 @@ assert(!html.includes('stroke-width="3"'));
 assert(!html.includes(' · 唤醒链'));
 assert(html.includes('stroke="#c92539"'));
 html=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:{...w,relations:[]}}});
-assert(!html.includes('marker-end='));assert(html.includes('不绘制阻塞箭头'));
+assert(!html.includes('marker-end='));assert(!html.includes('不绘制阻塞箭头'));
 assert.equal(globalThis.PerfSageFrameTraceEvidence.render({}), '');
 const pairedHtml=globalThis.PerfSageFrameTraceEvidence.render({trace_evidence:{target:w,baseline:w}});
 assert(pairedHtml.includes('基线版本 · 对应帧'));

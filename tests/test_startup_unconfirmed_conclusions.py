@@ -24,6 +24,7 @@ def test_saved_below_threshold_measurements_are_visible_but_never_promoted():
     assert converted['analysis_diagnostics']['status']=='insufficient'
     assert len(converted['analysis_diagnostics']['candidates'])==1
     assert html.count('根因尚未确认')>=3
+    assert '以下为已测调查候选' not in html and '不计入根因统计' not in html
     assert all(text in html for text in ('66.181 ms','67.514 ms','实测影响未达到当前准入阈值','调度状态覆盖不完整'))
     assert 'data-startup-cause-title=' not in html
     assert result==before
@@ -53,5 +54,7 @@ def test_supported_primary_keeps_the_existing_confirmed_report():
 def test_missing_saved_findings_explains_unavailable_record_without_fabrication():
     result=saved_result();result['findings']=[]
     row=project(result)['startups'][0]
-    assert row['analysis_diagnostics']==dict(status='unavailable',candidates=[])
-    assert '记录未提供可展示的调查候选' in render_startup_report(result)
+    assert row['analysis_diagnostics']==dict(status='unavailable',candidates=[],unresolved=[])
+    html=render_startup_report(result)
+    assert '根因尚未确认' in html and '记录未提供可展示的调查候选' not in html
+    assert 'data-startup-cause-title=' not in html

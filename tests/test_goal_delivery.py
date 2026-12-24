@@ -85,7 +85,8 @@ def test_missing_catalog_then_complete_measurement_replaces_gap(platform):
                  selected=[key],platform=platform,status='planned')
     overview=dict(operation_comparison=dict(rows=[row]),agent_version_summary=dict(status='succeeded',html='版本'))
     analysis_focus.publish(overview,receipt,final=True)
-    assert 'scope_catalog.py' in overview['agent_version_summary']['html']
+    assert 'scope_catalog.py' not in overview['agent_version_summary']['html']
+    assert 'scope_catalog.py' in goal_review.delivery(dict(overview=overview))['platforms']['default']
     assert '系统资源证据不足' in goal_review.delivery(dict(overview=overview))['platforms']['default']
     evidence.update(focus_coverage=dict(comparable_stages=1),
         focus_measurements=[dict(metric=m,difference_ns=0) for m in ('running_ns','runnable_ns')],

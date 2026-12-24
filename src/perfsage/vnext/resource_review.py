@@ -168,7 +168,7 @@ def operation_review(windows, *, single, leads=(), stages=()):
             text = f'执行 {highlight["execution"]}，{where}，{_duration(highlight)}比基线多了 {ms(highlight["delta"])}。'
         if any(m['metric']==metric and m['subject']==highlight['subject'] and m['direction']=='down'
                for m in examples.values()):
-            text += '另有窗口的时间缩短，不能据此判断整个操作变慢。'
+            text += '另有窗口的时间缩短。'
         elif metric == 'running_ns':
             text += '应先核对这段时间主线程多做了哪些工作。'
         elif metric == 'explicit_application_span_ns':
@@ -235,9 +235,7 @@ def with_frame_evidence(review, packet):
                  f'等待 CPU {ms(budget["runnable_ns"])}，等待 I/O {ms(budget["io_wait_ns"])}。']
         for key, item in context.items():
             if item:
-                lines.append(f'{FRAME_RELATIONS[key]} {item["object"]}，{ms(item["duration_ns"])}。'
-                             '仅作关联证据，不叠加到帧耗时。')
-        lines.append('代表帧的时间构成不能推算优化收益或整个操作的丢帧原因。')
+                lines.append(f'{FRAME_RELATIONS[key]} {item["object"]}，{ms(item["duration_ns"])}。')
         return dict(review, frame_attribution=evidence, text=text,
                     details=lines + review['details'][review.get('frame_detail_count', 0):],
                     frame_detail_count=len(lines))
@@ -311,8 +309,7 @@ def with_paired_evidence(review, analysis, operation_id):
             details.append(line)
     if any(m['direction']=='down' and m['subject']=='main' for m in review['examples']):
         text += '另有阶段开销下降。'
-    text += '该帧对的差值不能折算为新增丢帧。'
-    details += ['各项关联时长已包含在对应状态内，不能重复相加。', review.get('stage_text', review['text'])]
+    details.append(review.get('stage_text', review['text']))
     return dict(review, text=text, frame_attribution=best, stage_text=details[-1],
                 details=details + review['details'][review.get('frame_detail_count', 0):],
                 frame_detail_count=len(details))
@@ -330,13 +327,10 @@ def version_review(checks, rows):
     frames = defaultdict(list)
     names = Counter(rows[c['operation_id']]['atom_scene_operation'] for c in checks)
     observed = False
-    unavailable = []
     for check in checks:
         row = rows[check['operation_id']]
         review = (row.get('operation_evidence') or {}).get('resource_review') or {}
         status = review.get('status', 'unavailable')
-        if review.get('reason')=='no_comparable_windows':
-            unavailable.append(review['text'])
         check['goals']['system_resources'] = dict(status=status, covered=review.get('covered', {}),
             total=review.get('total', 0), missing=review.get('missing', list(DIMENSIONS)),
             limits=review.get('limits', []))
@@ -369,8 +363,7 @@ def version_review(checks, rows):
             prefix = '仅看客体，宿主未知。' if layer=='guest' else ''
             example = f'以{name}为例，' if len(group)>1 else '该项'
             return (f'{prefix}{who}的代表帧对应窗口内，主线程{_STATES[point]}时间增加。'
-                    f'{example}从 {ms(state["baseline"]["value"])} 增至 {ms(state["current"]["value"])}。'
-                    '该差值不能折算为新增丢帧。')
+                    f'{example}从 {ms(state["baseline"]["value"])} 增至 {ms(state["current"]["value"])}。')
         if kind == 'running_ns' and point:
             load = first['exclusive']
             return (f'{who}的代表丢帧都应优先检查 {point}。' if len(group)>1 else f'{who}优先检查 {point}。') + (
@@ -382,9 +375,7 @@ def version_review(checks, rows):
     if not groups:
         if observed:
             return '已测阶段未见明显的主线程资源开销增加。'
-        if unavailable and len(unavailable)==len(checks):
-            return unavailable[0] if len(set(unavailable))==1 else missing_window_reason({})
-        return '现有证据不足以确认系统资源瓶颈。'
+        return ''
     group = max(groups.values(), key=lambda g: (len(g), max(_priority(m) for _,m in g)))
     group.sort(key=lambda pair: _priority(pair[1]), reverse=True)
     name, first = group[0]

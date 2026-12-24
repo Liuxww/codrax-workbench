@@ -77,7 +77,10 @@ def test_real_pipeline_uses_same_groups_before_selection_and_after_resume(tmp_pa
         assert ('基线 0 帧' in version['html'])==(not single)
     assert set(version['problem_groups']['group_ids'])==set(directory['groups'])
     assert version['html'].count('data-problem-group=')==len(directory['groups'])
-    assert '未归组 3 条' in version['html'] if not known else '涉及 3 项操作' in version['html']
+    if known:
+        assert '涉及 3 项操作' in version['html']
+    else:
+        assert version['problem_groups']['unassigned']==3 and '帧问题分组' not in version['html']
     restored=operation_agent_summary.add_summaries(context,output,resume_investigation=not single)
     assert restored['overview']['agent_version_summary']['problem_groups']==version['problem_groups']
     assert len(calls)==1 and directory==original
@@ -165,7 +168,16 @@ def test_legacy_groups_keep_identity_without_inventing_version_measurements():
     summary={}
     version_summary.publish_problem_groups(summary,legacy,[row],native)
     assert '帧问题分组' in summary['html'] and 'P95' not in summary['html']
+    assert '同组只表示' not in summary['html'] and '不可相加' not in summary['html']
     assert 'statistics_id' not in summary['problem_groups']
+
+
+def test_no_group_keeps_unassigned_count_out_of_the_summary():
+    summary=dict(html='原文')
+    directory=dict(id='empty',groups={},assigned=0,unassigned=2)
+    version_summary.publish_problem_groups(summary,directory,[],{})
+    assert summary['html']=='原文'
+    assert summary['problem_groups']['unassigned']==2
 
 
 def test_page_supplements_repeated_samples_without_duplicating_group_statistics():

@@ -119,7 +119,8 @@ def test_recording_gap_collects_whole_operation_observations(platform, layer, mi
     assert bounds=={sid:(plan.sources[sid]['trace_start_ns'],plan.sources[sid]['trace_end_ns']) for sid in bounds}
     assert {row['source_id']:(row['start_ns'],row['end_ns']) for row in execution['operation_captures']}==bounds
     notes,details = render_sections(operation=plan.operation, execution_flow=flow)
-    assert '同次操作两侧的已录观测可供对照' in notes and '当前没有可比区间' not in notes
+    assert '共同阶段和逐帧对应尚未核实' in notes and '当前没有可比区间' not in notes
+    assert '同次操作两侧的已录观测可供对照' not in notes
     assert f'目标 {app}，基线 {app}' in details and all(sid in details for sid in bounds)
 
 

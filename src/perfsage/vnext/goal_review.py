@@ -212,19 +212,13 @@ def review_defaults(receipt, rows, version):
     checks=audit['operations']
     single=receipt['goal']=='single'
     deep=set(receipt.get('deep_operations',()))
-    confirmed=0
     risks=[]
-    guest_main=False
-    notices={}
     for check in checks:
         key=check['operation_id']
         row=rows[key]
         evidence=row.get('operation_evidence') or {}
         revision=evidence.get('operation_summary') or {}
         links=audit['citations'][key]
-        label=row['atom_scene_operation']
-        if label=='未提供操作':
-            label=row.get('test_scene_name') or label
         gaps=check['gaps']=[]
         # The published draft and the outcome of the latest attempt are independent.
         attempt=revision.get('last_attempt') or {}
@@ -236,15 +230,10 @@ def review_defaults(receipt, rows, version):
         if attempt.get('status') in ('unavailable','failed'):
             revised=attempt.get('phase')=='revised'
             gaps.append('summary_revision_failed' if revised else 'summary_failed')
-            message='小结修订未完成' if revised else '小结生成未完成'
-            if check['summary_available']:
-                message+='，当前保留首稿' if revision.get('phase')=='first' else '，当前保留已有内容'
-            notices.setdefault(message,[]).append(label)
         elif not check['summary_available']:
             gaps.append('summary')
         if revision.get('validation_warning'):
             gaps.append('summary_warning')
-            notices.setdefault('小结仍有证据校验告警',[]).append(label)
         if links['conflicts']:
             gaps.append('revision')
         if receipt.get('policy') in ('version-goal/12','version-goal/13','version-goal/14') and not links['conflicts']:
@@ -273,7 +262,6 @@ def review_defaults(receipt, rows, version):
         if check['investigation'] in ('failed','partial','unavailable') or (
                 key in deep and check['investigation'] not in ('succeeded','not_required')):
             gaps.append('investigation')
-            notices.setdefault('调查尚未完成',[]).append(label)
         if single:
             if check['goals']['observed_frames']['status']!='answered':
                 gaps.append('observed_frames')
@@ -292,7 +280,6 @@ def review_defaults(receipt, rows, version):
                             if check['goals'][goal]['status']=='insufficient':
                                 check['goals'][goal]=dict(status='partial',scope='single_side',
                                     input_id=links['input_id'],evidence_id=identity,side='target',frames=fact['frames'])
-                        confirmed+=1
                         break
             if 'confirmed_example' not in check:
                 gaps.append('bottleneck')
@@ -300,7 +287,6 @@ def review_defaults(receipt, rows, version):
         stages,missing=observations(row,questions_for(receipt,key)[0])
         gaps.extend(missing)
         coverage=evidence.get('focus_coverage') or {}
-        guest_main |= coverage.get('main_thread_layer')=='guest'
         if 'coverage' in missing:
             flow=evidence.get('execution_flow') or {}
             reasons={reason for execution in flow.get('executions',())
@@ -334,33 +320,8 @@ def review_defaults(receipt, rows, version):
                 risks.append(dict(operation_id=key,metric=metric,comparable_delta=delta,execution=fact['execution'],
                     stage_index=fact['stage_index'],difference=fact['difference'],
                     measured=stage['measured'],comparable=stage['comparable'],evidence_id=evidence_id(key,fact)))
-    if single:
-        text=f'其中 {confirmed} 项有已核实的代表帧原因和量测，结论仅适用于对应帧。'
-    else:
+    if not single:
         audit['counterexamples']=risks
-        values=[c['comparable_delta'] for c in checks if c['comparable_delta'] is not None]
-        text=(f'共同执行的丢帧数增加 {sum(d>0 for d in values)} 项，减少 {sum(d<0 for d in values)} 项，'
-              f'持平 {values.count(0)} 项，缺少双侧计数 {len(checks)-len(values)} 项。')
-        for item in risks[:2]:
-            row=rows[item['operation_id']]
-            name=' / '.join(dict.fromkeys((row['app_name'],row['test_scene_name'],row['atom_scene_operation'])))
-            label='运行' if item['metric']=='running_ns' else '就绪等待'
-            delta=item['comparable_delta']
-            context=('丢帧数持平，但' if delta==0 else '丢帧数减少，但' if delta is not None and delta<0
-                     else '各阶段变化方向不一，')
-            text+=(f'{name}的{context}执行 {item["execution"]} 的阶段 {item["stage_index"]} '
-                   f'主线程{label}时间变化为 {item["difference"]}，量测覆盖 {item["measured"]}/{item["comparable"]} 个共同阶段。')
-        incomplete=sum('coverage' in c['gaps'] for c in checks)
-        if incomplete:
-            text+=f'{incomplete} 项阶段量测不完整。'
-            reasons=list(dict.fromkeys(c['coverage_reason'] for c in checks if c.get('coverage_reason')))
-            if reasons:
-                text+='已知原因包括'+'、'.join(reasons)+'。'
-        if guest_main:
-            text+='卓易通的阶段对比仅覆盖客体主线程，宿主资源归属仍待核实。'
-        if 0 in values and not risks:
-            text+='丢帧数持平不能排除局部变慢。'
-        text+='局部差值不能证明整体体验变化。'
     if checks and receipt.get('policy') in ('version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
         from .resource_review import version_review
         audit['resource_summary'] = version_review(checks, rows)
@@ -389,25 +350,6 @@ def review_defaults(receipt, rows, version):
         if gap=='version_coverage' or (gap=='version_preliminary' and not receipt['final']):
             continue
         pending.append(dict(operation_id=None,goal=gap))
-        if gap=='version_fallback':
-            text+='版本总结未完整生成，当前仅展示已有结果。'
-        elif gap=='version_warning':
-            text+='版本总结仍有证据校验告警。'
-    if receipt['final']:
-        for message,names in notices.items():
-            label='、'.join(names[:3])+(f'等 {len(names)} 项操作' if len(names)>3 else '')
-            text+=f'{label}的{message}。'
-    if any(c.get('frame_followup') for c in checks):
-        from .frame_followup import describe
-        local=[q['fact'] for c in checks for q in
-               (rows[c['operation_id']].get('operation_evidence') or {}).get('frame_followup',{}).get('questions',())
-               if q.get('fact')]
-        if local:
-            text+=f'补查取得 {len(local)} 条目标侧局部量测，仅适用于对应帧。'+''.join(map(describe,local[:2]))
-        skipped=sum(c.get('frame_followup',{}).get('not_sampled',0) for c in checks)
-        if skipped:
-            text+=f'另有 {skipped} 张同类目标帧未单独补查。'
-    audit['observation']=text
     audit['open_goals']=pending
     if receipt['final']:
         audit['next_steps']=_next_steps(pending,audit,version)

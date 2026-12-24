@@ -1120,7 +1120,8 @@ def test_auxiliary_statistics_keep_native_alignment_and_signed_groups():
     assert 'details_html' not in evidence
     assert aligned_operation_statistics(row,{},html)==(html,{})
     assert '一级分类</th><th scope="col">二级分类' in content
-    assert '劣化帧数' in content and '只统计帧卡' in content
+    assert '劣化帧数' in content and '只统计帧卡' not in content
+    assert '同一根因在同一帧只计一次' not in content
     assert 'data-ledger-issue' not in content and 'data-ledger-group' not in content
 
 

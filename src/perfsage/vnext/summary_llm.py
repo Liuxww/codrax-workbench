@@ -674,7 +674,6 @@ def invoke_summary(settings,directory,packet,timeout,cancelled,*,task_name):
             -(issue['statistics']['target_frames'] or 0),-(issue['statistics']['target_ns'] or 0)))
         display['summary']=(prefix if operation else '')+('主要根因：'+'；'.join(issue['title'] for issue in display['issues'])+'。' if display['issues'] else '当前未生成可展示的根因结论。')
         display['highlights']=[issue['title']+'：'+impact_label(issue['statistics']) for issue in display['issues']]
-        display['limitations']+=' 统计仅覆盖本操作已保存的丢帧，正常参考帧不计问题帧；每项时长为其包含根因时长的累计值，可含重叠，不代表整帧墙钟时长或可节省时长。问题帧数仍去重，未量化不等于0。'
     if not has_baseline:display['has_baseline']=False
     report=render_saved_summary(directory,display,evidence,operation=statistics is not None)
     atomic_json(directory/'response.json',dict(answer=answer,usage=usages,model_calls=calls[0]),ensure_ascii=False)
@@ -705,12 +704,12 @@ def render_saved_summary(directory,display,evidence,*,operation=True):
     rendered=display
     markdown=rendered['summary']+'\n\n'+'\n'.join('**'+x+'**' for x in rendered['highlights'])
     if rendered.get('comparison_scope'):
-        markdown+='\n\n## 有对应 Trace 的部分\n\n仅这一部分进入 agent。'
+        markdown+='\n\n## 有对应 Trace 的部分'
         for part in rendered['comparison_scope']['partitions']:
             matched=part['matched'];missing=part['unmatched']
             markdown+='\n\n'+part['app_name']+' / '+part['atom_scene_operation']+'：对应操作 '+str(matched['operation_executions'])+' 次，目标 '+str(matched['target_frames'])+' 帧，基线 '+str(matched['baseline_frames'])+' 帧，计数差 '+str(matched['frame_delta'])+'。'
             if missing['operation_executions']:
-                markdown+='\n\n无对应 Trace 的部分：目标 '+str(missing['target_frames'])+' 帧；'+missing['reason']+'，未调用 LLM。'
+                markdown+='\n\n无对应 Trace 的部分：目标 '+str(missing['target_frames'])+' 帧；'+missing['reason']+'。'
     if rendered.get('startup_state_comparison'):markdown+='\n\n'+rendered['startup_state_comparison']['text']
     for issue in rendered['issues']:
         suffix='——'+impact_label(issue['statistics']) if 'statistics' in issue else ''

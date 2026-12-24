@@ -66,7 +66,7 @@ def _project_operation_jank_distribution(evidence):
     note = ('<p data-operation-jank-distribution><strong>应用行为与丢帧分布</strong>。'
             f'{pairs} 组同次操作中，{scope}内目标 {inside["target"]} 帧、基线 {inside["baseline"]} 帧。{timing}'
             f'其余已录区间内目标 {outside["target"]} 帧、基线 {outside["baseline"]} 帧，{change}。'
-            '阶段外的丢帧计数只用于描述分布，具体应用行为和丢帧原因需结合相应区间的证据判断。</p>')
+            '</p>')
     summary = _LEGACY_OUTSIDE_STAGE_NOTE.sub('', evidence.get('summary_html') or '')
     revision = evidence.get('operation_summary') or {}
     if revision.get('overview'):

@@ -225,7 +225,8 @@ const longFrame={...differenceCard,
 const comparison=ctx.frameCard(longFrame,0);
 for(const text of ['目标帧根因','基线帧根因',
   '回调前 +237.878 ms','回调内 +3.425 ms','回调后 +6.978 ms',
-  '主线程 Running +236.963 ms','不能相加作为整帧差额'])assert(comparison.includes(text),text);
+  '主线程 Running +236.963 ms'])assert(comparison.includes(text),text);
+assert(!comparison.includes('不能相加作为整帧差额'));
 assert(comparison.indexOf('baseline cause')<comparison.indexOf('差异分析'));
 assert(!comparison.includes('分析窗口 +248.281 ms'));
 assert(comparison.indexOf('差异分析')<comparison.indexOf('difference cause'));

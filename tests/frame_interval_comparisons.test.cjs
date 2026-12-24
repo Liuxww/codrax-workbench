@@ -40,7 +40,8 @@ for(const [id,vsync] of [['f0',800],['f1',801],['b1',701]]){
   assert.equal(body.children.length,1);
   const section=body.children[0];
   assert.match(section.children[0].textContent,new RegExp('当前帧 VSync '+vsync));
-  assert.match(text(section),/结论由该区间内的关联帧共用/);
+  assert.match(text(section),/区间调查 · 目标关联 VSync/);
+  assert.doesNotMatch(text(section),/结论由该区间内的关联帧共用/);
   assert.match(text(section),/目标关联 VSync：800、801/);
   assert.match(text(section),/基线关联 VSync：700、701/);
   assert.match(text(section),/target-original\.ftrace/);
@@ -57,7 +58,7 @@ context.frame={...scope,frame_key:'unrelated'};
 assert.equal(vm.runInContext('frameHasCodraxAnalysis(frame)',context),false);
 for(const record of records)record.context_basis='original_traces';
 document.listeners.click({target:{closest:()=>({dataset:{frameComparison:JSON.stringify(['f0','app','case','scroll'])}})}});
-assert.match(text(nodes.frameComparisonBody),/整份原始 Trace，不能据此声称逐帧对应/);
+assert.match(text(nodes.frameComparisonBody),/整份 Trace 对照，未确认逐帧对应/);
 assert.match(text(nodes.frameComparisonBody),/原始 Trace 整体范围/);
 assert.doesNotMatch(text(nodes.frameComparisonBody),/对齐事件区间 \[/);
 console.log('Trace interval dialog: shared report, exact per-frame focus, bounds, sources and frame-count filter passed');

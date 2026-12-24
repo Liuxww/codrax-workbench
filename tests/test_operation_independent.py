@@ -231,7 +231,9 @@ def test_no_comparable_operation_stage_is_not_a_cpu_collection_failure():
     updated=analysis_focus.measure(row,[dict(metric='jank',markers=[],system_resources=True)],None,lambda:None)
     check=dict(operation_id='o',goals={},gaps=[])
     text=resource_review.version_review([check],{'o':dict(updated,atom_scene_operation='启动')})
-    assert '操作目录工具不可用' in text and '未执行' in text
+    assert text==''
+    detail=updated['operation_evidence']['resource_review']['text']
+    assert '操作目录工具不可用' in detail and '未执行' in detail
     assert check['goals']['system_resources']['status']=='unavailable'
 
 

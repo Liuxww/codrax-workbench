@@ -180,9 +180,10 @@ def test_version_without_operation_answers_reports_scope_without_model_or_fake_c
     summary=result['overview']['agent_version_summary']
     assert summary['status']=='succeeded' and summary['generation_mode']=='no_operation_investigations'
     assert summary['investigated_operation_count']==0
-    assert '本轮没有已保存的操作调查结果' in summary['html']
+    assert '<h3>丢帧统计</h3>' in summary['html']
+    assert '本轮没有已保存的操作调查结果' not in summary['html']
     assert '目标丢帧 2' in summary['html'] and ('基线丢帧 1' in summary['html']) is has_baseline
-    assert '不能据此判断没有性能问题' in summary['html']
+    assert '不能据此判断没有性能问题' not in summary['html']
     assert 'agent_version_summary' not in saved['overview']
     assert facts.read_text('utf8')=='{}\n'
 

@@ -247,13 +247,13 @@ def _details(causes):
                 chain.get('root_status',result.get('status')),chain.get('blocking_status',cause.get('blocking_status'))])
     blocks=[]
     if supply:
-        blocks.append('<h4>影响量口径</h4><p>以下为保存的 CPU 工作折算及覆盖情况，不等同于帧墙钟收益；缺少依赖路径或实测收益时，不能直接折算减少的丢帧数。</p>'+_table(
+        blocks.append('<h4>影响量口径</h4>'+_table(
             ['原因','观测 Running','覆盖率','供给折算影响量','算力依据','影响量依据','阈值跨越状态','墙钟收益'],supply))
     if audits:
         blocks.append('<h4>原生核查与未确认原因</h4>'+_table(
             ['所属原因','核查线程 TID','已检查事实','区间覆盖','未知时长','观测量','准入阈值','判定','判定依据','事实缺口'],audits))
     if chains:
-        blocks.append('<h4>已观测阻塞链</h4><p>时间区间为当前来源 Trace 的时间坐标，采用半开区间。这里只展示已保存依赖，不拼接为完整关键路径，各行时长不相加。</p>'+_table(
+        blocks.append('<h4>已观测阻塞链</h4>'+_table(
             ['所属原因','关联 TID','线程名称','依赖关系','关联依据','等待区间','根因调查状态','阻塞调查状态'],chains))
     return ''.join(blocks)
 
@@ -560,7 +560,7 @@ class PreanalysisDetails:
             anchor=html.find('<section><h2>辅助统计与快速分析</h2>')
             end=html.find('</section>',anchor) if anchor>=0 else -1
             if blocks and marker not in html and end>=0:
-                addition='<details '+marker+'><summary><h3 style="display:inline">预分析取证详情</h3></summary><p>仅展示本操作已调查帧的内核保存事实，供核对逐帧结论；未保存的字段显示为“未提供”。</p>'+''.join(blocks)+'</details>'
+                addition='<details '+marker+'><summary><h3 style="display:inline">预分析取证详情</h3></summary>'+''.join(blocks)+'</details>'
                 operation=dict(operation,agent_analysis=dict(analysis,html=html[:end]+addition+html[end:]))
             operations.append(_operation_summary_examples(operation,targets))
         return dict(overview,operation_comparison=dict(comparison,rows=operations))

@@ -54,7 +54,8 @@ def test_single_agent_uses_version_layout_with_current_scope_and_evidence():
             '<a href="#" data-version-operation-row="1">查看操作</a></li></ol></section>')
     html=_render(packet,version=True,version_issues=issues)
     assert html.startswith('<div class="version-result"><div class="version-lead"><strong>共 4 帧丢帧，分布在 2 项操作。</strong>')
-    assert '<p class="scope-note">以下结论覆盖已保存帧' in html
+    assert '<p class="scope-note">采集或统计覆盖不完整。' in html
+    assert '各项帧数和时长不可相加' not in html
     assert html.count(issues)==1
     assert html.index(issues)<html.index('data-version-evidence')<html.index('另有 1 帧')
     assert '基线' not in html and '净增' not in html

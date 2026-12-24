@@ -2629,7 +2629,7 @@ def unavailable_operation_summary(row, attempt, *, has_baseline):
         counts = operation_counts(row, single=not has_baseline)
         text = (count_summary(row, counts) if has_baseline else f"本版记录到 {counts['raw_target']} 帧丢帧。")
         previous = dict(generation_mode='statistics_only', items=[],
-                        overview=dict(text='统计小结。'+text+'本次未生成模型解读。',refs=[]))
+                        overview=dict(text=text,refs=[]))
     return dict(row, operation_evidence=dict(evidence,operation_summary=dict(previous,last_attempt=attempt)))
 
 
@@ -4289,8 +4289,7 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
                     label=f'{len(exceeded)} 帧超过各自基线样本峰值 · 查看 {len(frames)} 帧详情'
                 elif len(independent)==1:
                     label=escape(next(iter(independent.values()))['observation'].split('。')[0])
-                other=(f'<details class="independent-evidence"><summary>{label}</summary>'
-                       '<p>各帧与本次执行的基线样本分别比较，峰值差不计入标题中的增量。</p>')
+                other=f'<details class="independent-evidence"><summary>{label}</summary>'
                 for (index,_,observation),sample in independent.items():
                     where='同执行区间' if sample['scope']=='anchors' else '同操作'
                     other+=(f'<p>{operation_link(index,boxed_style=False)} · {where} {escape(str(sample["execution"]))}'
@@ -4374,7 +4373,7 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
             index = indices[finding['operation_id']]
             row = rows[index]
             label = row.get('test_scene_name') or row['atom_scene_operation']
-            reason = reasons.get(key,'本次未完成复核，请查看操作小结。')
+            reason = reasons.get(key,'未完成复核')
             leads.append(f'<li><a href="#" data-version-operation-row="{index}">{escape(label)}</a>'
                          f' · {escape(reason)}</li>')
         if leads:

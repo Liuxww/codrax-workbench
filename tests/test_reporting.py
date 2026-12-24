@@ -163,7 +163,9 @@ class ReportingTest(unittest.TestCase):
         self.assertIn('[labelKey]:"其他"', script)
         self.assertNotIn("function renderComparisonChart", script)
         self.assertEqual(2, overview.count('class="distribution-donut"'))
-        self.assertIn("展示前5项及其他", overview)
+        for note in ("展示前5项及其他", "图例附基线", "快速识别目标版本", "版本 Agent 归纳",
+                     "差值相同时", "目录记录不代表", "两侧分别排序", "同名问题合并展示"):
+            self.assertNotIn(note, overview)
 
     def test_overview_has_one_problem_detail_entry(self):
         script = (ROOT / "static" / "report.js").read_text(encoding="utf-8")

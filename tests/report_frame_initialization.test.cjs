@@ -100,7 +100,8 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
     assert.deepEqual({...selected.frame},{section:'report',side:'target',index:0,key:'saved-frame'});
   }
   assert.doesNotMatch(detail,/data-frame-thumbnail|<svg/);
-  assert.match(detail,/已完成调查，但未提交结构化根因/);
+  assert.match(detail,/根因未确认/);
+  assert.doesNotMatch(detail,/已完成调查，但未提交结构化根因/);
   assert.match(detail,/codrax agent 分析结果/);
   assert.match(detail,/Public investigation &lt;script&gt;unsafe\(\)&lt;\/script&gt;/);
   assert.doesNotMatch(detail,/<script>unsafe/);

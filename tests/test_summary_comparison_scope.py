@@ -85,7 +85,9 @@ def test_no_correspondence_renders_fixed_notice_without_export_or_any_llm(tmp_pa
         assert report['agent_status']=='not_applicable' and report['codrax_investigations']==[]
         assert report['synthesis_status']=='complete'
         assert MISSING in Path(report['html_path']).read_text('utf8') and MISSING in Path(report['markdown_path']).read_text('utf8')
-        assert '未调用 LLM' in Path(report['html_path']).read_text('utf8')
+        for kind in ('html_path','markdown_path'):
+            text=Path(report[kind]).read_text('utf8')
+            assert '未调用 LLM' not in text and '进入 agent' not in text
         result=investigation.investigate_version([], 'version',lambda:None,30)
         assert result['status']=='not_applicable'
     finally:investigation.close()

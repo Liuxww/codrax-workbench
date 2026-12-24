@@ -22,6 +22,28 @@ def comparison(platform='guest'):
                               agent_version_summary=dict(status='succeeded',html='版本'))
 
 
+def test_review_keeps_gaps_and_budget_out_of_version_prose_on_resume():
+    row, receipt, overview = comparison()
+    receipt.update(policy='version-goal/14', post_review=dict(reason='budget_exhausted'))
+    row.pop('operation_statistics')
+    evidence = row['operation_evidence']
+    evidence.update(focus_measurements=[], focus_coverage=dict(comparable_stages=0,main_thread_layer='guest'),
+                    execution_flow=dict(executions=[dict(coverage_gaps=dict(target={'s':'operation_trace_truncated'}))]))
+    evidence['operation_summary'].update(validation_warning=True, last_attempt=dict(phase='revised', status='failed'))
+    overview['agent_version_summary']['html'] = '正文<!-- goal-review --><p>本次重点核对 5 项操作。</p><!-- end-goal-review -->附录'
+    for final in (False, True, True):
+        analysis_focus.publish(overview, receipt, final=final)
+        receipt = overview['main_agent']
+        audit = receipt['review']
+        assert receipt['post_review']['reason']=='budget_exhausted'
+        assert audit['operations'][0]['coverage_reason']=='操作窗口超出 Trace 采集范围'
+        assert {'summary_revision_failed','summary_warning','coverage','no_comparison'} <= {g['goal'] for g in audit['open_goals']}
+        html = overview['agent_version_summary']['html']
+        assert html=='正文附录'
+        assert 'observation' not in audit
+    assert receipt['completion']=='open'
+
+
 @pytest.mark.parametrize('platform', ['guest','aosp','harmony'])
 def test_preliminary_does_not_close_even_when_measurements_are_complete(platform):
     row, receipt, overview = comparison(platform)
@@ -84,7 +106,8 @@ def test_failed_delegation_queries_local_once_and_keeps_unknown(monkeypatch):
     assert check['frame_followup']['reads']==1
     assert check['frame_followup']['questions'][0]['status']=='partial'
     assert set(check['gaps'])=={'frame_followup','investigation'}
-    assert '目标侧' in main['review']['observation']
+    assert updated['operation_evidence']['frame_followup']['questions'][0]['fact']['point']=='layout'
+    assert '补查取得' not in overview['agent_version_summary']['html']
 
 
 def test_cancelled_fallback_propagates_and_keeps_original(monkeypatch):
