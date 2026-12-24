@@ -2953,7 +2953,23 @@ async function loadResources() {
     $('service-jobs').append(row);
   }
 }
-$('login-form').addEventListener('submit',event => {event.preventDefault(); guarded(() => busy(event.target,async () => {const session = await request('/login',{method:'POST',body:{username:$('login-username').value,password:$('login-password').value}}); $('login-password').value = ''; await enter(session);}));});
+$('login-form').addEventListener('submit',event => {
+  event.preventDefault();
+  const useDefault = event.submitter === $('default-login');
+  return guarded(() => busy(event.target,async () => {
+    const body = useDefault ? {username:'guest',password:'guest123'}
+      : {username:$('login-username').value,password:$('login-password').value};
+    let session;
+    try {
+      session = await request('/login',{method:'POST',body});
+    } catch (error) {
+      if (useDefault && error.code === 'invalid_credentials') return notice('默认账号不可用，请使用个人账号登录或注册账号。');
+      throw error;
+    }
+    $('login-password').value = '';
+    await enter(session);
+  }));
+});
 $('register-open').addEventListener('click',() => {notice();registrationForm(true);});
 $('login-open').addEventListener('click',() => {notice();registrationForm(false);});
 $('register-form').addEventListener('submit',event => {event.preventDefault();guarded(() => busy(event.target,async () => {

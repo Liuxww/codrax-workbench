@@ -70,9 +70,13 @@ def test_default_login_cannot_create_account(tmp_path):
     app = create_app(tmp_path, hosts=('testserver',), origins=(ORIGIN,))
     with TestClient(app) as client:
         page = client.get('/')
-        assert 'guest123' not in page.text and 'default-login' not in page.text
+        assert 'id="default-login" type="submit" formnovalidate>使用默认账号登录</button>' in page.text
         credentials = {'username':'guest','password':'guest123'}
         response = client.post(API+'/login', json=credentials, headers={'Origin':ORIGIN})
         assert response.status_code == 401
         with app.state.store.db() as db:
             assert db.execute('SELECT count(*) FROM users').fetchone()[0] == 0
+        account = app.state.auth.create_user(**credentials)
+        response = client.post(API+'/login', json=credentials, headers={'Origin':ORIGIN})
+        assert response.status_code == 200
+        assert response.json()['user'] == account
