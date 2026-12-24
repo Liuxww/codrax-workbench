@@ -28,6 +28,21 @@ from .operation_artifact_names import operation_artifact_directory, operation_ar
 SCHEMA='operation-agent-summary/21-strict-correspondence'
 LOG=logging.getLogger(__name__)
 COMPARISON_SUMMARY_STAGES = [1, 2, 6]
+OPERATION_PROSE_WORKERS = 6
+
+
+def map_operation_rows(rows, edit, *, candidates, phase):
+    """Finish a batch in report order before publishing or reviewing it."""
+    workers = min(OPERATION_PROSE_WORKERS, candidates)
+    started = monotonic()
+    if workers < 2:
+        updated = list(map(edit, rows))
+    else:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='operation-prose') as pool:
+            updated = list(pool.map(edit, rows))
+    LOG.info('stage=operation_prose phase=%s candidates=%d workers=%d elapsed_s=%.3f',
+             phase, candidates, workers, monotonic() - started)
+    return updated
 
 
 def _statistics_workers(context):
@@ -1429,8 +1444,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 execution_coverage=overview.get('operation_execution_coverage'), **options)
             return analysis_focus.link_findings(row,config,check) if focus and custom else row
         saved_selection=identities.copy() if saved_quick_summary else set()
-        with ThreadPoolExecutor(max_workers=max(1,len(identities)),thread_name_prefix='operation-prose') as pool:
-            rows=list(pool.map(edit_selected,comparison.get('rows',())))
+        rows=map_operation_rows(comparison.get('rows',()),edit_selected,candidates=len(identities),phase='first')
         recovery['operation_comparison']['rows']=rows
         def available_flows(candidates):
             flows={}
@@ -1465,8 +1479,10 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             more=_attach_statistics(context,snapshot,[inputs[k] for k in extra],paths,check,investigate=True,
                 allow_trace=False,source_inputs=source_inputs,behavior_only=True,behavior_operations=extra_keys,
                 application_settings=config,html_operations=extra_keys)
-            fresh={analysis_focus.operation_id(r):edit_selected(r)
-                   for r in more['overview']['operation_comparison']['rows'] if analysis_focus.operation_id(r) in extra_keys}
+            candidates=[r for r in more['overview']['operation_comparison']['rows']
+                        if analysis_focus.operation_id(r) in extra_keys]
+            fresh={analysis_focus.operation_id(r):r for r in
+                   map_operation_rows(candidates,edit_selected,candidates=len(candidates),phase='extra')}
             rows=[fresh.get(analysis_focus.operation_id(r),r) for r in rows]
             return rows,available_flows(fresh.values())
 
@@ -1671,8 +1687,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
         from .summary_investigation_json import rank_investigations
         overview=combined['overview']
         comparison=overview['operation_comparison']
-        rows=[]
-        for row in comparison['rows']:
+
+        def revise(row):
             check()
             identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
             if identity in batch_ids:
@@ -1695,7 +1711,9 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                     row=analysis_focus.link_findings(row,config,check)
                 if ranked:=rank_investigations(analysis.get('frame_comparisons') or (),compare=True):
                     row=dict(row,operation_evidence=dict(row['operation_evidence'],codrax_ranked_comparisons=ranked))
-            rows.append(row)
+            return row
+
+        rows=map_operation_rows(comparison['rows'],revise,candidates=len(batch_ids),phase='revised')
         return dict(combined,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
     try:

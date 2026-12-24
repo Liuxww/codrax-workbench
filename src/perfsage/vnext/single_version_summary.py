@@ -831,6 +831,7 @@ def _operation_settings(context):
 
 
 def edit_summaries(context, result, check, *, on_progress=None):
+    from .operation_agent_summary import map_operation_rows
     from .operation_summary import compose_operation_summary
 
     if context.manifest['config'].get('analysis_intensity') == 'low':
@@ -850,15 +851,18 @@ def edit_summaries(context, result, check, *, on_progress=None):
     if settings and context.manifest['config'].get('workbench_agent_policy') in ('version-goal/13','version-goal/14'):
         options['source_inputs']=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
             compute_admission=getattr(context,'compute_admission',None))
-    rows = []
+
+    def edit(row):
+        check()
+        return compose_operation_summary(row, settings, check, has_baseline=False,
+                                         execution_coverage=overview.get('operation_execution_coverage'), **options)
+
+    rows = map_operation_rows(comparison['rows'], edit, candidates=len(comparison['rows']), phase='first')
     outcomes = Counter()
-    for row in comparison['rows']:
-        row = compose_operation_summary(row, settings, check, has_baseline=False,
-                                        execution_coverage=overview.get('operation_execution_coverage'), **options)
+    for row in rows:
         revision = (row.get('operation_evidence') or {}).get('operation_summary') or {}
         if attempt := revision.get('last_attempt'):
             outcomes[attempt.get('reason_code') or attempt['status']] += 1
-        rows.append(row)
     LOG.info('stage=single_version_operation_summaries platform=%s operations=%d outcomes=%s',
              getattr(context,'report_platform',None),len(rows),dict(outcomes))
     version = overview['agent_version_summary']
@@ -932,6 +936,7 @@ def finalize_version(context, result, check):
 
 
 def refresh_investigation_summaries(context, result, check):
+    from .operation_agent_summary import map_operation_rows
     from .operation_summary import compose_operation_summary
     from .summary_investigation_json import rank_investigations, refresh_investigation_html
 
@@ -943,38 +948,43 @@ def refresh_investigation_summaries(context, result, check):
         key = tuple(group[field] for field in OPERATION_FIELDS)
         investigations[key] = group['agent_analysis']
     settings = _operation_settings(context)
-    rows = []
-    operation_notes=[]
     # Archived first reports can lack the evidence packet required for synthesis.
     review_version = overview.get('main_agent') or (
         settings and (summary_directory(context)/'version-summary'/'single-version-evidence.json').is_file())
     inputs = (SummarySourceInputs(context.run, context.manifest, getattr(context, 'source_lifecycle', None),
                                   compute_admission=getattr(context, 'compute_admission', None))
               if settings and context.manifest.get('sources') else None)
-    for row in comparison['rows']:
+
+    def revise(row):
+        check()
         key = tuple(row[field] for field in OPERATION_FIELDS)
-        if key in investigations:
-            analysis=investigations[key]
-            row = compose_operation_summary(row, settings, check, has_baseline=False, investigation=analysis,
-                                            execution_coverage=overview.get('operation_execution_coverage'),
-                                            source_inputs=inputs)
-            if not review_version and (planning:=analysis.get('operation_planning')):
-                frames=analysis['frame_comparisons']
-                gaps=planning.get('preanalysis_groups_without_diagnosis',())
-                checked=sum(f.get("method")=="native_group_check" for f in frames)
-                note=(' / '.join(key)+f'：候选 {len(frames)} 帧，已完成单帧诊断 '
-                      f'{sum(f["status"]=="succeeded" for f in frames)-checked} 帧，'
-                      + (f'同路径逐帧核验 {checked} 帧，' if checked else '') +
-                      f'工作台批查回执 {len(planning.get("checks",{}))} 个。')
-                if gaps:note+=f'仍有 {len(gaps)} 类预分析线索没有深查代表。'
-                revision=(row.get('operation_evidence') or {}).get('operation_summary') or {}
-                if revision.get('phase')=='revised' and not revision.get('validation_warning'):
-                    note+=revision['overview']['text']
-                operation_notes.append(note)
-        rows.append(row)
+        if key not in investigations:
+            return row
+        return compose_operation_summary(row, settings, check, has_baseline=False, investigation=investigations[key],
+                                         execution_coverage=overview.get('operation_execution_coverage'),
+                                         source_inputs=inputs)
+
+    rows = map_operation_rows(comparison['rows'], revise, candidates=len(investigations), phase='revised')
     if review_version:
         return finalize_version(context,dict(result,overview=dict(overview,
             operation_comparison=dict(comparison,rows=rows))),check)
+    operation_notes=[]
+    for row in rows:
+        key = tuple(row[field] for field in OPERATION_FIELDS)
+        analysis=investigations.get(key)
+        if analysis and (planning:=analysis.get('operation_planning')):
+            frames=analysis['frame_comparisons']
+            gaps=planning.get('preanalysis_groups_without_diagnosis',())
+            checked=sum(f.get("method")=="native_group_check" for f in frames)
+            note=(' / '.join(key)+f'：候选 {len(frames)} 帧，已完成单帧诊断 '
+                  f'{sum(f["status"]=="succeeded" for f in frames)-checked} 帧，'
+                  + (f'同路径逐帧核验 {checked} 帧，' if checked else '') +
+                  f'工作台批查回执 {len(planning.get("checks",{}))} 个。')
+            if gaps:note+=f'仍有 {len(gaps)} 类预分析线索没有深查代表。'
+            revision=(row.get('operation_evidence') or {}).get('operation_summary') or {}
+            if revision.get('phase')=='revised' and not revision.get('validation_warning'):
+                note+=revision['overview']['text']
+            operation_notes.append(note)
     batches = [(f'{" / ".join(key)}：', items) for key,analysis in investigations.items()
                if (items := rank_investigations(analysis['frame_comparisons'], compare=False))]
     version = refresh_investigation_html(overview['agent_version_summary'], 'html', batches,
