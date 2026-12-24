@@ -9,6 +9,7 @@ import math
 import re
 from itertools import islice
 
+from ..analysis_execution_policy import uses_framewise_codrax
 from ..codrax_capacity import SUMMARY_ENDPOINT_CONCURRENCY,endpoint_key,endpoint_dispatch_paused,set_endpoint_dispatch
 from .contracts import WorkbenchError
 from .identifiers import DATED_ID
@@ -115,7 +116,7 @@ def invocation_bindings(store,job,processes):
     run=job.get('engine_run_id')
     if directory.is_dir():
         paths=(directory/f'{process["pid"]}.json' for process in processes if 'pid' in process)
-    elif isinstance(run,str) and _ENGINE_RUN_ID.fullmatch(run):
+    elif not job.get('framewise_only') and isinstance(run,str) and _ENGINE_RUN_ID.fullmatch(run):
         from .worker import execution_run
         directory=execution_run(store,job)/'codrax'
         paths=islice(directory.glob('*/codrax-runtime.json'),1000)
@@ -140,7 +141,7 @@ def _configured_slots(store, *, include_recent=False):
         recent_jobs=[dict(row) for row in db.execute("SELECT id,project_id,engine_run_id,request,projection,status,pid,start_identity,updated FROM jobs WHERE kind='analysis' AND status IN ('completed','partial','failed','cancelled') AND engine_run_id IS NOT NULL ORDER BY updated DESC,id LIMIT 100")] if include_recent else []
     slots={};job_slots={};configuration_complete=True
 
-    def register(raw, source, existing_only=False):
+    def register(raw, source, existing_only=False, active_job=None):
         nonlocal configuration_complete
         try:
             config=json.loads(raw)
@@ -148,6 +149,9 @@ def _configured_slots(store, *, include_recent=False):
             if not isinstance(codrax.get('enabled',False),bool) or not isinstance(codrax.get('executables',[]),list):raise ValueError('invalid endpoint configuration')
             enabled=codrax.get('enabled') is True
             if enabled and not codrax.get('executables'):raise ValueError('missing endpoints')
+            # Framewise investigations use the frozen executables with legacy dispatch off.
+            framewise_only=active_job is not None and not enabled and uses_framewise_codrax(config)
+            if framewise_only:active_job['framewise_only']=True
             keys=[]
             for index,item in enumerate(codrax.get('executables',[])):
                 item={'path':item} if isinstance(item,str) else item
@@ -168,14 +172,14 @@ def _configured_slots(store, *, include_recent=False):
                 slot=slots.setdefault(key,dict(id=key,name=name,enabled=False,path=path,cwd=cwd,prefix=prefix,profile_ids=[],job_ids=[],running_calls=0,uncertain=False,dispatch_key=dispatch_key))
                 slot['enabled'] |= enabled
                 if source is not None:slot['profile_ids'].append(source)
-                if enabled:keys.append(key)
+                if enabled or framewise_only:keys.append(key)
             return keys
         except (ValueError,TypeError,KeyError,AttributeError):
             if not existing_only:configuration_complete=False
             return []
 
     for profile in profiles:register(profile['config'],profile['id'])
-    for job in jobs:job_slots[job['id']]=register(job['request'],None)
+    for job in jobs:job_slots[job['id']]=register(job['request'],None,active_job=job)
     recent_slots={job['id']:register(job['request'],None,existing_only=True) for job in recent_jobs}
     return slots,jobs,job_slots,recent_jobs,recent_slots,configuration_complete
 
@@ -238,7 +242,9 @@ def snapshot(store, probe=observe_processes, discover=None, installed_probe=obse
         result[-1]['concurrency_per_run']=SUMMARY_ENDPOINT_CONCURRENCY
         result[-1]['source']='configuration'
         # Ownership determines the border; telemetry survives gaps between calls.
-        metrics=[endpoint_progress(store,job,slot['name'],now) for job in jobs if slot['id'] in job_slots[job['id']]]
+        # Framewise calls write attempt receipts, not legacy per-endpoint progress files.
+        metrics=[None if job.get('framewise_only') else endpoint_progress(store,job,slot['name'],now)
+                 for job in jobs if slot['id'] in job_slots[job['id']]]
         result[-1]['performance']=None
         if metrics and all(item is not None for item in metrics):
             rates=[item['throughput_per_minute'] for item in metrics]

@@ -287,6 +287,52 @@ def test_attempt_receipt_identifies_live_child_outside_engine_results(tmp_path,m
     assert all(row['status']=='idle' for row in snapshot(store)['items'])
 
 
+@pytest.mark.parametrize('level',['medium','high'])
+def test_framewise_task_uses_live_slot_despite_disabled_legacy_dispatch(tmp_path,monkeypatch,level):
+    from perfsage.analysis_execution_policy import deterministic_configuration
+    from perfsage.codrax_runtime import running
+    from perfsage.workbench.job_progress import progress_directory
+
+    store=Store(tmp_path/'service').initialize()
+    config=setup(store,dict(id='slot-0',path=sys.executable,args=['--request','{request_prompt}']))
+    endpoints=config['codrax']['executables']
+    endpoints.extend(dict(endpoints[0],id=f'slot-{i}') for i in range(1,36))
+    frozen=deterministic_configuration(config,kind='trace',analysis_intensity=level)
+    assert not frozen['codrax']['enabled']
+    with store.db(write=True) as db:
+        db.execute('UPDATE profiles SET config=?',(encode(config),))
+        db.execute('UPDATE jobs SET request=?,attempt=2,pid=?,start_identity=?,engine_run_id=?',(
+            encode(dict(configuration=frozen)),os.getpid(),process_identity(os.getpid()),'a'*32))
+    monkeypatch.setattr('perfsage.workbench.worker.execution_run',lambda *_:pytest.fail('unexpected results lookup'))
+    assert all(s['status']=='idle' for s in snapshot(store)['items'])
+    control=progress_directory(store.root,'job',2)/'codrax'
+    monkeypatch.setenv('PERFSAGE_CODRAX_INVOCATIONS_DIR',str(control))
+    child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'])
+    try:
+        with running(tmp_path,endpoints[31],child.pid):
+            items=snapshot(store)['items']
+            assert len(items)==36
+            assert [(s['name'],s['running_calls'],s['job_ids']) for s in items if s['status']=='busy']==[
+                ('slot-31',1,['job'])]
+            assert sum(s['status']=='idle' for s in items)==35
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+    assert all(s['status']=='idle' and s['running_calls']==0 and not s['job_ids'] for s in snapshot(store)['items'])
+
+
+def test_low_intensity_task_does_not_probe_framewise_slots(tmp_path):
+    from perfsage.analysis_execution_policy import deterministic_configuration
+
+    store=Store(tmp_path).initialize()
+    config=setup(store,dict(id='slot',path=sys.executable))
+    frozen=deterministic_configuration(config,kind='trace',analysis_intensity='low')
+    with store.db(write=True) as db:
+        db.execute('UPDATE jobs SET request=?',(encode(dict(configuration=frozen)),))
+    slot=snapshot(store,probe=lambda _:pytest.fail('unexpected process probe'))['items'][0]
+    assert slot['status']=='idle' and slot['running_calls']==0
+
+
 def test_telemetry_is_cleaned_on_error_and_cannot_change_analysis(tmp_path,monkeypatch):
     from perfsage.codrax_runtime import running
     with pytest.raises(RuntimeError):

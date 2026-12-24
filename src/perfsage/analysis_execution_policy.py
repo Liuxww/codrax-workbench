@@ -20,6 +20,12 @@ def deterministic_configuration(configuration,*,kind='trace',analysis_intensity=
     return value
 
 
+def uses_framewise_codrax(request):
+    config=request.get('configuration') or {}
+    return (config.get('summary_architecture')=='langchain-framewise-codrax/1'
+            and config.get('analysis_intensity')!='low')
+
+
 def execution_policy(kind,analysis_intensity='medium'):
     level=validate_intensity(analysis_intensity)
     if kind=='startup' and level=='high':return 'startup-codrax-agent/2'

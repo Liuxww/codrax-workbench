@@ -19,6 +19,7 @@ from .job_names import artifact_name
 from .storage import identity, encode
 from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
 from .report_snapshots import create_revision,pin,read_guard
+from ..analysis_execution_policy import uses_framewise_codrax as uses_summary_publication
 from ..memory_observation import MemoryObservation
 
 LOG=logging.getLogger(__name__)
@@ -152,12 +153,6 @@ def publish_job(store,job_id,engine_status,*,attempt,outcome_status=None,outcome
     with ExitStack() as cleanup:
         return _publish_job(store,job_id,engine_status,attempt=attempt,
                             outcome_status=outcome_status,outcome_progress=outcome_progress,cleanup=cleanup,progressive=progressive)
-
-
-def uses_summary_publication(request):
-    config=request.get('configuration') or {}
-    return (config.get('summary_architecture')=='langchain-framewise-codrax/1'
-            and config.get('analysis_intensity')!='low')
 
 
 def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_progress,cleanup,progressive=False):
