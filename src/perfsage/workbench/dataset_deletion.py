@@ -5,7 +5,7 @@ import re
 import shutil
 import time
 from .contracts import WorkbenchError
-from .deletion_safety import safe_target,require_engine_stopped
+from .deletion_safety import safe_path,safe_target,require_engine_stopped
 from .processes import process_alive
 from .storage import audit,encode
 
@@ -68,7 +68,7 @@ def _protected_targets(paths):
 
 
 def _plan(store,db,data):
-    project=safe_target(store.project_dir(data['project_id']),store.root)
+    project=safe_path(store.project_dir(data['project_id']),store.root)
     from .version_trace_files import trace_project_directory
     trace_root=trace_project_directory(store,data['project_id'])
     request=json.loads(data['request']);manifest=json.loads(data['manifest'] or '{}');targets=[]
@@ -117,7 +117,7 @@ def delete_dataset(store,dataset_id,actor,*,maintenance=None,expected=None):
             request=json.loads(data['request'])
             plan=(request.get('deletion') or {}).get('plan')
             if not plan or plan.get('workspace')!=str(store.root):plan=_plan(store,db,data)
-            root=safe_target(store.project_dir(data['project_id']),store.root)
+            root=safe_path(store.project_dir(data['project_id']),store.root)
             from .version_trace_files import trace_project_directory
             trace_root=trace_project_directory(store,data['project_id'])
             def owned(target):

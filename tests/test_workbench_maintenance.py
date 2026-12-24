@@ -219,6 +219,53 @@ class Maintenance(unittest.TestCase):
             self.assertEqual(self.client.post(self.url+'?dry_run=false').status_code,409)
         self.assertTrue(self.tmp.exists() and self.log.exists())
 
+    def test_busy_cancelled_dataset_does_not_block_other_categories(self):
+        from perfsage.vnext.task_publication import PublicationGate
+        with self.store.db(write=True) as db:
+            db.execute("INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES('held','project','user','ready','{}',0)")
+            db.execute("UPDATE jobs SET status='cancelled',request=?",
+                       ('{"dataset_ids":["held"]}',))
+        with PublicationGate(self.store.root/'dataset-deletions','held').hold():
+            with patch('perfsage.vnext.task_publication.sleep',side_effect=AssertionError('maintenance waited')):
+                result=self.client.post(self.url+'?categories=cancelled_jobs,prepared_datasets&dry_run=false').json()
+                self.assertEqual(result['categories']['cancelled_jobs']['skipped'],{'busy':1})
+                self.assertEqual(result['categories']['prepared_datasets']['skipped'],{'busy':1})
+            self.assertEqual(self.client.post(self.url+'?categories=worker_logs').status_code,200)
+        self.assertTrue(self.log.exists() and self.tmp.exists())
+        self.assertEqual(self.client.post(self.url+'?categories=cancelled_jobs').json()['categories']['cancelled_jobs']['candidate_jobs'],1)
+
+    def test_bulk_preview_only_walks_deletion_targets(self):
+        project=self.store.project_dir('project')
+        assets=[self.file(project/'uploads'/str(i)) for i in range(12)]
+        other=self.file(project/'unrelated'/'keep')
+        with self.store.db(write=True) as db:
+            db.execute("INSERT INTO datasets(id,project_id,creator,status,request,created) VALUES('bulk','project','user','ready','{}',0)")
+            db.executemany("""INSERT INTO assets(id,dataset_id,project_id,name,storage_path,size,side)
+                VALUES(?,'bulk','project',?,?,3,'target')""",[(p.name,p.name,str(p)) for p in assets])
+            db.execute("UPDATE jobs SET status='cancelled',dataset_id='bulk'")
+        for category,count in [('cancelled_jobs',16),('prepared_datasets',12)]:
+            with patch('os.walk',wraps=os.walk) as walk:
+                result=self.client.post(self.url+'?categories='+category).json()
+            self.assertEqual(result['candidate_files'],count,result)
+            self.assertEqual(result['candidate_bytes'],count*3)
+            self.assertFalse(any(c.args[0]==project for c in walk.call_args_list))
+        self.assertTrue(other.exists() and all(p.exists() for p in assets))
+
+    @unittest.skipIf(os.name=='nt','Linux symlinks')
+    def test_reject_link_in_target_and_in_parent(self):
+        from perfsage.workbench.deletion_safety import safe_path,safe_target
+        project=self.store.project_dir('project')
+        (project/'link').symlink_to(self.root)
+        with self.assertRaises(WorkbenchError):safe_path(project/'link'/'uploads',self.store.root)
+        with self.assertRaises(WorkbenchError):safe_target(project,self.store.root)
+
+    def test_timeout_after_acquiring_gate_is_not_contention(self):
+        with patch.object(maintenance,'run_cleanup',side_effect=TimeoutError('slow filesystem')):
+            reply=self.client.post(self.url)
+            self.assertEqual(reply.status_code,504,reply.text)
+            self.assertEqual(reply.json()['code'],'maintenance_timeout')
+        self.assertEqual(self.client.post(self.url).status_code,200)
+
     def test_upload_recovery_respects_persistent_reservations(self):
         root=self.store.project_dir('project')/'uploads'
         stale=self.file(root/'stale.part',2)

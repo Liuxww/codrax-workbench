@@ -8,7 +8,7 @@ import shutil
 import time
 
 from .contracts import WorkbenchError
-from .deletion_safety import safe_target as _safe_target, require_engine_stopped as _require_engine_stopped
+from .deletion_safety import safe_path, safe_target as _safe_target, require_engine_stopped as _require_engine_stopped
 from .processes import process_alive
 from .report_snapshots import snapshot_roots
 from .storage import audit, encode
@@ -54,7 +54,7 @@ def _plan(store,db,job,archives):
         external=[execution.parent]
         external.extend(artifact_directory(execution,name).parent for name in ('native-unit-checkpoints','native-planning-results'))
     def add(path,root):
-        if store.root in Path(root).parents:_safe_target(root,store.root)
+        if store.root in Path(root).parents:safe_path(root,store.root)
         targets.append(dict(path=str(_safe_target(path,root)),root=str(root)))
     summary_roots=snapshot_roots(store,job['project_id'],store.runtime_storage())
     for root in summary_roots:
@@ -112,13 +112,14 @@ def _plan(store,db,job,archives):
     remote=archives.deletion_directory(job) if archives else None
     if remote:add(remote,archives.root)
     # A registered artifact in a run is removed with the run, only once.
-    unique={item['path']:item for item in targets}
+    unique={Path(item['path']):item for item in targets}
     targets=[item for path,item in unique.items() if not any(
-        Path(parent) in Path(path).parents for parent in unique)]
+        parent in unique for parent in path.parents)]
     # Directory ownership must not swallow another task's registered output.
-    for row in db.execute('SELECT path FROM artifacts WHERE job_id!=?',(job['id'],)).fetchall():
+    owned={Path(item['path']) for item in targets}
+    for row in db.execute('SELECT path FROM artifacts WHERE job_id!=?',(job['id'],)):
         path=Path(row['path']).absolute()
-        if any(Path(item['path'])==path or Path(item['path']) in path.parents for item in targets):
+        if path in owned or any(parent in owned for parent in path.parents):
             raise WorkbenchError('task_data_in_use',409)
     return dict(targets=targets,datasets=datasets,run_id=run)
 
@@ -157,7 +158,7 @@ def _validate_plan(store,job,archives,plan):
     for item in plan['targets']:
         root=Path(item['root'])
         if root not in roots:raise WorkbenchError('unsafe_deletion_path',409)
-        if store.root in root.parents:_safe_target(root,store.root)
+        if store.root in root.parents:safe_path(root,store.root)
         _safe_target(item['path'],root)
 
 
@@ -192,7 +193,8 @@ def delete_job(store,job_id,actor,archives,*,maintenance=None,expected=None):
             for dataset_id in sorted(_ids(job)):
                 if not re.fullmatch('[A-Za-z0-9_-]+',dataset_id):
                     raise WorkbenchError('unsafe_deletion_path',409)
-                gates.enter_context(PublicationGate(store.root/'dataset-deletions',dataset_id).hold())
+                dataset_gate=PublicationGate(store.root/'dataset-deletions',dataset_id)
+                gates.enter_context(dataset_gate.hold(timeout_seconds=0) if maintenance else dataset_gate.hold())
             projection=json.loads(job['projection'] or '{}')
             plan=projection.get('deletion_plan') or _plan(store,db,job,archives)
         _validate_plan(store,job,archives,plan)

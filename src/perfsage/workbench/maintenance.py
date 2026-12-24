@@ -127,6 +127,8 @@ def run_cleanup(store, archives=None, *, dry_run=True, categories=CATEGORIES, st
     from .version_trace_history import sweep_history
     from .input_capacity import recover_stopped_writers
     from .maintenance_jobs import clean_jobs, clean_cancelled
+    started=time.monotonic()
+    LOG.info('stage=storage_maintenance status=started dry_run=%s categories=%s',dry_run,categories)
     report = Report(categories,dry_run)
     actions = [('cancelled_jobs',lambda:clean_cancelled(store,archives,report,stopped,actor)),
                ('prepared_datasets',lambda:_prepared_datasets(store,report,stopped,actor)),
@@ -136,11 +138,14 @@ def run_cleanup(store, archives=None, *, dry_run=True, categories=CATEGORIES, st
                ('completed_work',lambda:_completed(store,report,stopped))]
     for category,action in actions:
         if category not in report.items or (stopped and stopped()):continue
+        LOG.info('stage=storage_maintenance category=%s elapsed_seconds=%.3f',category,time.monotonic()-started)
         try:action()
         except Exception:report.failed(category)
     if set(categories).intersection(('worker_logs','agent_metrics','failed_work','archive')):
+        LOG.info('stage=storage_maintenance category=jobs elapsed_seconds=%.3f',time.monotonic()-started)
         try:clean_jobs(store,archives,report,stopped,actor)
         except Exception:report.failed('jobs')
+    LOG.info('stage=storage_maintenance status=finished elapsed_seconds=%.3f',time.monotonic()-started)
     return report.result()
 
 
@@ -213,8 +218,10 @@ def register_maintenance(app,store,auth,user,archives):
         if selected==('all',):selected=CATEGORIES
         if not set(selected).issubset(CATEGORIES):
             raise WorkbenchError('invalid_cleanup_category',422)
+        acquired=False
         try:
             with PublicationGate(store.root/'version-trace-recovery','nightly').hold(timeout_seconds=0):
+                acquired=True
                 if not dry_run:
                     with store.db(write=True) as db:
                         audit(db,actor['id'],'maintenance.cleanup_requested',details=dict(categories=selected))
@@ -225,7 +232,10 @@ def register_maintenance(app,store,auth,user,archives):
                         audit(db,actor['id'],'maintenance.cleanup_completed',details=result)
                 return result
         except TimeoutError as error:
-            raise WorkbenchError('maintenance_busy',409) from error
+            if not acquired:
+                raise WorkbenchError('maintenance_busy',409,'存储维护锁已被占用，请检查正在执行的清理或预览。',retryable=True) from error
+            LOG.exception('stage=storage_maintenance status=timeout dry_run=%s categories=%s',dry_run,selected)
+            raise WorkbenchError('maintenance_timeout',504,'存储维护执行超时，请检查服务日志并核对执行结果。') from error
 
     @app.get(API_PREFIX+'/maintenance/storage',tags=['存储维护'],summary='查看磁盘占用及清理预估',
              description='各存储位置可能共用磁盘。候选字节为文件逻辑大小，归档占用另计。')

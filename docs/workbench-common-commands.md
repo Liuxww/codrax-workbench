@@ -151,6 +151,25 @@ Codrax 而提前释放可能仍会使用的分析配额。队列公平分配发�
 
 内部接口：POST /api/workbench/v1/projects/{project}/download-links，JSON 为 {"request_key":"调用方唯一键","links":[{"url":"http://server/files/a.ftrace","side":"target"}]}。name 可选，side 默认 target；重复 request_key 的同一选择返回原任务，不同选择返回 idempotency_conflict。沿用登录、CSRF、项目容量、文件大小、文件数与任务预算；不引入新服务或下载配置。
 
+### 清理接口持续返回 409 maintenance_busy
+
+在服务所在的 Linux 上查看当前持锁进程和近期日志。预览、磁盘统计、实际清理和零点清理共用维护锁。
+
+```bash
+sudo lslocks --notruncate -o PID,COMMAND,TYPE,PATH | grep -F '/version-trace-recovery/nightly/publication.lock'
+sudo journalctl -u perfsage --since '1 day ago' --no-pager | grep -E 'stage=(storage_maintenance|storage_cleanup|trace_retention)'
+```
+
+日志写到文件的部署也可检查 `runtime/logs/service.log`。启用 INFO 日志后，
+`stage=storage_maintenance` 的 `category` 和 `elapsed_seconds` 表示进入该分类时的累计耗时。
+没有日志或没有匹配的路径时，先核对实际服务、挂载和进程可见范围。不要删除锁文件，避免并行清理。
+
+锁释放后用同一管理员会话和 CSRF 令牌，先请求
+`POST /api/workbench/v1/maintenance/cleanup?dry_run=true&categories=worker_logs` 验证可进入，
+再分别预览 `cancelled_jobs` 和 `prepared_datasets`。单分类成功只说明这次预览完成。
+遇到 504 `maintenance_timeout` 或代理断连时，先核对维护审计、当前数据和持锁进程，避免重复发起实际删除。
+部署修复时按上文更新 Web 和调度进程，回退时恢复上一配套版本。代码回退无法找回已经删除的文件。
+
 ### 分析完成后的自动清理
 
 无需新增配置。控制台在报告成功发布、最终任务状态为 completed、执行进程退出后，后台周期检查并清理该任务独占的解析缓存、索引、取证缓存、检查点和临时文件；首次检查在调度器启动后，后续间隔约 60 秒。CLI/原生任务在完成提交后使用同一独占文件清理规则。结论 JSON、报告、输入身份、历史与必要任务记录保留；不会自动删除上传或共享源 Trace。

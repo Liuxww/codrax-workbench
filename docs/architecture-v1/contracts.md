@@ -431,6 +431,17 @@ Python 的 `workbench.auth.Auth` 在服务端校验平台管理员和会话版�
 
 `POST /api/workbench/v1/admin/users/{account}/admin` 接收布尔值 `admin` 与整数 `revision`，返回更新后的公开账号。非管理员返回 403，版本冲突或撤销最后一个有效管理员返回 409。角色更新、会话失效与审计在同一事务提交。管理员可用 `DELETE /api/workbench/v1/projects/{project}` 删除未被引用的空项目，使用 `GET /api/workbench/v1/admin/audit?latest=true` 查看最近操作。详见[共享访问契约](../workbench-shared-access.md)。
 
+### 存储维护占用与超时
+
+`POST /api/workbench/v1/maintenance/cleanup`（含默认预览）、`GET /api/workbench/v1/maintenance/storage`
+与零点清理沿用同一维护锁。手动接口在获取维护锁时超时返回 409 `maintenance_busy`。
+获取锁后冒泡到接口的超时返回 504 `maintenance_timeout`，可能已经执行了部分操作，需核对审计后再决定是否执行。
+分类内的跳过、失败仍计入原响应。日志 `stage=storage_maintenance` 记录开始、进入分类时的累计秒数和结束耗时。
+
+批量清理取消任务遇到已锁定的数据集时，跳过该任务并计入 `cancelled_jobs.skipped.busy`。
+显式删除维持原等待策略。项目等上级目录仅检查路径和祖先，待删除目录仍检查全部子项的链接。
+这是三个平台共用的 Python 存储维护逻辑，不改变 Trace 分析、保留期限或删除授权。
+
 ### 已发布帧卡调查
 
 对话工具 `analyze_frames` 复用 `ReportQuerySession.read(document.frames)` 的任务授权、文件身份、取消和本轮读取预算。

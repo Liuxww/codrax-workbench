@@ -6,7 +6,8 @@ from .contracts import WorkbenchError
 from .inputs import _linked
 
 
-def safe_target(path,root):
+def safe_path(path,root):
+    """Check the path and its ancestors without visiting sibling trees."""
     path=Path(path).absolute();root=Path(root).absolute()
     if '..' in path.parts or '..' in root.parts:raise WorkbenchError('unsafe_deletion_path',409)
     try:relative=path.relative_to(root)
@@ -16,6 +17,11 @@ def safe_target(path,root):
         if item.exists() or item.is_symlink():
             if _linked(item):raise WorkbenchError('unsafe_deletion_path',409)
         if item==root:break
+    return path
+
+
+def safe_target(path,root):
+    path=safe_path(path,root)
     if path.is_dir():
         for current,dirs,files in os.walk(path,followlinks=False):
             for name in dirs+files:
