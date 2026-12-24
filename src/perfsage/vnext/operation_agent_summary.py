@@ -45,6 +45,32 @@ def map_operation_rows(rows, edit, *, candidates, phase):
     return updated
 
 
+def revise_while_investigating(result, investigate, revise, check):
+    """Submit terminal operation receipts immediately, then publish in report order."""
+    from .finding_evidence import operation_key as identity
+
+    by_id = {identity(row): row for row in result['overview']['operation_comparison']['rows']}
+    revisions = {}
+    started = monotonic()
+    with ThreadPoolExecutor(max_workers=OPERATION_PROSE_WORKERS, thread_name_prefix='operation-prose') as pool:
+        def completed(key, analysis):
+            check()
+            if key in by_id:
+                revisions[key] = pool.submit(revise, by_id[key], key, analysis)
+
+        result = investigate(completed)
+        check()
+        overview = result['overview']
+        comparison = overview['operation_comparison']
+        rows = []
+        for row in comparison['rows']:
+            future = revisions.get(identity(row))
+            rows.append(future.result() if future else row)
+        check()
+    LOG.info('stage=investigation_and_revision operations=%d elapsed_s=%.3f', len(revisions), monotonic()-started)
+    return dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows)))
+
+
 def _statistics_workers(context):
     admission=getattr(context,'compute_admission',None)
     return min(64,admission.capacity) if admission is not None else getattr(context,'workers',1)
@@ -109,6 +135,23 @@ def _clean(overview):
     return clean
 
 
+def _attach_analysis(row,receipt,rank):
+    clean={k:v for k,v in row.items() if k!='agent_analysis'}
+    if rank is not None:
+        analysis=dict(receipt or dict(status='pending'),rank=rank)
+        clean['agent_analysis']=analysis
+        if revision:=analysis.pop('operation_evidence_revision',None):
+            evidence=dict(clean.get('operation_evidence') or {},**revision)
+            if 'comparison_ledger' in revision:
+                for field in ('targeted_resources_path','comparison_ledger_path','frame_work_path'):
+                    if field not in revision:evidence.pop(field,None)
+            if 'summary_html' in revision and (review:=evidence.get('application_name_inference')):
+                from .operation_behavior_report import append_application_review
+                evidence['summary_html']=append_application_review(evidence['summary_html'],review)
+            clean['operation_evidence']=evidence
+    return clean
+
+
 def _attach(result,selected,analyses,*,revise=False,keep_statistics=False):
     overview=result['overview'];comparison=overview.get('operation_comparison')
     if not comparison:return result
@@ -117,19 +160,9 @@ def _attach(result,selected,analyses,*,revise=False,keep_statistics=False):
     ranks={row['operation_id']:row['rank'] for row in selected};rows=[]
     for row in comparison['rows']:
         key=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-        clean={k:v for k,v in row.items() if k!='agent_analysis'}
-        if key in ranks:clean['agent_analysis']=dict(analyses.get(key) or dict(status='pending'),rank=ranks[key])
+        clean=_attach_analysis(row,analyses.get(key),ranks.get(key))
         analysis=clean.get('agent_analysis') or {}
         evidence=clean.get('operation_evidence')
-        if revision:=analysis.pop('operation_evidence_revision',None):
-            evidence=dict(evidence or {},**revision)
-            if 'comparison_ledger' in revision:
-                for field in ('targeted_resources_path','comparison_ledger_path','frame_work_path'):
-                    if field not in revision:evidence.pop(field,None)
-            if 'summary_html' in revision and (review:=evidence.get('application_name_inference')):
-                from .operation_behavior_report import append_application_review
-                evidence['summary_html']=append_application_review(evidence['summary_html'],review)
-            clean['operation_evidence']=evidence
         if revise and evidence and evidence.get('summary_html'):
             if 'comparison_ledger' in evidence:
                 clean['operation_evidence']=revise_native_stage_observations(evidence,analysis.get('operation_observations'))
@@ -627,15 +660,24 @@ def attach_single_version_statistics(context,result,check,*,operations,paths):
 
     overview=result['overview']
     comparison=overview['operation_comparison']
-    rows=[]
     catalog=FramewiseCatalog(context.manifest)
-    for row,operation in zip(comparison['rows'],operations):
+
+    def render(item):
+        row,operation=item
         check()
         path,_=paths[operation['operation_id']]
         directory=operation_artifact_directory(path.parent,operation,'statistics-'+operation['operation_id'])
         plan=FramewisePlan(directory,context.manifest,operation,path,[],catalog)
         plan.investigation_scope='statistics_only'
-        rows.append(dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True)))
+        return dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True))
+
+    workers=min(len(operations),_statistics_workers(context))
+    items=zip(comparison['rows'],operations)
+    if workers>1:
+        with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='summary-statistics') as pool:
+            rows=list(pool.map(render,items))
+    else:
+        rows=list(map(render,items))
     return dict(result,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
 
 
@@ -1650,7 +1692,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     futures={}
     from .frame_problem_index import representative_targets
     representatives=representative_targets(result)
-    def dispatch(batch):
+    def dispatch(batch,completed=None):
         futures.clear()
         from .trace_frame_analysis import investigation_manifest
         frame_manifest = None
@@ -1677,44 +1719,51 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 stop.set();raise
             except Exception as exc:
                 LOG.warning('operation summary unavailable: %s',exc);analysis=dict(status='failed')
+            if completed is not None:
+                completed(operation['operation_id'],analysis)
             with publication_lock:
                 analyses[operation['operation_id']]=analysis
                 completed_operations.add(operation['operation_id'])
                 publish_progress()
         check()
 
-    def revise_operations(combined,batch_ids):
+    def investigate_and_revise(batch,revision_only=()):
         from .summary_investigation_json import rank_investigations
-        overview=combined['overview']
-        comparison=overview['operation_comparison']
+        overview=base['overview']
+        ranks={op['operation_id']:op['rank'] for op in selected}
 
-        def revise(row):
+        def investigate(completed):
+            for key in ranks:
+                if key in revision_only:
+                    completed(key,analyses[key])
+            dispatch(batch,completed)
+            return _attach(base,selected,analyses,keep_statistics=True)
+
+        def revise(row,identity,receipt):
             check()
-            identity=stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-            if identity in batch_ids:
-                analysis=row['agent_analysis']
-                if focus and focus.get('policy') in ('version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
-                    row=recover_frame_questions(row,identity,scans.source_inputs,check,
-                        configuration.get('iterative_analysis',{}).get('max_representatives_per_group',3))
-                if focus and identity in focus.get('followups',{}):
-                    row=dict(row,operation_evidence=dict(row['operation_evidence'],
-                        focus_questions=analysis_focus.questions_for(focus,identity)))
-                if focus and focus.get('policy') in ('version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14') and row['operation_evidence'].get('resource_review'):
-                    from .resource_review import with_paired_evidence
-                    evidence = row['operation_evidence']
-                    review = with_paired_evidence(evidence['resource_review'], analysis, identity)
-                    row = dict(row, operation_evidence=dict(evidence, resource_review=review))
-                row=compose_operation_summary(row, config, check, has_baseline=True, investigation=analysis,
-                                              execution_coverage=overview.get('operation_execution_coverage'),
-                                              source_inputs=scans.source_inputs)
-                if focus and custom:
-                    row=analysis_focus.link_findings(row,config,check)
-                if ranked:=rank_investigations(analysis.get('frame_comparisons') or (),compare=True):
-                    row=dict(row,operation_evidence=dict(row['operation_evidence'],codrax_ranked_comparisons=ranked))
+            row=_attach_analysis(row,receipt,ranks[identity])
+            analysis=row['agent_analysis']
+            if focus and focus.get('policy') in ('version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
+                row=recover_frame_questions(row,identity,scans.source_inputs,check,
+                    configuration.get('iterative_analysis',{}).get('max_representatives_per_group',3))
+            if focus and identity in focus.get('followups',{}):
+                row=dict(row,operation_evidence=dict(row['operation_evidence'],
+                    focus_questions=analysis_focus.questions_for(focus,identity)))
+            if focus and focus.get('policy') in ('version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14') and row['operation_evidence'].get('resource_review'):
+                from .resource_review import with_paired_evidence
+                evidence = row['operation_evidence']
+                review = with_paired_evidence(evidence['resource_review'], analysis, identity)
+                row = dict(row, operation_evidence=dict(evidence, resource_review=review))
+            row=compose_operation_summary(row, config, check, has_baseline=True, investigation=analysis,
+                                          execution_coverage=overview.get('operation_execution_coverage'),
+                                          source_inputs=scans.source_inputs)
+            if focus and custom:
+                row=analysis_focus.link_findings(row,config,check)
+            if ranked:=rank_investigations(analysis.get('frame_comparisons') or (),compare=True):
+                row=dict(row,operation_evidence=dict(row['operation_evidence'],codrax_ranked_comparisons=ranked))
             return row
 
-        rows=map_operation_rows(comparison['rows'],revise,candidates=len(batch_ids),phase='revised')
-        return dict(combined,overview=dict(overview,operation_comparison=dict(comparison,rows=rows)))
+        return revise_while_investigating(base,investigate,revise,check)
 
     try:
         post=(focus or {}).get('post_review') or {}
@@ -1730,10 +1779,11 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             elif post and focus.get('final'):
                 completed_operations.update(focus['deep_operations'])
         pending=[op for op in selected if op['operation_id'] not in completed_operations]
-        dispatch(pending)
-        combined=_attach(base,selected,analyses,revise=framewise and not staged_comparison,keep_statistics=staged_comparison)
+        if not staged_comparison:
+            dispatch(pending)
+            combined=_attach(base,selected,analyses,revise=framewise)
         if staged_comparison:
-            combined=revise_operations(combined,revision_only | {op['operation_id'] for op in pending})
+            combined=investigate_and_revise(pending,revision_only)
             adaptive=(focus or {}).get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14')
             review_next=not post or (adaptive and post.get('admitted') and not focus.get('final'))
             while focus and focus.get('review_after_investigation') and focus['status']=='planned' and review_next:
@@ -1761,8 +1811,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                         base=combined
                         publish_progress(combined)
                         check()
-                        dispatch(batch)
-                        combined=revise_operations(_attach(base,selected,analyses,keep_statistics=True),set(decision['admitted']))
+                        combined=investigate_and_revise(batch)
                         review_next=adaptive
                     else:
                         decision['reason']='no_window'

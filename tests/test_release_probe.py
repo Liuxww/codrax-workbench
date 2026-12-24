@@ -365,6 +365,14 @@ def test_single_summary_probe_accepts_interleaved_operations(batch):
     verify_single_summary_phases(dict(summary_phases=phases),2)
 
 
+def test_single_summary_probe_accepts_revision_before_last_decision():
+    from release_probe_service import verify_single_summary_phases
+    phases=(['followup']+['single-first','single-select','single-write']*2+
+            ['frame-decision','single-revised','single-select','single-write']*2+
+            ['version-plan','version-write','version-audit'])
+    verify_single_summary_phases(dict(summary_phases=phases),2)
+
+
 @pytest.mark.parametrize('fault',['missing','duplicate','single-select','single-write','frame-decision',
                                   'single-revised','version-plan','version-audit'])
 def test_single_summary_probe_rejects_incomplete_or_out_of_order_calls(fault):
@@ -374,6 +382,9 @@ def test_single_summary_probe_rejects_incomplete_or_out_of_order_calls(fault):
             ['version-plan','version-write','version-audit'])
     if fault=='missing':phases.remove('single-write')
     elif fault=='duplicate':phases[phases.index('single-write')]='single-select'
+    elif fault=='single-revised':
+        phases.remove(fault)
+        phases.insert(phases.index('frame-decision'),fault)
     else:
         index=phases.index(fault)
         phases[index-1],phases[index]=phases[index],phases[index-1]

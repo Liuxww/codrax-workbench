@@ -133,7 +133,8 @@ def investigation_manifest(manifest,result):
         for source in manifest['sources']])
 
 
-def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resume_investigation=False,budget=None):
+def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resume_investigation=False,budget=None,
+            on_group_complete=None,source_inputs=None):
     """Reuse standard interval requests and their cache, retries and slot admission."""
     if not resume_investigation and context.manifest.get('config',{}).get('analysis_intensity','medium')!='high':
         return without_narratives(result)
@@ -220,8 +221,9 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
         endpoints=validate_config(dict(codrax,enabled=not resume_investigation or bool(codrax.get('executables'))))['executables']
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:preparation_error=error
-    source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
-        compute_admission=getattr(context,'compute_admission',None))
+    if source_inputs is None:
+        source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
+            compute_admission=getattr(context,'compute_admission',None))
     from .frame_problem_index import representative_targets, single_version_checks
     representatives=representative_targets(result)
     checks=single_version_checks(manifest,result)
@@ -281,8 +283,12 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     pool=ThreadPoolExecutor(max_workers=max(1,min(len(groups),endpoint_pool_capacity(endpoints))),thread_name_prefix='trace-frame')
     futures=[]
     try:
-        futures=[pool.submit(run,g) for g in groups]
-        for future in as_completed(futures):future.result()
+        futures={pool.submit(run,g):g['operation_id'] for g in groups}
+        for future in as_completed(futures):
+            future.result()
+            if on_group_complete is not None:
+                identity=futures[future]
+                on_group_complete(identity,saved[identity]['agent_analysis'])
         check();return snapshot(final=True)
     finally:
         stop.set()

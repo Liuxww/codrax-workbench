@@ -3198,7 +3198,9 @@
     "CurrentOperationSummary": {
       "kind": "service",
       "members": [
-        "operation_agent_summary.map_operation_rows(rows, edit, candidates, phase) schedules up to six operations per batch for single and paired drafts, additions and revisions. Return rows in input order before version synthesis.",
+        "operation_agent_summary.map_operation_rows schedules drafts and additions. revise_while_investigating submits each single or paired revision on its own terminal investigation receipt. Limit each batch to six concurrent writers and join in input order before version synthesis.",
+        "run_publication passes single-version investigation to refresh_investigation_summaries. trace_frame_analysis.analyze shares source_inputs and calls on_group_complete(operation_id, analysis) once per completed group. Progress snapshots do not trigger revision.",
+        "Single-version representative frames and resource measurements use the bounded SummarySourceInputs query pool and source locks. attach_single_version_statistics renders operations concurrently in report order.",
         "version_summary._frame -> target_frame_balance: carry published unknown_cpu_execution title and coverage evidence in frame_metrics.frame_local_observation for the target frame. Preserve primary conclusions and comparison groups.",
         "version_summary._frame -> frame_ledger_evidence -> frame_count_balance -> operation_summary and operation_graph. Group signed native deltas by platform, UI or RS and baseline status. Cite frame_ledger by observation ID. Draft and editor prioritize added jank without reranking by issue population.",
         "comparison_focus -> jank_review. Count selected pairs and distinct baseline observations by baseline status. Preserve full Agent revision, collapse secondary findings in the default report and link unique version mentions to cited operations.",

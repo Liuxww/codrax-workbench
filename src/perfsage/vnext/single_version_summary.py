@@ -11,7 +11,7 @@ from ..analysis.result_formatting import io_object_label, saved_io_objects
 from .contracts import stable_id
 from .operation_count_projection import operation_key
 from .operation_radar import investigate_capture
-from .summary_sources import SummarySourceInputs
+from .summary_sources import SummarySourceInputs, map_summary_queries
 from .summary_statistics import SavedStatistics, _project, ms, root_group_ref, saved_impact_ns
 
 LOG = logging.getLogger(__name__)
@@ -211,11 +211,19 @@ def _count(frames, members):
 
 
 def _trace_samples(context, packets, saved_frames, check, *, selected_only=False):
-    from .operation_resources import _measure_windows
-    from .single_version_resources import investigate_resources, operation_windows, record_window
+    from .operation_agent_summary import _statistics_workers
 
     inputs = SummarySourceInputs(context.run, context.manifest, getattr(context, 'source_lifecycle', None),
                                  compute_admission=getattr(context, 'compute_admission', None))
+    # Preserve bounded window export and its evidence scope. Only share the query pool.
+    with inputs.cached(workers=_statistics_workers(context), reuse_facts=False):
+        _collect_samples(context, inputs, packets, saved_frames, check, selected_only)
+
+
+def _collect_samples(context, inputs, packets, saved_frames, check, selected_only):
+    from .operation_resources import _measure_windows
+    from .single_version_resources import investigate_resources, operation_windows, record_window
+
     grouped = defaultdict(dict)
     resource_windows = (defaultdict(lambda: defaultdict(list)) if selected_only
                         else operation_windows(context.manifest, packets, saved_frames))
@@ -273,7 +281,8 @@ def _trace_samples(context, packets, saved_frames, check, *, selected_only=False
             bounds = max(lo * 1000, start - 200_000_000), min(hi * 1000, end + 20_000_000)
             key = sample['source_id'], operation[0], bounds
             grouped[key].setdefault((tid, token, start, end), []).append(sample)
-    for (sid, app, (lo, hi)), frames in grouped.items():
+    def capture(group):
+        (sid, app, (lo, hi)), frames = group
         check()
         work = {(tid, token, start, end): stable_id('single-version-frame-work', (sid, tid, token, start, end))
                 for (tid, token, start, end), samples in frames.items()
@@ -286,15 +295,15 @@ def _trace_samples(context, packets, saved_frames, check, *, selected_only=False
                     work_frames=[dict(id=identity, thread_id=tid, frame_id=token, start_ns=start,
                                       stage_start_ns=lo, stage_end_ns=hi)
                                  for (tid, token, start, _), identity in work.items()] or None, bounded=True,
-                    cancelled=lambda: (check() or False))
+                    cancelled=lambda: (check() or False), source_inputs=inputs)
         except native_unit.NativeUnitCancelled:
             raise
         except (OSError, RuntimeError, ValueError) as exc:
             check()
             LOG.warning('stage=single_version_sample source=%s reason=%s', sid, exc)
-            continue
+            return
         if receipt['status'] != 'measured' or (receipt.get('trace_integrity') or {}).get('status') == 'loss_observed':
-            continue
+            return
         milestones = {row['id']: row['milestones']['layout_to_draw'] for row in receipt.get('frame_work', ())
                       if (row.get('milestones') or {}).get('layout_to_draw', {}).get('status') == 'observed'}
         for sequence in receipt['sequences']:
@@ -308,6 +317,8 @@ def _trace_samples(context, packets, saved_frames, check, *, selected_only=False
                         sample['trace_observations']['layout_to_draw'] = {
                             field: phase[field] for field in ('start_point', 'end_point', 'start_ns', 'end_ns',
                                                               'operation_scheduler')}
+    for _ in map_summary_queries(inputs, capture, grouped.items()):
+        pass
     for app, windows in resource_windows.items():
         measured, coverage = _measure_windows(inputs, app, windows, check)
         for sid, queries in windows.items():
@@ -935,18 +946,13 @@ def finalize_version(context, result, check):
     return dict(result,overview=updated)
 
 
-def refresh_investigation_summaries(context, result, check):
-    from .operation_agent_summary import map_operation_rows
+def refresh_investigation_summaries(context, result, check, *, investigate=None):
+    from .operation_agent_summary import revise_while_investigating
+    from .finding_evidence import operation_key as identity
     from .operation_summary import compose_operation_summary
     from .summary_investigation_json import rank_investigations, refresh_investigation_html
 
     overview = result['overview']
-    comparison = overview['operation_comparison']
-    investigations = {}
-    for group in overview['trace_frame_analysis']['groups']:
-        check()
-        key = tuple(group[field] for field in OPERATION_FIELDS)
-        investigations[key] = group['agent_analysis']
     settings = _operation_settings(context)
     # Archived first reports can lack the evidence packet required for synthesis.
     review_version = overview.get('main_agent') or (
@@ -955,19 +961,26 @@ def refresh_investigation_summaries(context, result, check):
                                   compute_admission=getattr(context, 'compute_admission', None))
               if settings and context.manifest.get('sources') else None)
 
-    def revise(row):
+    def collect(completed):
+        if investigate:
+            return investigate(completed, inputs)
+        for group in overview['trace_frame_analysis']['groups']:
+            completed(identity(group), group['agent_analysis'])
+        return result
+
+    def revise(row, key, analysis):
         check()
-        key = tuple(row[field] for field in OPERATION_FIELDS)
-        if key not in investigations:
-            return row
-        return compose_operation_summary(row, settings, check, has_baseline=False, investigation=investigations[key],
+        return compose_operation_summary(row, settings, check, has_baseline=False, investigation=analysis,
                                          execution_coverage=overview.get('operation_execution_coverage'),
                                          source_inputs=inputs)
 
-    rows = map_operation_rows(comparison['rows'], revise, candidates=len(investigations), phase='revised')
+    result = revise_while_investigating(result, collect, revise, check)
     if review_version:
-        return finalize_version(context,dict(result,overview=dict(overview,
-            operation_comparison=dict(comparison,rows=rows))),check)
+        return finalize_version(context,result,check)
+    overview = result['overview']
+    rows = overview['operation_comparison']['rows']
+    investigations = {tuple(group[field] for field in OPERATION_FIELDS): group['agent_analysis']
+                      for group in overview['trace_frame_analysis']['groups']}
     operation_notes=[]
     for row in rows:
         key = tuple(row[field] for field in OPERATION_FIELDS)
@@ -989,5 +1002,5 @@ def refresh_investigation_summaries(context, result, check):
                if (items := rank_investigations(analysis['frame_comparisons'], compare=False))]
     version = refresh_investigation_html(overview['agent_version_summary'], 'html', batches,
                                         settings, check, compare=False, section='version',operation_notes=operation_notes)
-    updated=dict(overview, operation_comparison=dict(comparison, rows=rows),agent_version_summary=version)
+    updated=dict(overview,agent_version_summary=version)
     return dict(result,overview=updated)

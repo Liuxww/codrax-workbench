@@ -212,16 +212,18 @@ def verify_single_summary_phases(evidence,operations):
     assert phases[:1]==['followup'],evidence
     phases=phases[1:]
     for start in ('single-first','single-revised'):
+        expected={start:operations,'single-select':operations,'single-write':operations}
         if start=='single-revised':
-            assert phases[:operations]==['frame-decision']*operations,evidence
-            phases=phases[operations:]
-        # Operations can interleave, but each selection needs a draft and each write a selection.
-        batch,phases=phases[:3*operations],phases[3*operations:]
+            expected['frame-decision']=operations
+        size=sum(expected.values())
+        batch,phases=phases[:size],phases[size:]
         seen=Counter()
         for phase in batch:
             seen[phase]+=1
+            if start=='single-revised':
+                assert seen['frame-decision']>=seen[start],evidence
             assert seen[start]>=seen['single-select']>=seen['single-write'],evidence
-        assert seen=={start:operations,'single-select':operations,'single-write':operations},evidence
+        assert seen==expected,evidence
     assert phases==['version-plan','version-write','version-audit'],evidence
 
 

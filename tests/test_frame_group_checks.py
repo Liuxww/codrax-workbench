@@ -164,15 +164,15 @@ def test_equivalent_load_and_actual_thread_budget_have_separate_operands(monkeyp
     assert sample['caliber']=='等效大核排他 Running' and sample['impact_ns']==7_000_000
     assert '缺频点未折算' in single._sample_text(sample)
     packet=dict(findings=[dict(id='work',estimated=False,sample=sample)])
-    inputs=SimpleNamespace(configuration={},borrow=lambda *_: nullcontext({'s':{}}))
-    monkeypatch.setattr(single,'SummarySourceInputs',lambda *a,**kw:inputs)
+    monkeypatch.setattr(single.SummarySourceInputs,'borrow',lambda *_: nullcontext({'s':{}}))
     monkeypatch.setattr(single,'investigate_capture',lambda *a,**kw:dict(status='unavailable'))
     windows={}
     def measure(_,app,queries,check):
         windows.update(queries)
         return {},{}
     monkeypatch.setattr(operation_resources,'_measure_windows',measure)
-    context=SimpleNamespace(run=tmp_path,manifest=dict(config=dict(workbench_agent_policy='version-goal/10')))
+    context=SimpleNamespace(run=tmp_path,manifest=dict(sources=[dict(source_id='s')],
+        config=dict(workbench_agent_policy='version-goal/10')))
     single._trace_samples(context,{('app','scene','op'):packet},{},lambda:None,selected_only=True)
     (work,)=windows['s'][0]['frames'][0]['bottleneck_workloads']
     assert work['impact_ns']==12_000_000 and work['function']=='layout'

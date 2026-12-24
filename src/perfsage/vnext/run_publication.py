@@ -263,30 +263,39 @@ def _render_run(run_dir, *, publication_guard=nullcontext,cancelled=lambda:False
     append_event(run,run_id=result['run_id'],stage='render',status='succeeded',artifact=str(path))
     return path
 
-def _investigate_published_frames(context,result,groups,publication,cancelled,*,publish_first=False,resume=False):
+def _analyze_frames(context,result,groups,*,cancelled,on_progress,resume_investigation,budget):
     from .run_control import cancellation_requested
     from .single_version_summary import eligible, refresh_investigation_summaries
     from .trace_frame_analysis import analyze
+
+    def investigate(completed=None,inputs=None):
+        return analyze(context,result,groups,cancelled=cancelled,on_progress=on_progress,
+            resume_investigation=resume_investigation,budget=budget,on_group_complete=completed,source_inputs=inputs)
+
+    if eligible(context.manifest,result) and (result['overview'].get('agent_version_summary') or {}).get('html'):
+        return refresh_investigation_summaries(context,result,
+            lambda:check_cancelled(lambda:cancelled() or cancellation_requested(context.run)),investigate=investigate)
+    return investigate()
+
+
+def _investigate_published_frames(context,result,groups,publication,cancelled,*,publish_first=False,resume=False):
+    from .single_version_summary import eligible
 
     publication.state.update(unit='frames',total=sum(len(group['target_ids']) for group in groups))
     if publish_first:
         publication.refresh(result,finished=0)
     budget=publication.single_frame_budget(resume=resume) if eligible(context.manifest,result) else None
-    result=analyze(context,result,groups,cancelled=cancelled,on_progress=publication.refresh,resume_investigation=True,
-                   budget=budget)
-    if eligible(context.manifest,result) and (result['overview'].get('agent_version_summary') or {}).get('html'):
-        result=refresh_investigation_summaries(context,result,
-            lambda:check_cancelled(lambda:cancelled() or cancellation_requested(context.run)))
-    return result
+    return _analyze_frames(context,result,groups,cancelled=cancelled,on_progress=publication.refresh,
+                           resume_investigation=True,budget=budget)
 
 
 def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
     from dataclasses import replace
     from .frame_card_report import PlatformFindings
     from .operation_agent_summary import add_summaries
-    from .single_version_summary import eligible as single_version, selected_operation_keys, refresh_investigation_summaries, finalize_version
+    from .single_version_summary import eligible as single_version, selected_operation_keys, finalize_version
     from .summary_publication import SummaryPublication
-    from .trace_frame_analysis import analyze,eligible as ordinary_trace,frame_groups
+    from .trace_frame_analysis import eligible as ordinary_trace,frame_groups
     reports=dict(result['platform_reports'])
     config=context.manifest['config']
     with SummaryPublication(context,result,rows,cancelled,total=len(reports)) as publication:
@@ -315,10 +324,8 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
                 groups=frame_groups(scoped,lambda:check_cancelled(cancelled),operation_keys=selected)
                 if groups:
                     budget=publication.single_frame_budget(resume=resume) if single else None
-                    scoped=analyze(selected_context,scoped,groups,cancelled=cancelled,budget=budget,
+                    scoped=_analyze_frames(selected_context,scoped,groups,cancelled=cancelled,budget=budget,
                         on_progress=refresh,resume_investigation=resume or single)
-                    if single and (scoped['overview'].get('agent_version_summary') or {}).get('html'):
-                        scoped=refresh_investigation_summaries(selected_context,scoped,lambda:check_cancelled(cancelled))
             if single and investigate and not groups:
                 scoped=finalize_version(selected_context,scoped,lambda:check_cancelled(cancelled))
             reports[key]={**meta,'overview':scoped['overview']}

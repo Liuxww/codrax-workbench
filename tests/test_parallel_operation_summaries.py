@@ -9,6 +9,121 @@ from perfsage.vnext import operation_agent_summary as ops, operation_summary, si
 from test_operation_agent_summary import setup
 
 
+@pytest.mark.parametrize('paired', [False, True])
+def test_completed_operation_revises_before_slow_investigation(tmp_path, monkeypatch, paired):
+    from perfsage.vnext import run_publication, summary_framewise, trace_frame_analysis
+
+    context, result = setup(tmp_path, [3, 2], executables=2)
+    context.manifest['config'].update(summary_architecture='langchain-framewise-codrax/1')
+    result['report_layout'] = dict(has_baseline=paired)
+    overview = result['overview']
+    overview.update(agent_version_summary=dict(html='first'), operation_summary_completed_stages=[1, 2, 6])
+    for row in overview['operation_comparison']['rows']:
+        row['operation_evidence'] = dict(summary_html='first', execution_flow=dict(windows={'pair':[0,1]},
+            executions=[]), operation_summary=dict(phase='first', overview=dict(text='first',refs=[]),items=[]))
+    started = Event()
+    revisions = []
+
+    def compose(row, settings, check, *, has_baseline, investigation, **kwargs):
+        name = row['atom_scene_operation']
+        assert has_baseline == paired
+        frame, = investigation['frame_comparisons']
+        assert frame['status'] == 'succeeded' and frame['target_observation_id'] == 'target-' + name[-1]
+        revisions.append(name)
+        if name == 'Op1':
+            started.set()
+        return dict(row, revised=name)
+
+    def investigate(target):
+        if target == 'target-0':
+            assert started.wait(5), 'slow investigation blocked the other revision'
+        return dict(target_observation_id=target, status='succeeded')
+
+    monkeypatch.setattr(operation_summary, 'compose_operation_summary', compose)
+    if paired:
+        def run(ctx, operation, *args, **kw):
+            frame = investigate('target-' + operation['atom_scene_operation'][-1])
+            return dict(status='succeeded', frame_comparisons=[frame])
+
+        monkeypatch.setattr(ops, '_run', run)
+        monkeypatch.setattr(ops, 'model_settings', lambda *_: None)
+        monkeypatch.setattr(ops.version_summary, '_version_scope', lambda *_: False)
+        output = ops.add_summaries(context, result, resume_investigation=True)
+    else:
+        overview['main_agent'] = dict(goal='single')
+        groups = trace_frame_analysis.frame_groups(result)
+        monkeypatch.setattr(single, '_operation_settings', lambda *_: None)
+        monkeypatch.setattr(summary_framewise.FramewisePlan, 'run',
+                            lambda plan, *_: [investigate(target) for target in plan.targets])
+
+        def finalize(ctx, updated, check):
+            assert revisions == ['Op1', 'Op0']
+            assert updated['overview']['trace_frame_analysis']['finished'] == 2
+            return dict(updated, finalized=True)
+
+        monkeypatch.setattr(single, 'finalize_version', finalize)
+        output = run_publication._analyze_frames(context, result, groups, cancelled=lambda:False,
+            on_progress=None, resume_investigation=True, budget=None)
+        assert output['finalized']
+    assert revisions == ['Op1', 'Op0']
+    assert [row['revised'] for row in output['overview']['operation_comparison']['rows']] == ['Op0', 'Op1']
+
+
+def test_single_samples_and_resources_share_bounded_query_pool(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from perfsage.vnext import operation_resources
+
+    barrier = Barrier(2)
+    seen = []
+    sources = [dict(source_id=sid) for sid in ('a', 'b')]
+    ctx = SimpleNamespace(run=tmp_path, manifest=dict(config={}, sources=sources), workers=2)
+    findings = [dict(id=sid, estimated=False, sample=dict(source_id=sid, kind='function_load',
+                thread_id=1, frame_id=2, start_ns=2000, end_ns=3000,
+                scope=dict(operation_start_us=1, operation_end_us=4))) for sid in ('a', 'b')]
+
+    @contextmanager
+    def borrow(inputs, ids, check):
+        assert not inputs.shared_store
+        yield inputs.sources
+
+    def capture(source, config, app, lo, hi, run, **kw):
+        assert kw['bounded'] and (lo, hi) == (1000, 4000)
+        seen.append(('frame', source['source_id']))
+        barrier.wait(5)
+        return dict(status='unavailable')
+
+    def measure(inputs, request, **kw):
+        seen.append(('resource', request['source']['source_id']))
+        barrier.wait(5)
+        return dict(schema='native-operation-resource-windows/1', windows=[])
+
+    monkeypatch.setattr(single.SummarySourceInputs, 'borrow', borrow)
+    monkeypatch.setattr(single.SummarySourceInputs, 'execute', measure)
+    monkeypatch.setattr(single, 'investigate_capture', capture)
+    monkeypatch.setattr(operation_resources, 'source_platform', lambda *_: 'guest')
+    single._trace_samples(ctx, {('app', 'case', 'op'):dict(findings=findings)}, {}, lambda:None, selected_only=True)
+    assert sorted(seen) == [(kind, sid) for kind in ('frame', 'resource') for sid in ('a', 'b')]
+
+
+def test_single_statistics_keep_report_order(tmp_path, monkeypatch):
+    from perfsage.vnext import summary_framewise
+
+    context, result = setup(tmp_path, [3, 2])
+    context.workers = 2
+    operations = ops.select(result['overview'], has_baseline=False, statistics_only=True)
+    paths = ops._prepare(context, result, operations, lambda:None)
+    ready = Barrier(2)
+
+    def render(plan, *, single_version_sections):
+        assert single_version_sections and plan.investigation_scope == 'statistics_only'
+        ready.wait(5)
+        return plan.operation['atom_scene_operation']
+
+    monkeypatch.setattr(summary_framewise, 'render_operation_statistics', render)
+    output = ops.attach_single_version_statistics(context, result, lambda:None, operations=operations, paths=paths)
+    assert [row['operation_statistics'] for row in output['overview']['operation_comparison']['rows']] == ['Op0','Op1']
+
+
 def test_large_batch_limits_concurrency_without_dropping_operations():
     batch = Barrier(6)
 
