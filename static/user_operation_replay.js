@@ -421,7 +421,16 @@ globalThis.PerfSageReplay=(()=>{
     const prelude=op.devicePrevious?0:Math.min(raw?.prelude_start_us??0,0);
     const start=visual?.launchHint&&visual.start<=prelude?visual.start-240000:prelude;
     op.timeline={completions,holds,start,end,events,frames,stages,life,handoffs,visual,marks:[...marks.values()].sort((a,b)=>a.at-b.at)};
-    if(op.raw){op.timeline.raw=op.raw;op.timeline.package=replayPackage(op.raw);}
+    if(raw){op.timeline.raw=raw;op.timeline.package=replayPackage(raw);}
+    // The label belongs to this track only. Legacy reports can name a
+    // drawing series, but cannot establish a foreground or a package.
+    if(!visual?.systemOnly){
+      const pkg=op.timeline.package;
+      const input=pkg&&visual.inputs.find(e=>e[4]===raw.platform&&e[1]!=='input_dispatch');
+      const reported=raw?raw.app_name:op.cards.find(ref=>!ref.otherThread)?.card.app_name;
+      const id=pkg||(!raw?.application_identity&&reported);
+      if(id&&(frames.length||input))op.timeline.replayApp={name:artwork.lookup(id)?.name||id,id,input};
+    }
     if(op.peers?.length){
       const tracks=new Map(),needed=new Set(visual.foreground.map(([,f])=>f?.package).filter(Boolean));
       for(const peer of op.peers){
@@ -1611,6 +1620,7 @@ globalThis.PerfSageReplay=(()=>{
     if(inherited&&(!inherited.reference||inherited.package===app)){
       // Android channel ordinals are local to the projection, never to the run.
       active={...inherited,prior:true,window:inherited.layer==='harmony'?inherited.window:undefined};
+      if(active.guest)active.guest={...active.guest,window:undefined};
       history.push([-Infinity,active]);
     }
     const previous=op.referencePrevious?.visual.checkpoint.device;
@@ -1647,7 +1657,21 @@ globalThis.PerfSageReplay=(()=>{
     for(const e of observations){
       const [,kind,,,layer,p,scope,,peer]=e;
       const local=layer===raw.platform&&scope==='owner';
-      if(active?.layer==='host'&&layer==='guest')continue;
+      if(active?.layer==='host'&&layer==='guest'){
+        // The host still owns the screen. Keep the guest dispatcher's
+        // separate observation for the caption only.
+        if(kind==='input_focus'){
+          const guest=active.guest;
+          if(p.state==='true'){
+            active={...active,guest:{package:p.package,window:p.window_key,line:e[7]}};
+          }else if(guest?.package===p.package&&
+            (guest.window==null||p.window_key==null||guest.window===p.window_key)){
+            active={...active,guest:undefined};
+          }else continue;
+          history.push([e[0],active]);
+        }
+        continue;
+      }
       if(kind==='surface_focus'&&(raw.platform==='harmony'&&layer==='harmony'||raw.platform==='guest'&&layer==='host')){
         if(p.scene==='AppWindow'){
           if(layer==='harmony'&&(peer||app)&&p.node&&p.focus_line!=null)show(e,peer||app);
@@ -2532,6 +2556,28 @@ globalThis.PerfSageReplay=(()=>{
       background,leave,desktop,home,page,splash,waiting,unknownTask,
       recent,returning,viewport,windows,primary,panel,measured,cue,floating};
   }
+  function applicationBadge(phone,t){
+    const {foreground:front,lastForeground:prior,displayTrack:track}=phone;
+    if(front){
+      const guest=front.guest;
+      const text=guest?'宿主：'+front.name+' · 客体：'+(artwork.lookup(guest.package)?.name||guest.package):
+        '当前前台：'+front.name+(front.reference?'（沿用）':front.layer==='guest'?'（客体）':'');
+      const title=front.reference?'同一执行的上一操作记录 · 本段未重新确认焦点':
+        [front.package,layers[front.layer],front.prior?'沿用同录制中先前已确认的焦点':'',
+          front.focusLine?'焦点行 '+front.focusLine:'',front.line?'Trace 行 '+front.line:'',
+          guest&&'客体焦点 '+guest.package+(guest.line?' · Trace 行 '+guest.line:'')].filter(Boolean).join(' · ');
+      return {text,title,known:!front.reference};
+    }
+    if(prior)return {text:'当前前台：'+(prior.lost||prior.switching?'切换中 · 原'+prior.name:prior.name+'（沿用）'),
+      title:prior.lost?'已失焦，等待下一窗口获焦':prior.switching?'系统切换中，尚未确认新窗口':'尚未确认新的前台，保留上次观测',known:false};
+    const app=track.replayApp;
+    const input=app?.input?.[0]<=t?app.input:undefined;
+    if(!app||!track.frames.length&&!input)return {text:'当前前台：未确认',title:'未记录可确认前台应用的焦点证据',known:false};
+    const source=!track.package?'报告应用':input?'本步输入':track.completions[0][0]<=t?'绘制应用':'回放应用';
+    return {text:source+'：'+app.name+(track.raw?.platform==='guest'?'（客体）':''),
+      title:[app.id,layers[track.raw?.platform],input&&pointTitles[input[1]],input?.[7]&&'Trace 行 '+input[7],
+        '本步回放轨道，未确认前台焦点'].filter(Boolean).join(' · '),known:false};
+  }
   function paintPhone(screen,track,t,event,phone){
     const visual=track.visual;
     const page=screen.querySelector('.replay-page'),cells=screen.querySelector('.replay-cells');
@@ -3285,14 +3331,10 @@ globalThis.PerfSageReplay=(()=>{
       if(root.shownTrack!==shown)renderDevice(root,op,shown,ref);
       if(shown===track)phone.layouts=layouts;
       const front=phone.foreground,badge=$('.replay-foreground');
-      const prior=phone.lastForeground;
-      const caption='当前前台：'+(front?front.name+(front.reference?'（沿用）':front.layer==='guest'?'（客体）':''):
-        prior?(prior.lost||prior.switching)?'切换中 · 原'+prior.name:prior.name+'（沿用）':'未确认');
-      if(badge.textContent!==caption)badge.textContent=caption;
-      badge.classList.toggle('known',!!front&&!front.reference);
-      badge.title=prior?(prior.lost?'已失焦，等待下一窗口获焦':prior.switching?'系统切换中，尚未确认新窗口':'尚未确认新的前台，保留上次观测'):
-        front?.reference?'同一执行的上一操作记录 · 本段未重新确认焦点':front?[front.package,layers[front.layer],front.prior?'沿用同录制中先前已确认的焦点':'',front.focusLine?'焦点行 '+front.focusLine:'',
-        front.line?'Trace 行 '+front.line:''].filter(Boolean).join(' · '):'未记录可确认前台应用的焦点证据';
+      const caption=applicationBadge(phone,t);
+      if(badge.textContent!==caption.text)badge.textContent=caption.text;
+      badge.classList.toggle('known',caption.known);
+      badge.title=caption.title;
       const screen=$('.replay-screen');
       const activeEvent=shown===track?event:shown.events[lastAt(shown.events,t)-1];
       const gesture=paintPhone(screen,shown,t,activeEvent,phone);
@@ -3421,5 +3463,5 @@ globalThis.PerfSageReplay=(()=>{
   const knownSignal=k=>typeof k==='string'&&(Object.hasOwn(pointTitles,k)||pageKinds.has(k)||
     ['scale','translate','bounds','bind','navigation'].includes(k));
   const knownMedia=k=>typeof k==='string'&&Object.hasOwn(mediaLabels,k);
-  return {knownScene,knownSignal,knownMedia,open,reviewOperation,buildCase,timeline,frameOperation,counterpart,phaseGuide,convertTime,screenClock,phoneStateAt,applicationMotion,slowRange,pageOffset,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage,pairedLayouts};
+  return {knownScene,knownSignal,knownMedia,open,reviewOperation,buildCase,timeline,frameOperation,counterpart,phaseGuide,convertTime,screenClock,phoneStateAt,applicationBadge,applicationMotion,slowRange,pageOffset,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage,pairedLayouts};
 })();

@@ -1655,6 +1655,61 @@ test('foreground label needs explicit window focus, not an icon name, host input
     if(platform==='guest')assert.equal(phoneStateAt(track({events:events.map(e=>[e[0],e[1],'host',e[3],e[4]])}),350000).foreground,undefined);
   }
 });
+test('missing focus still identifies the replay track without granting it foreground',()=>{
+  const {applicationBadge}=globalThis.PerfSageReplay;
+  const name='com.tencent.qqmusic';
+  for(const platform of ['android','guest','harmony']){
+    const input=platform==='harmony'?'text_click':'input_delivery';
+    const sample=extra=>scriptTracks(name,['浏览'],{0:{platform,frames:'100,100;',application_identity:{name,basis:'observed'},
+      events:[[50,input,platform,{},'context',1],[300,input,platform,{},'owner',42]],...extra}})[0];
+    const t=sample({});
+    const badge=(t,us)=>applicationBadge(phoneStateAt(t,us),us);
+    const suffix=platform==='guest'?'（客体）':'';
+    assert.deepEqual([0,199,200,300,220].map(us=>badge(t,us).text),
+      ['回放应用','回放应用','绘制应用','本步输入','绘制应用'].map(s=>s+'：QQ音乐'+suffix));
+    assert.match(badge(t,300).title,/Trace 行 42/);
+    assert.equal(badge(t,300).known,false);
+    assert.equal(phoneStateAt(t,300).foreground,undefined);
+    assert.deepEqual(t.visual.foreground,[]);
+    const noFrames=sample({frames:''});
+    assert.equal(badge(noFrames,200).text,'当前前台：未确认');
+    assert.equal(badge(noFrames,300).text,'本步输入：QQ音乐'+suffix);
+    if(platform==='guest'){
+      const host=sample({events:[[20,input,'host',{},'owner']]});
+      assert.equal(badge(host,300).text,'绘制应用：QQ音乐（客体）');
+    }
+    for(const extra of [{application_identity:{name:'',basis:'conflict'}},
+      {application_identity:{name,basis:'declared',observed:''}},{stage_basis:'system_events'}])
+      assert.equal(badge(sample(extra),300).text,'当前前台：未确认');
+    assert.equal(badge(sample({application_identity:undefined}),300).text,'报告应用：QQ音乐'+suffix);
+  }
+});
+
+test('a legacy drawing series names only its own card, never the operation or another thread',()=>{
+  const op={app:'com.tencent.qqmusic',run:{side:'baseline'},series:{baseline:'0,1000;'},
+    cards:[{otherThread:true,clock:{},card:{app_name:'com.tencent.qqmusic'}},
+      {position:0,clock:{},card:{app_name:'com.tencent.mm'}}]};
+  const t=timeline(op),s=phoneStateAt(t,500);
+  assert.equal(globalThis.PerfSageReplay.applicationBadge(s,500).text,'报告应用：微信');
+  assert.equal(s.foreground,undefined);
+});
+
+test('guest dispatcher evidence is visible alongside host focus, with separate window loss',()=>{
+  const {applicationBadge}=globalThis.PerfSageReplay;
+  const name='com.tencent.qqmusic',platform='guest';
+  const focus=(at,state,window_key)=>[at,'input_focus',platform,{package:name,state,window_key},'context',at];
+  const [t]=scriptTracks(name,['浏览'],{0:{platform,application_identity:{name,basis:'window_owner'},
+    focus_context:[[-20,'surface_focus','host',{scene:'SCBDesktop'},10]],
+    events:[focus(100,'true',1),focus(200,'true',2),focus(300,'false',1),focus(400,'false',2)]}});
+  for(const at of [50,100,300,400,250]){
+    const s=phoneStateAt(t,at),badge=applicationBadge(s,at);
+    assert.equal(s.foreground.name,'桌面');
+    assert.equal(t.visual.coveredAt(at),true);
+    assert.equal(badge.text,at>=100&&at<400?'宿主：桌面 · 客体：QQ音乐':'当前前台：桌面');
+    if(at===300)assert.match(badge.title,/客体.*Trace 行 200/);
+  }
+});
+
 test('system focus masks background controls, media and scrolling without deleting trace facts',()=>{
   const name='org.sample.reader';
   const focus=(t,scene)=>[t,'surface_focus','harmony',{scene,node:'1',focus_line:21},'context',22];
