@@ -24,6 +24,16 @@ assert.deepEqual(target.evidence_events.map(e=>[e.rank,e.id,e.thread_id,e.ranges
   [2,'wait',10,[{start_ms:1,end_ms:1.2},{start_ms:3.5,end_ms:4}]],
   [3,'io',10,[{start_ms:4,end_ms:5}]]]);
 assert.deepEqual(target.tracks,tracks);
+const scoped={...worker,functions:[
+  {name:'lcom',execution_windows_us:[[2200,2400]]},
+  {name:'small',execution_windows_us:[[4100,4200]]}]};
+const sliced=api.attributionWindow(w,{frame_attribution:{...book,
+  trace_ranges_us:[['sleep','running',22,2000,3000,10],['sleep','running',22,4000,5000,10]]}},
+  [row('sleep',{worker:scoped,part:'blocker_load',workerFn:scoped.functions[0]}),
+   row('sleep',{worker:scoped,part:'blocker_load',workerRemainder:{load_us:1700}})]);
+assert.deepEqual(sliced.evidence_events.map(e=>e.ranges),[
+  [{start_ms:1.2,end_ms:1.4}],
+  [{start_ms:1,end_ms:1.2},{start_ms:1.4,end_ms:2},{start_ms:3,end_ms:3.1},{start_ms:3.2,end_ms:4}]]);
 // Supply TOPs use the same lane for Running losses and Runnable delays. Other TOPs
 // can still mark the same state events without inheriting any of their numbers.
 for(const platform of ['harmony','guest','aosp']){

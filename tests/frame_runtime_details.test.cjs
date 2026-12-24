@@ -45,14 +45,14 @@ assert.match(rows[0].evidence,/TID 201.*TID 202/);
 worker.work_specialty='gc_execution';
 const blocked=ctx.frameAttributionRows({frame_attribution:{duration_us:8000,totals_us:{sleep:8000},
   breakdown_us:{sleep:{blocker_load:8000}},wait_rows:{sleep:[worker]}}});
-assert.equal(blocked[0].root_cause,'同步等待·UI被Binder PID100阻塞，GC');
+assert.equal(blocked[0].root_cause,'同步等待·UI被Binder PID100阻塞，GC高负载');
 const member={name:'Lcom/a;',calls:3,load_us:8000,running_us:8200};
 const groupedWorker={...worker,work_specialty:'lcom',work_label:'lcom',
   functions:[{name:'lcom',load_members:[member]}],
   other_functions:[{function_name:'lcom',cnt:3,cpu_load:8,running_time:8.2}]};
 const workerLedger={duration_us:8000,totals_us:{sleep:8000},breakdown_us:{sleep:{blocker_load:8000}}};
 const wSingle=ctx.frameAttributionRows({frame_attribution:{...workerLedger,wait_rows:{sleep:[groupedWorker]}}});
-assert.equal(wSingle[0].root_cause,'同步等待·UI被Binder PID100阻塞，lcom');
+assert.equal(wSingle[0].root_cause,'同步等待·UI被Binder PID100阻塞，lcom高负载');
 assert.match(render(wSingle),/lcom 负载明细.*Lcom\/a;/s);
 const wDelta=ctx.frameAttributionRows({frame_attribution_difference:{...workerLedger,status:'measured',
   wait_rows:{sleep:[{...groupedWorker,target_us:9000,baseline_us:1000,

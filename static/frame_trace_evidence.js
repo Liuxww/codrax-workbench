@@ -399,7 +399,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     });
     for(const [index,row] of rows.entries()){
       const rank=index+1,group=row.attribution_group;
-      const {fn,role,lock,worker,part}=row.traceBinding||{};
+      const {fn,role,lock,worker,part,workerFn,workerRemainder}=row.traceBinding||{};
       const cause={rank,title:row.root_cause,unlocated:true};
       causes.push(cause);
       if(!book.source_id||book.source_id!==w.source_id||!Number.isFinite(origin))continue;
@@ -463,7 +463,36 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
           spans=supply?select(ranges,'worker_supply',key==='lower_capacity'?'cluster':key):select(ranges,group,key==='load'?'running':'io');
         }
         const detail='关联线程 '+(owner.thread_name||'')+'（TID '+tid+'）';
-        const intervals=spans.length?intersect(spans,bounds):bounds;
+        let intervals=spans.length?intersect(spans,bounds):bounds;
+        if(workerFn){
+          // Pool members have distinct source-call indices. Resolve the
+          // selected group on this thread before marking the wait and wake.
+          const call=worker.members?peer.functions.find(f=>f.name===(workerFn.group_name||workerFn.name)):workerFn;
+          if(!call?.execution_windows_us)return;
+          let windows=call.execution_windows_us;
+          if(worker.members&&workerFn.group_name){
+            const keys=new Set(workerFn.remaining_members||[workerFn.name]);
+            windows=windows.filter((_,i)=>keys.has(call.execution_member_names?.[i]||
+              (call.load_members?.length===1?call.load_members[0].name:null)));
+          }
+          intervals=windows;
+        }else if(workerRemainder){
+          // The remainder excludes every attributed call, including groups
+          // below the display threshold, not just the other four TOP rows.
+          const known=peer.functions.filter(f=>!f.work_wrapper).flatMap(f=>f.execution_windows_us).sort((a,b)=>a[0]-b[0]);
+          const gaps=[];
+          let index=0;
+          for(const [start,end] of intervals){
+            let cursor=start;
+            while(index<known.length&&known[index][0]<end){
+              const [l,r]=known[index++];
+              if(l>cursor)gaps.push([cursor,l]);
+              cursor=Math.max(cursor,r);
+            }
+            if(cursor<end)gaps.push([cursor,end]);
+          }
+          intervals=gaps;
+        }
         if(spans.length&&!waiterOnly)mark(tid,intervals,names,detail,supply?'supply':'state');
         if(!lockSpans&&!supply)mark(waiter,intervals,group==='d'?['D']:['Sleep'],detail+(spans.length?'':' · 关联区间'));
         const keepPath=path=>{

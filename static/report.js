@@ -1804,12 +1804,12 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         continue;
       }
       let parts=Object.entries(data.breakdown_us[group]||{}).filter(([,time])=>time);
-      const functions=group==='load'?((delta?data.function_changes:data.functions)||[]).flatMap(fn=>{
+      const loadRows=ledger=>((delta?ledger.function_changes:ledger.functions)||[]).flatMap(fn=>{
         if(!fn.load_parts)return [fn];
         // The native split is a partition. A member and its family never compete twice.
         return fn.load_parts.map(part=>{
           const keys=new Set(part.remaining_members||[part.name]);
-          const child={...fn,...part,raw_name:part.name,source_line:undefined,
+          const child={...fn,...part,group_name:fn.name,raw_name:part.name,source_line:undefined,
             count_delta_us:undefined,mean_delta_us:undefined,trace_points_us:undefined,
             target_trace_points_us:undefined,baseline_trace_points_us:undefined};
           for(const side of delta?['target_','baseline_']:['']){
@@ -1822,7 +1822,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
           }
           return child;
         });
-      }):[];
+      });
+      const functions=group==='load'?loadRows(data):[];
       const locks=group==='lock'?(delta?data.lock_changes:data.lock_groups):null;
       const clusters=group==='supply'?Object.entries(data.cluster_us||{}):[];
       if(!total&&!parts.length&&!functions.length&&!locks?.length&&!clusters.length&&!data.wait_rows?.[group]?.length)continue;
@@ -1892,12 +1893,18 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
       }
       const changes=delta?(data.ranking||[]).filter(row=>row.group===group):[];
       let title=data.display_titles?.[group];
-      if(group==='load'&&!parts.some(([key])=>key==='common_parent')){
-        const remaining={...data.breakdown_us.load};
+      // Expand every participant before the common frame-wide threshold and TOP.
+      // A waiting relationship changes the title and trace binding, never the amount.
+      const addLoad=(ledger,functions,worker=null,relation='',contextText='')=>{
+        const remaining=worker?{blocker:worker.impact_us}:{...ledger.breakdown_us.load};
+        const local=worker?[]:direct;
+        const binding=worker?{part:'blocker_load',worker}:{};
+        const describe=text=>[contextText,text].filter(Boolean).join('，');
         for(const fn of functions){
-          if(!delta&&fn.work_wrapper&&data.sparse_work?.[fn.role])continue;
+          if(!delta&&fn.work_wrapper&&(ledger.sparse_work?.[fn.role]||ledger.load_remainders?.[fn.role]?.root_cause_id))continue;
           const us=delta?fn.delta_us:fn.load_us;
           if(!us)continue;
+          traceBinding=worker?{...binding,workerFn:fn}:{fn};
           if(fn.frame_entry){
             // Keep the entry's own share in the denominator without turning
             // it into an unknown cause or adding it to any child function.
@@ -1908,9 +1915,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
           const name=fn.raw_name||fn.name;
           const tid=frame.scheduler_threads?.find(thread=>thread.role===fn.role||thread.role==='rs_'+fn.role)?.thread_id??
             (fn.role==='main'?frame.thread_id:null);
-          const specialty=!fn.load_parts&&fn.specialty&&direct.find(row=>row.root_cause_id===fn.specialty&&
+          const specialty=!fn.load_parts&&fn.specialty&&local.find(row=>row.root_cause_id===fn.specialty&&
             (tid==null||row.thread_id==null||row.thread_id===tid));
-          const original=specialty||!fn.load_parts&&direct.find(row=>{
+          const original=specialty||!fn.load_parts&&local.find(row=>{
             if(tid!=null&&row.thread_id!=null&&row.thread_id!==tid)return false;
             if(row.root_cause===fn.display_title)return true;
             if(row.root_cause_id!=='function_load')return false;
@@ -1918,7 +1925,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
               (row.function_detail?.name===name||((fn.specialty||!fn.display_title)&&fn.role==='main'&&frame.function_name===name)));
           });
           // A leaf can explain its enclosing specialty without renaming the entire group.
-          const leaf=!delta&&!fn.load_parts&&fn.specialty&&direct.find(row=>{
+          const leaf=!delta&&!fn.load_parts&&fn.specialty&&local.find(row=>{
             if(row.root_cause_id!=='function_load'||(tid!=null&&row.thread_id!=null&&tid!==row.thread_id))return false;
             const raw=row.function_detail?.name||(fn.role==='main'&&frame.function_name);
             if(!raw)return false;
@@ -1927,7 +1934,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
               (other.exclusive_leaves_us?.[raw]>0||other.exclusive_leaves_us?.[key]>0);
             return owns(fn)&&!functions.some(other=>other!==fn&&owns(other));
           });
-          const marked=direct.filter(row=>!delta&&row.work_source_lines?.includes(fn.source_line)&&
+          const marked=local.filter(row=>!delta&&row.work_source_lines?.includes(fn.source_line)&&
             (tid==null||row.thread_id==null||tid===row.thread_id));
           const work=marked.length===1?marked[0]:null;
           const unique=work&&work.work_source_lines.length===1&&fn.calls===1;
@@ -1953,23 +1960,23 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
           const term=['measure','layout','draw','android_rv_create','android_rv_bind'].includes(fn.specialty)&&viewTerms.get(primary);
           const point=fn.load_label?.replace(/(?:高负载|占用关键帧|耗时)$/,'')||
             (primary?(term&&names.length===1?term+'（'+primary+'）':primary+(names.length>1?'等':'')):'');
-          const cause=point?point+'高负载':loadPointTitle(original?.root_cause||source?.root_cause||fn.display_title||(!delta&&fn===functions[0]&&title)||name+'高负载');
-          const facts=[partLabel(fn.role)];
+          const cause=point?point+'高负载':loadPointTitle(original?.root_cause||source?.root_cause||fn.display_title||(!worker&&!delta&&fn===functions[0]&&title)||name+'高负载');
+          const label=worker?relation+(runtimeIssue(fn.specialty)?.[1]||cause.replace(/(?:高负载|占用关键帧|耗时)$/,''))+'高负载':cause;
+          const facts=worker?[]:[partLabel(fn.role)];
           if(delta){
-            facts.push(comparisonText(fn));
+            facts.push((worker?'本项负载 ':'')+comparisonText(fn));
             if(fn.count_delta_us!=null)facts.push('次数影响 '+duration(fn.count_delta_us)+'，单次负载影响 '+duration(fn.mean_delta_us));
           }else{
             if(fn.running_us!=null)facts.push('排他 Running '+measured(fn.running_us));
             facts.push('调用 '+fn.calls+' 次');
           }
-          const build=!fn.load_parts&&name?.startsWith('H:CustomNode:Build')?byId('harmony_custom_build'):null;
+          const build=!worker&&!fn.load_parts&&name?.startsWith('H:CustomNode:Build')?byId('harmony_custom_build'):null;
           const comparison=delta&&fn.target_us!=null&&fn.baseline_us!=null?{comparison_tables:[{
             title:'函数负载',rows:[{name:fn.load_label||name,metric:'等效负载',unit:'ms',target:fn.target_us/1000,baseline:fn.baseline_us/1000,delta:us/1000},
               ...(fn.target_calls!=null&&fn.baseline_calls!=null?[{name,metric:'cnt',target:fn.target_calls,
                 baseline:fn.baseline_calls,delta:fn.target_calls-fn.baseline_calls}]:[])]
           }]}:null;
-          traceBinding={fn};
-          add(us,[cause],facts.join('，'),false,source,fn.specialty?(original||leaf||work||build):severalPaths?original:work||build,
+          add(us,[label],describe(facts.join('，')),false,source,fn.specialty?(original||leaf||work||build):severalPaths?original:work||build,
             {...comparison,newIssue:delta&&fn.baseline_us===0,trace_point:point,surface_draws:fn.surface_draws,
               build_items:fn.build_items,target_build_items:fn.target_build_items,baseline_build_items:fn.baseline_build_items,
             condition_evidence:fn.condition_evidence,target_condition_evidence:fn.target_condition_evidence,
@@ -1977,18 +1984,30 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
               target_surface_draws:fn.target_surface_draws,baseline_surface_draws:fn.baseline_surface_draws});
           remaining[fn.role]=(remaining[fn.role]||0)-us;
         }
-        for(const [role,time] of Object.entries(remaining)){
-          traceBinding={role};
-          const observation=!delta&&data.sparse_work?.[role];
-          if(observation){
-            add(observation.load_us,[observation.title],[partLabel(role),observation.evidence].filter(Boolean).join('，'),false,null,null,
-              {root_cause_id:observation.root_cause_id,thread_id:observation.thread_id,causal_claim:false});
+        for(const [role,left] of Object.entries(remaining)){
+          const rest=ledger.load_remainders?.[role];
+          traceBinding=worker?{...binding,workerRemainder:rest}:{role};
+          const time=(delta?rest?.delta_us:rest?.load_us)??left;
+          const observation=(!delta&&ledger.sparse_work?.[role])||rest;
+          if(observation?.root_cause_id==='unknown_cpu_execution'){
+            const text=delta?(worker?'本项负载 ':'')+comparisonText(rest):observation.evidence||
+              '排他 Running '+measured(observation.observed_work_ns/1000)+'，函数覆盖 '+(observation.coverage_ratio*100).toFixed(2)+'%';
+            add(time,[relation+observation.title],describe(worker?text:partLabel(role)+'，'+text),false,null,null,
+              {root_cause_id:observation.root_cause_id,thread_id:worker?.thread_id??observation.thread_id,
+                newIssue:delta&&rest.baseline_us===0,causal_claim:false});
+            continue;
+          }
+          if(worker){
+            add(time,[relation+'原因待确认'],describe(delta?'未对应负载变化':'未标记执行'),true,null,null);
             continue;
           }
           const saved=byId('thread_high_load')||(!data.sparse_work&&!delta&&byId('unknown_cpu_execution'));
           const fallback=!delta&&data.unscaled_running_us?.[role]?partLabel(role)+'高负载':'原因待确认';
           add(time,[saved?.root_cause||fallback],partLabel(role)+'，'+(delta?'未对应负载变化':'未标记执行'),true,null,saved);
         }
+      };
+      if(group==='load'&&!parts.some(([key])=>key==='common_parent')){
+        addLoad(data,functions);
         continue;
       }
       if(group==='lock'||group==='sleep'||group==='d'){
@@ -2031,7 +2050,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         parts=parts.filter(([key])=>!key.startsWith('blocker_')&&(fullLedger||key!=='common_parent'));
         const residual=original-projected.reduce((s,r)=>s+r.impact_us,0);
         if(fullLedger&&residual)parts.push(['unresolved',residual]);
-        for(const row of projected)if(row.impact_us)parts.push([row.part,row.impact_us,row]);
+        for(const row of projected)if(row.impact_us||row.function_changes?.length)parts.push([row.part,row.impact_us,row]);
       }
       for(const [name,time,workerRow] of parts){
         traceBinding={part:name,worker:workerRow};
@@ -2039,7 +2058,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         newPart=(workerRow||change)?.baseline_us===0;
         const label=partLabel(name);
         const facts=evidence.slice();
-        let relationTitle,dependency,dependencyParent;
+        let relationTitle,dependency,dependencyParent,loadRelation;
         if(name.startsWith('blocker_')){
           const reason=name.slice(8);
           const workers=workerRow?[workerRow]:(data.entry_blockers?.[group]||[]);
@@ -2076,14 +2095,16 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
             if(worker){
               const workerTitle=contributor.display_thread_name||contributor.thread_name||'未知线程';
               const relation='被'+workerTitle+'阻塞';
+              if(reason==='load'&&workerRow?.load_remainders?.blocker)
+                loadRelation=(contributor.display_waiter||workerRow.waiter||subject)+relation+'，';
               const task=reason==='load'&&(runtimeIssue(contributor.work_specialty)?.[1]||
                 contributor.work_label?.replace(/(?:高负载|占用关键帧|耗时)$/,''));
-              if(task)relationTitle=(contributor.display_waiter||workerRow?.waiter||subject)+relation+'，'+task;
+              if(task)relationTitle=(contributor.display_waiter||workerRow?.waiter||subject)+relation+'，'+task+'高负载';
               else if(reason==='load'&&(contributor.functions||contributor.function_changes))
                 relationTitle=subject+relation+'，'+(workerTitle.endsWith('线程')?workerTitle:workerTitle+'线程')+'高负载';
               else if(reason==='relation_only')relationTitle=subject+relation+'，阻塞线程根因待确认';
               else if(reason==='lower_capacity')relationTitle=subject+relation+'，核簇供给不足';
-              else if(saved)relationTitle=saved.root_cause.replace(/，(lcom|lx)高负载$/,'，$1');
+              else if(saved)relationTitle=saved.root_cause;
               else if(original&&contributor.mechanism===reason&&original.includes('阻塞，')){
                 relationTitle=original.replace(/^线程(?=被)/,()=>subject).replace(/^gc_completion_wait(?=被)/,'GC完成等待');
               }else{
@@ -2100,7 +2121,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
               // The mechanism total may also include other workers.
               if(workerRow.members)facts.unshift('目标成员 '+workerRow.members.map(m=>m.thread_name+'（TID '+m.thread_id+'） '+measured(m.impact_us)).join('、'));
               if(workerRow.baseline_members)facts.push('基线成员 '+workerRow.baseline_members.map(m=>m.thread_name+'（TID '+m.thread_id+'） '+measured(m.impact_us)).join('、'));
-              facts.unshift(delta?comparisonText(workerRow):workerRow.members?workerRow.worker_key+'，共 '+workerRow.episodes+' 段':
+              facts.unshift(delta?(loadRelation?'该线程负载合计 ':'')+comparisonText(workerRow):workerRow.members?workerRow.worker_key+'，共 '+workerRow.episodes+' 段':
                 (worker||'未知线程')+'（TID '+contributor.thread_id+'），累计自身贡献 '+measured(workerRow.exclusive_us)+'，共 '+workerRow.episodes+' 段');
             }else facts.unshift('本项贡献最大的是 '+(worker||'未知线程')+'（TID '+contributor.thread_id+'），累计 '+
               measured(contribution)+'，共 '+contributor.episodes+' 段');
@@ -2179,6 +2200,10 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
           add(time,[source?.root_cause||title],details,false,source,byId('cpu_supply'));
         }else if(name.startsWith('blocker_')){
           const reason=name.slice(8);
+          if(loadRelation){
+            addLoad(workerRow,loadRows(workerRow),workerRow,loadRelation,details);
+            continue;
+          }
           if(relationTitle){
             const levels=[relationTitle];
             if(unified&&supplyFamilies[reason]&&relationTitle.endsWith('，供给不足')&&supplyFamilies[reason]!=='供给不足')
@@ -2422,7 +2447,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
 
   function pairedCauseTables(row, difference, target, baseline){
     const group=row.attribution_group;
-    const {lock,worker,part,children,role}=row.traceBinding||{};
+    const {lock,worker,part,children,role,workerRemainder}=row.traceBinding||{};
+    const remainder=workerRemainder||(group==='load'&&difference.load_remainders?.[role]);
     const rows=[];
     const name=row.levels.slice(1).join('·')||row.root_cause;
     const ms=us=>us==null?null:us/1000;
@@ -2436,8 +2462,11 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         rows.push({name,metric:'最大贡献关联线程',target:describe(t),baseline:describe(b)});
         rows.push({name,metric:'该侧线程贡献',unit:'ms',target:ms(t?.contribution_us),baseline:ms(b?.contribution_us)});
       }
+    }else if(remainder){
+      rows.push({name,metric:'未归集负载',unit:'ms',target:ms(remainder.target_us),
+        baseline:ms(remainder.baseline_us),delta:ms(remainder.delta_us)});
     }else if(group==='load'&&role){
-      // Use the same function subtraction as the signed remainder, separately by role.
+      // Older cards predate the native per-role balances.
       const residual=side=>{
         if(!side?.breakdown_us?.load)return null;
         return (side.breakdown_us.load[role]||0)-(side.functions||[]).reduce(
@@ -2786,7 +2815,7 @@ function durationRange(bounds){
         <tbody>${items.slice(0,5).map(item=>`<tr><td>${esc(item.component)}</td><td>${esc(item.calls)}</td>
           <td>${(item.running_us/1000).toFixed(3)}</td><td>${item.load_us==null?'—':(item.load_us/1000).toFixed(3)}</td></tr>`).join('')}</tbody></table></div></div>`;
     }
-    const fn=cause?.traceBinding?.fn;
+    const fn=cause?.traceBinding?.fn||cause?.traceBinding?.workerFn;
     function loadMembers(items,side){
       if(!items?.length)return '';
       const body=[...items].sort((a,b)=>b.load_us-a.load_us).map(m=>
@@ -2797,7 +2826,7 @@ function durationRange(bounds){
         body+'</tbody></table></div></details>';
     }
     const binding=cause?.traceBinding;
-    const work=binding?.worker||binding?.lock?.leader||binding?.lock;
+    const work=(binding?.workerFn||binding?.workerRemainder)?null:binding?.worker||binding?.lock?.leader||binding?.lock;
     const listed=(matched?work?.target_other_functions:work?.other_functions)||[];
     const groupNames=new Set(listed.map(item=>item.group_name).filter(Boolean));
     const workerMembers=(matched?work?.function_changes:work?.functions)?.filter(group=>

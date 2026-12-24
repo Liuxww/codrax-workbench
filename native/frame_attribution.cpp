@@ -1043,16 +1043,29 @@ void rank_load_members(Value& row,const Value& target,const Value& baseline,I th
     row["load_parts"]=std::move(parts);
 }
 
+// Coverage is measured in Running ns. The residual is always in the same
+// equivalent-load units as the parent, never the raw uncovered duration.
+struct LoadBalance {
+    I running=0,covered=0,assigned=0,wrappers=0;
+    Value remainder(I total) const {
+        const bool sparse=total>assigned-wrappers&&sparse_running_eligible(running,covered);
+        Value row=sparse?sparse_running_observation(running,covered):Value(Object{});
+        row["total_us"]=total;
+        row["load_us"]=total-assigned+(sparse?wrappers:0);
+        return row;
+    }
+};
+
 // All cuts come from the authorized call columns. Prefix differences preserve
 // the same rounding as the frame integration even for very short invocations.
 void execution_detail(const facts::Store& store,const Participant& p,const std::string& role,
         const FunctionCompute& work,I expected,I threshold,Array& functions,Amounts& stages,
-        Amounts& unexpanded_load,const ControlView& control,Object* sparse_work) {
+        Amounts& unexpanded_load,const ControlView& control,LoadBalance& balance) {
     const auto& ev=p.evidence;
     if(!expected)return;
     // Frequency samples measure compute loss only. Integrate the actual
     // Running spans as well when the samples cover only part of the frame.
-    I running=0;
+    auto& running=balance.running;
     for(auto [l,r]:p.running)running+=r-l;
     FunctionCompute spans(0);
     if(work.total.covered<running)
@@ -1093,7 +1106,8 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     std::map<std::tuple<std::string,std::string,std::string>,Group> groups;
     std::map<I,LoadIdentity> identities;
     std::set<I> counted;
-    I cursor=0,assigned=0,marked_running=0,wrapper_load=0;
+    I cursor=0;
+    auto& assigned=balance.assigned;
     for(const auto& cut:cuts) {
         if(cut.stamp>cursor&&!active.empty()) {
             const auto left=work.before(cursor),right=work.before(cut.stamp);
@@ -1121,8 +1135,8 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 // The work kernel excludes frame and transport wrappers (kind 2).
                 // Preserve their paths for paired comparisons and named specialties.
                 const bool wrapper=!tag&&ev.calls.data[9*owner+7]==2;
-                if(wrapper)wrapper_load+=us;
-                else marked_running+=raw;
+                if(wrapper)balance.wrappers+=us;
+                else balance.covered+=raw;
                 std::string stage,path;
                 for(const I i:active) {
                     const auto& node=source.at(index(i));
@@ -1264,31 +1278,18 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
         stages["unexpanded"]+=expected;
         unexpanded_load[role]+=expected;
     }
-    // Only the unassigned load is eligible. Coverage uses observed CPU time,
-    // never the equivalent big-core estimate or the displayed TOP functions.
-    if(!sparse_work||expected<=assigned-wrapper_load||!observed_scheduler_scope(get(ev.metadata,"coverage"))||
-       get(get(ev.metadata,"fact_family_status"),"function_calls").text()!="queried")return;
-    I covered=0;
-    if(measured_running_coverage(ev,covered))return;
-    // Render work can extend outside the same-frame handoff. In this case
-    // only the clipped call sweep measures the ledger's actual Running.
-    if(running!=ev.states_ns[0]) {
-        covered=marked_running;
-    }
-    if(sparse_running_eligible(running,covered)) {
-        auto observation=sparse_running_observation(running,covered);
-        observation["thread_id"]=p.tid;
-        observation["load_us"]=expected-assigned+wrapper_load;
-        (*sparse_work)[role]=std::move(observation);
-    }
 }
 
 // Build the same call view as a frame participant, bounded by this worker's
 // exclusive Running. Disconnected fragments keep the original call identity.
 Array worker_functions(const facts::Store& store,I tid,const std::vector<Span>& running,
-        const FunctionCompute& work,I load,I threshold,bool harmony,bool rs,const ControlView& control) {
+        const FunctionCompute& work,I load,I threshold,bool harmony,bool rs,const ControlView& control,LoadBalance& balance) {
     const auto& source=store.function_rows(tid);
-    if(source.empty()||!load)return {};
+    if(!load)return {};
+    if(source.empty()) {
+        for(auto [a,b]:running)balance.running+=b-a;
+        return {};
+    }
     auto spans=interval_union(running);
     std::vector<I> calls,refs;
     std::map<std::string_view,I> codes;
@@ -1308,7 +1309,6 @@ Array worker_functions(const facts::Store& store,I tid,const std::vector<Span>& 
         refs.insert(refs.end(),{0,id});
         calls.insert(calls.end(),{a,b,raw,id+1,it->parent+1,id,pos->second,kind,1});
     }
-    if(calls.empty())return {};
     ScopeEvidence ev;
     ev.calls={calls.data(),calls.size()};ev.source_calls={refs.data(),refs.size()};
     ev.names={names.data(),names.size()};
@@ -1320,7 +1320,7 @@ Array worker_functions(const facts::Store& store,I tid,const std::vector<Span>& 
     p.resolve(harmony,render,rs,absent,store);
     Array functions;
     Amounts stages,unexpanded;
-    execution_detail(store,p,"blocker",work,load,threshold,functions,stages,unexpanded,control,nullptr);
+    execution_detail(store,p,"blocker",work,load,threshold,functions,stages,unexpanded,control,balance);
     return functions;
 }
 
@@ -1335,6 +1335,11 @@ WorkKey work_key(const Value& row) {
 // Only explicit pools combine TIDs. Keep the individual calls on members,
 // where source indices and execution intervals still identify one thread.
 void pool_work(Value& pool,I threshold) {
+    LoadBalance balance;
+    for(const auto& worker:rows(pool.at("members"))) {
+        balance.running+=worker.at("work_running_ns").integer();
+        balance.covered+=worker.at("work_covered_ns").integer();
+    }
     std::map<WorkKey,Value> totals;
     std::map<WorkKey,std::map<std::string,Value>> members;
     for(const auto& worker:rows(pool.at("members")))for(const auto& fn:rows(worker.at("functions"))) {
@@ -1357,6 +1362,8 @@ void pool_work(Value& pool,I threshold) {
     }
     Array functions;
     for(auto& [key,group]:totals) {
+        balance.assigned+=group.at("load_us").integer();
+        if(flag(get(group,"work_wrapper")))balance.wrappers+=group.at("load_us").integer();
         if(auto it=members.find(key);it!=members.end()){
             Array parts;
             for(auto& [name,part]:it->second)parts.push_back(std::move(part));
@@ -1366,11 +1373,14 @@ void pool_work(Value& pool,I threshold) {
         functions.push_back(std::move(group));
     }
     pool["functions"]=std::move(functions);
+    pool["load_remainders"]=Object{{"blocker",balance.remainder(pool.at("impact_us").integer())}};
+    pool["work_running_ns"]=balance.running;
+    pool["work_covered_ns"]=balance.covered;
 }
 
 // TOP is a projection of the complete worker ledger. Paired details use
 // identical keys on both sides, selected by signed increase, then decrease.
-void worker_details(Value& row,I threshold,bool paired) {
+void worker_details(Value& row,bool paired) {
     const auto metric=paired?"delta_us":"load_us";
     auto& functions=row[paired?"function_changes":"functions"].items();
     std::vector<std::pair<const Value*,const Value*>> ranked;
@@ -1392,11 +1402,6 @@ void worker_details(Value& row,I threshold,bool paired) {
         const auto specialty=get(*group,"specialty").text();
         auto label=get(fn,"load_label").text();
         if(label.empty())label=specialty.empty()?fn.at("raw_name").text():fn.at("display_title").text();
-        if(target.empty()&&fn.at(metric).integer()>=threshold&&!specialty.empty()&&
-           (!paired||get(row,"impact_us").integer()>0)) {
-            row["work_specialty"]=specialty;
-            row["work_label"]=get(*group,"family_title").null()?label:group->at("family_title").text();
-        }
         const auto detail=[&](const std::string& prefix){
             const I raw=fn.at(prefix+"running_us").integer(),missing=get(fn,(prefix+"unscaled_running_us").c_str()).integer();
             Object item{{"function_name",label},{"cnt",fn.at(prefix+"calls")},{"running_time",double(raw)/1000},
@@ -1602,7 +1607,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     });
     const I threshold=start<end?scoped_impact_threshold(start,end,startup_impact(scope))/1000:0;
     Array functions,processors,occupants;
-    Object sparse_work;
+    Object sparse_work,load_remainders;
     Amounts stages,clusters,unexpanded_load,unscaled;
     for(auto& [tid,p]:owners) {
         const std::string role=tid==scope.tid?"main":"render";
@@ -1613,8 +1618,23 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             book.groups["load"],book.groups["supply"],unscaled,book.trace_ranges,work,book.scenarios.at(tid));
         cluster_detail(get(p.evidence.metadata,"constraint_context"),supply,scope.start_ns,tid,role,
             get(supply,"cluster_saved_ns").integer()/1000,clusters,occupants,book.trace_ranges,&processors);
-        execution_detail(store,p,role,work,book.groups["load"][role]-initial,
-            threshold,functions,stages,unexpanded_load,control,allow_work_observation?&sparse_work:nullptr);
+        LoadBalance balance;
+        const I total=book.groups["load"][role]-initial;
+        execution_detail(store,p,role,work,total,threshold,functions,stages,unexpanded_load,control,balance);
+        // A renderer may run beyond its handoff. Only the clipped sweep
+        // measures coverage there, just as for a worker on a wake path.
+        const auto& ev=p.evidence;
+        I covered=0;
+        if(!allow_work_observation||!observed_scheduler_scope(get(ev.metadata,"coverage"))||
+           get(get(ev.metadata,"fact_family_status"),"function_calls").text()!="queried"||
+           measured_running_coverage(ev,covered))balance.covered=-1;
+        else if(balance.running==ev.states_ns[0])balance.covered=covered;
+        auto& remainder=load_remainders[role];
+        remainder=balance.remainder(total);
+        if(!get(remainder,"root_cause_id").null()) {
+            remainder["thread_id"]=tid;
+            sparse_work[role]=remainder;
+        }
     }
     std::stable_sort(functions.begin(),functions.end(),[](const Value& a,const Value& b){
         return a.at("load_us").integer()>b.at("load_us").integer();
@@ -1686,11 +1706,11 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         return reason;
     };
     // Reuse the admitted exclusive Running fragments. Never expand the wait tree here.
-    const auto split_worker=[&](I tid,const std::vector<Span>& running,Amounts& parts,Array& occupied)->Array {
+    const auto split_worker=[&](I tid,const std::vector<Span>& running,Amounts& parts,Array& occupied,LoadBalance& balance)->Array {
         if(running.empty())return {};
         FunctionCompute work(0);
         const auto supply=split_running(domains,control,running,tid,"load",parts,parts,unscaled,book.trace_ranges,work);
-        auto functions=worker_functions(store,tid,running,work,parts.at("load"),threshold,harmony,rs,control);
+        auto functions=worker_functions(store,tid,running,work,parts.at("load"),threshold,harmony,rs,control,balance);
         const auto cluster=parts.extract("cluster");
         if(!cluster||!cluster.mapped())return functions;
         if(!constraints||store.next_info.rows(tid).empty()) {
@@ -1713,7 +1733,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         I highest=0;
         Array lock_occupants;
         for(auto& [instance,w]:account.workers) {
-            auto work=split_worker(instance.first,w.running,w.parts,lock_occupants);
+            LoadBalance balance;
+            auto work=split_worker(instance.first,w.running,w.parts,lock_occupants,balance);
             auto& combined_parts=book.workers.at({"lock",instance,waiter}).parts;
             for(const auto& [part,t]:w.parts)combined_parts[part]+=t;
             // The entry-wide IO classifier already charged the worker above.
@@ -1739,7 +1760,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             if(!work.empty()) {
                 leader["process_name"]=thread_identity(store,instance.first,w.running.front().first).at("process_name");
                 leader["functions"]=std::move(work);
-                worker_details(leader,threshold,false);
+                leader["load_remainders"]=Object{{"blocker",balance.remainder(w.parts.at("load"))}};
+                worker_details(leader,false);
             }
             if(mechanism=="priority_inversion")
                 leader["priority_pairs"]=w.inversion.rows(scope.tid,instance.first);
@@ -1760,7 +1782,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         const auto& [entry,instance,waiter]=key;
         const I tid=instance.first;
         Array worker_occupants;
-        auto work=split_worker(tid,w.running,w.parts,worker_occupants);
+        LoadBalance balance;
+        auto work=split_worker(tid,w.running,w.parts,worker_occupants,balance);
         for(const auto& [part,t]:w.parts)book.groups[entry]["blocker_"+part]+=t;
         const I stamp=w.responsibility.front().first;
         I responsibility=0,delegated=0,exclusive=0;
@@ -1842,7 +1865,14 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                 row["responsibility_us"]=responsibility;
                 if(!links.empty())row["lifecycle"]=links;
                 row["delegated_us"]=delegated;
-                if(part=="load")row["functions"]=std::move(work);
+                if(part=="load") {
+                    row["functions"]=std::move(work);
+                    row["load_remainders"]=Object{{"blocker",balance.remainder(t)}};
+                    if(!pool.empty()) {
+                        row["work_running_ns"]=balance.running;
+                        row["work_covered_ns"]=balance.covered;
+                    }
+                }
                 if(part=="io_wait") {
                     const auto& owner=owners.at(waiter).finding;
                     const auto& investigation=get(owner,entry=="d"?"d_wakeup_investigation":"sleep_investigation");
@@ -1931,7 +1961,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     for(auto& group:wait_rows)for(auto& row:group.second.items()) {
         if(!get(row,"functions").null()) {
             if(!get(row,"members").null())pool_work(row,threshold);
-            worker_details(row,threshold,false);
+            worker_details(row,false);
         }
         if(row.at("impact_us").integer()<threshold)continue;
         const auto add=[&](const Value& peer) {
@@ -2019,7 +2049,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         {"window_basis",get(meta,"analysis_window_basis")},{"compute_reference",std::move(reference)},
         {"priority_direction",book.direction},{"priority_source",provenance},{"functions",std::move(functions)},{"stages_us",amounts(stages)},
         {"cluster_us",amounts(clusters)},{"processors",std::move(processors)},{"occupant_groups",std::move(occupants)},
-        {"sparse_work",std::move(sparse_work)},
+        {"sparse_work",std::move(sparse_work)},{"load_remainders",std::move(load_remainders)},
         {"lock_groups",std::move(lock_groups)},
         {"wait_rows",std::move(wait_rows)},{"wait_titles",std::move(wait_titles)},
         {"linked_stages",std::move(linked)},{"wait_context_us",std::move(context_us)},{"interrupt_overlap_us",std::move(interrupt_us)},
@@ -2062,16 +2092,31 @@ namespace {
 bool missing_schedule(const Value& side) {
     return get(get(side.at("breakdown_us"),"unresolved"),"missing").integer()!=0;
 }
-Array compare_work(const Value& target,const Value& baseline,I threshold) {
+Array compare_work(const Value& target,const Value& baseline,I threshold,Object& remainders) {
     std::map<WorkKey,std::pair<const Value*,const Value*>> by_path;
+    const auto balance=[](const Value& side,const std::string& role)->const Value& {
+        return get(get(side,"load_remainders"),role.c_str());
+    };
+    // Start from both absolute totals. Subtract only comparable work, even
+    // when improvements offset increases or the net parent delta is zero.
+    for(const auto* side:{&target,&baseline}) {
+        const auto* roles=std::get_if<Object>(&get(*side,"load_remainders").data);
+        if(!roles)continue;
+        for(const auto& [role,item]:*roles) {
+            auto& change=remainders[role];
+            if(change.null())change=Object{{"target_us",I(0)},{"baseline_us",I(0)}};
+            change[side==&target?"target_us":"baseline_us"]=item.at("total_us");
+        }
+    }
     for(const auto* frame:{&target,&baseline})for(const auto& row:rows(get(*frame,"functions"))) {
         auto& pair=by_path[work_key(row)];
         (frame==&target?pair.first:pair.second)=&row;
     }
-    // Zero is inferred only on the absent side, for the same participant.
+    // Only a wholly one-sided wait carries a zero accounting operand.
+    // A measured peer with no calls is missing evidence, not a zero cost.
     // Older ledgers know only the whole-frame unexpanded time.
     const auto covered=[](const Value& side,const std::string& role){
-        if(role=="blocker")return !rows(get(side,"functions")).empty();
+        if(role=="blocker")return side.null()||!rows(get(side,"functions")).empty();
         const auto& by_role=get(side,"unexpanded_load_us");
         const auto& missing=by_role.null()?get(side.at("stages_us"),"unexpanded"):get(by_role,role.c_str());
         return !missing_schedule(side)&&!missing.integer();
@@ -2082,13 +2127,18 @@ Array compare_work(const Value& target,const Value& baseline,I threshold) {
         const auto& [role,stage,name,path]=key;
         if((!ref&&!covered(baseline,role))||(!row&&!covered(target,role)))continue;
         const I x=row?row->at("load_us").integer():0,y=ref?ref->at("load_us").integer():0;
+        if(auto pos=remainders.find(role);pos!=remainders.end()) {
+            auto& rest=pos->second;
+            rest["target_us"]=rest.at("target_us").integer()-x;
+            rest["baseline_us"]=rest.at("baseline_us").integer()-y;
+        }
         const I n=row?row->at("calls").integer():0,m=ref?ref->at("calls").integer():0;
         Value diff=Object{{"role",role},{"stage",stage},{"name",name},{"path",path},
             {"target_us",x},{"baseline_us",y},{"delta_us",x-y},{"target_calls",n},{"baseline_calls",m}};
         const auto& exemplar=row?*row:*ref;
+        if(flag(get(exemplar,"work_wrapper")))diff["work_wrapper"]=true;
         if(role=="blocker") {
             diff["raw_name"]=exemplar.at("raw_name");
-            if(flag(get(exemplar,"work_wrapper")))diff["work_wrapper"]=true;
             for(const char* field:{"running_us","unscaled_running_us"}) {
                 diff[std::string("target_")+field]=row?get(*row,field).integer():0;
                 diff[std::string("baseline_")+field]=ref?get(*ref,field).integer():0;
@@ -2119,6 +2169,18 @@ Array compare_work(const Value& target,const Value& baseline,I threshold) {
     std::stable_sort(result.begin(),result.end(),[](const auto& x,const auto& y){
         return std::abs(x.at("delta_us").integer())>std::abs(y.at("delta_us").integer());
     });
+    for(auto& [role,rest]:remainders) {
+        const auto& observed=balance(target,role);
+        const I current=rest.at("target_us").integer(),prior=rest.at("baseline_us").integer();
+        rest["delta_us"]=current-prior;
+        // Unpaired named calls stay in the accounting balance. They are
+        // not evidence that unmarked execution increased.
+        if(!get(observed,"root_cause_id").null()&&current==observed.at("load_us").integer()&&
+           prior==get(balance(baseline,role),"load_us").integer()) {
+            rest["root_cause_id"]=observed.at("root_cause_id");
+            rest["title"]=observed.at("title");
+        }
+    }
     int increases=0,decreases=0;
     for(auto& change:result) {
         if(flag(get(change,"frame_entry")))continue;
@@ -2351,8 +2413,10 @@ Value attribution_difference(const Value& target,const Value& baseline) {
                    process==get(prior,"process_name").text()&&!get(worker,"functions").null()&&
                    !get(prior,"functions").null()) {
                     auto& change=lock_changes.back();
-                    change["function_changes"]=compare_work(worker,prior,work_threshold);
-                    worker_details(change,work_threshold,true);
+                    Object balances;
+                    change["function_changes"]=compare_work(worker,prior,work_threshold,balances);
+                    change["load_remainders"]=std::move(balances);
+                    worker_details(change,true);
                 }
             }
         }
@@ -2427,15 +2491,14 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             row["target_us"]=a;row["baseline_us"]=b;row["impact_us"]=a-b;
             if(!get(row,"functions").null()) {
                 auto& fields=std::get<Object>(row.data);
-                for(auto field:{"functions","work_specialty","work_label"})fields.erase(field);
-                row["function_changes"]=Array{};
-                if(x&&y) {
-                    fields.erase("target_other_functions");fields.erase("baseline_other_functions");
-                    row["function_changes"]=compare_work(*x,*y,work_threshold);
-                    worker_details(row,work_threshold,true);
-                } else if(x&&a>b) {
-                    for(auto field:{"work_specialty","work_label"})if(!get(*x,field).null())row[field]=x->at(field);
-                }
+                for(auto field:{"functions","work_specialty","work_label","work_running_ns","work_covered_ns",
+                                "target_other_functions","baseline_other_functions"})fields.erase(field);
+                Object balances;
+                const Value absent;
+                row["function_changes"]=compare_work(x?*x:absent,y?*y:absent,work_threshold,balances);
+                if(!balances.empty())row["load_remainders"]=std::move(balances);
+                if(!x||!y)row["observed_side"]=x?"target":"baseline";
+                worker_details(row,true);
             }
             changes.push_back(std::move(row));
         }
@@ -2445,6 +2508,8 @@ Value attribution_difference(const Value& target,const Value& baseline) {
     for(const auto* side:{&baseline,&target})
         if(const auto* titles=std::get_if<Object>(&get(*side,"wait_titles").data))
             for(const auto& [id,title]:*titles)wait_titles[id]=title;
+    Object balances;
+    auto work_changes=comparable&&same_owner&&same("platform")?compare_work(target,baseline,work_threshold,balances):Array{};
     return Object{{"schema","frame-attribution-difference/1"},{"revision",5},{"basis","target_minus_baseline"},
         {"window_basis_changed",!same("window_basis")},
         {"target_window_basis",get(target,"window_basis")},{"baseline_window_basis",get(baseline,"window_basis")},
@@ -2460,7 +2525,7 @@ Value attribution_difference(const Value& target,const Value& baseline) {
         {"wait_rows",std::move(wait_rows)},{"wait_titles",std::move(wait_titles)},
         {"lock_changes",std::move(lock_changes)},{"cluster_us",amounts(cluster_delta)},
         {"io_changes",same_owner&&get(target,"domain").text()=="ui"&&same("platform")?compare_io(target,baseline):Array{}},
-        {"function_changes",comparable&&same_owner&&same("platform")?compare_work(target,baseline,work_threshold):Array{}},
+        {"function_changes",std::move(work_changes)},{"load_remainders",std::move(balances)},
         {"rolled_up",std::move(rolled)},{"increase_us",increase},{"decrease_us",decrease},
         {"ranking",std::move(ranking)},{"duration_us",net},
         {"totals_us",std::move(totals)},{"breakdown_us",std::move(parts)}};

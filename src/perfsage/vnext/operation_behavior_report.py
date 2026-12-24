@@ -37,14 +37,21 @@ def event_label(event):
 
 
 def _ranked_work(detail, new):
+    remainders = detail.get('load_remainders', {})
     for row in detail.get('functions' if new else 'function_changes', ()):
         if row.get('frame_entry'):
+            continue
+        if new and row.get('work_wrapper') and remainders.get(row['role'], {}).get('root_cause_id'):
             continue
         if 'load_parts' in row:
             for part in row['load_parts']:
                 yield dict(part, role=row['role'])
         else:
             yield row
+    for role, rest in remainders.items():
+        if rest.get('root_cause_id') or role == 'blocker':
+            yield dict(rest, role=role, is_remainder=True, name=rest.get('root_cause_id', 'unassigned'),
+                       load_label=rest.get('title', '未对应负载'))
 
 
 def issue_deltas(detail, new):
@@ -69,8 +76,9 @@ def issue_operands(target, baseline, delta):
         if detail:
             entry['detail'] = detail
     format_point = None
-    for row in _ranked_work(target if new else delta, new):
-        role, name = row['role'], row['name']
+    def work_title(row):
+        nonlocal format_point
+        name = row['name']
         points = row.get('trace_points_us' if new else 'target_trace_points_us') or row.get('baseline_trace_points_us') or {}
         point = row.get('load_label') or (next(iter(points)) if len(points)==1 else name)
         if (row.get('specialty') or '').startswith(('gc_', 'shader_')) or re.search(r'[0-9]|<number>|(?:^|:)Et:', point):
@@ -78,7 +86,10 @@ def issue_operands(target, baseline, delta):
                 from .ledger_overview import load_point_formatter
                 format_point = load_point_formatter()
             point = format_point(point, row.get('display_title'), row.get('specialty'))
-        record(('load',role,name),point,row['load_us' if new else 'target_us'],0 if new else row['baseline_us'])
+        return point
+    for row in _ranked_work(target if new else delta, new):
+        record(('load',row['role'],row['name']),work_title(row),
+               row['load_us' if new else 'target_us'],0 if new else row['baseline_us'])
     for side, source in enumerate((target,baseline)):
         for lock in source.get('lock_groups', ()):
             key = ('lock',lock['role'],*lock['lock_group'])
@@ -103,9 +114,18 @@ def issue_operands(target, baseline, delta):
             if not mechanism or not r.get('thread_name'):
                 continue
             key = (group,r['role'],r.get('process_name'),r.get('worker_key',r['thread_name']),r['part'])
-            who = r.get('waiter') or _ROLES.get(r['role'],r['role'])
+            who = r.get('display_waiter') or r.get('waiter') or _ROLES.get(r['role'],r['role'])
             worker = r.get('display_thread_name') or r['thread_name']
-            record(key,who+'被'+worker+'阻塞，'+mechanism,
+            relation = who+'被'+worker+'阻塞，'
+            if r['part']=='blocker_load' and 'blocker' in r.get('load_remainders', {}):
+                for fn in _ranked_work(r, new):
+                    label = work_title(fn).removeprefix('高负载·')
+                    if not fn.get('is_remainder'):
+                        label = re.sub(r'(?:高负载|占用关键帧|耗时)$', '', label) + '高负载'
+                    record((*key,fn['name']),relation+label,
+                           fn['load_us' if new else 'target_us'],0 if new else fn['baseline_us'])
+                continue
+            record(key,relation+mechanism,
                    r['impact_us' if new else 'target_us'],0 if new else r['baseline_us'])
     return list(values.values())
 

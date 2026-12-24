@@ -92,8 +92,66 @@ def test_worker_uses_shared_groups_and_signed_deltas(tmp_path, platform, names, 
     change, = delta['function_changes']
     assert (change['target_us'], change['baseline_us'], change['delta_us']) == (9000, 3000, 6000)
     assert delta['impact_us'] == 2000
-    single, _ = projected(result)
-    assert any('被Worker阻塞，' + title in name and us == 13000 for name, us in single.items())
+    single, paired = projected(result)
+    assert any(name.endswith('被Worker阻塞，' + title + '高负载') and us == 9000 for name, us in single.items())
+    assert any(name.endswith('被Worker阻塞，' + title + '负载增加') and us == 6000 for name, us in paired.items())
+    assert delta['load_remainders']['blocker']['delta_us'] == -4000
+
+
+def test_worker_sparse_load_and_named_work_rank_separately(tmp_path):
+    def spec(length, end, name, ms):
+        return dict(duration=length, switches=[(1.002, 100, 200, 'S', 120), (end, 200, 100, 'S', 120)],
+                    points=[(1.003, 'print: B|100|' + name, 200), (1.003 + ms/1000, 'print: E', 200)])
+    result, finding = pair(tmp_path, spec(.120, 1.064, 'Lcom/a;', 8), spec(.04, 1.024, 'Lcom/b;', 1))
+    row, = finding['frame_attribution']['wait_rows']['sleep']
+    assert 'work_specialty' not in row and 'work_label' not in row
+    assert row['load_remainders']['blocker']['load_us'] == 54000
+    delta = finding['frame_attribution_difference']
+    operands = issue_operands(finding['frame_attribution'], {}, delta)
+    wait = {o['key'][-1]: o for o in operands if o['key'][0] == 'sleep'}
+    assert set(wait) == {'lcom', 'unknown_cpu_execution'}
+    assert wait['lcom']['title'].endswith('被Worker阻塞，lcom高负载')
+    assert wait['unknown_cpu_execution']['title'].endswith('未知CPU执行耗时(函数覆盖不足)')
+    assert (wait['lcom']['target_us'], wait['lcom']['baseline_us']) == (8000, 1000)
+    assert sum(o['target_us'] - o['baseline_us'] for o in wait.values()) == 40000
+    heads = adapt(result)['frame']['items'][0]['ledger_heads']
+    assert {k[-1] for k in heads['difference_keys'] if k[0] == 'sleep'} == set(wait)
+    single, paired = projected(result)
+    for panel, unknown, named in [(single, 54000, 8000), (paired, 33000, 7000)]:
+        shown = [(k, v) for k, v in panel.items() if '被Worker阻塞' in k]
+        assert len(shown) == 2
+        assert '未知CPU执行耗时(函数覆盖不足)' in shown[0][0] and shown[0][1] == unknown
+        assert 'lcom' in shown[1][0] and shown[1][1] == named
+
+
+@pytest.mark.parametrize('us', [3999, 4000])
+def test_worker_uses_frame_threshold_and_strict_sparse_boundary(tmp_path, us):
+    def spec(duration, name, length):
+        return dict(duration=duration, switches=[(1.002, 100, 200, 'S', 120), (1.010, 200, 100, 'S', 120)],
+                    points=[(1.003, 'print: B|100|' + name, 200), (1.003 + length/1e6, 'print: E', 200)])
+    result, finding = pair(tmp_path, spec(.08, 'Lcom/a;', us), spec(.04, 'glCompileShader', 4000))
+    worker, = finding['frame_attribution']['wait_rows']['sleep']
+    rest = worker['load_remainders']['blocker']
+    assert rest['load_us'] == 8000 - us
+    assert ('root_cause_id' in rest) == (us < 4000)
+    single, paired = projected(result)
+    for rows in (single, paired):
+        assert [v for k, v in rows.items() if '被Worker阻塞，lcom' in k] == ([4000] if us == 4000 else [])
+    assert [v for k, v in single.items() if '被Worker阻塞，未知CPU' in k] == ([4001] if us < 4000 else [])
+
+
+def test_worker_zero_net_does_not_hide_regression(tmp_path):
+    def spec(duration, a, b):
+        return dict(duration=duration, switches=[(1.002, 100, 200, 'S', 120), (1.032, 200, 100, 'S', 120)],
+                    points=[(1.003, 'print: B|100|glCompileShader', 200), (1.003+a/1000, 'print: E', 200),
+                            (1.017, 'print: B|100|Lcom/a;', 200), (1.017+b/1000, 'print: E', 200)])
+    result, f = pair(tmp_path, spec(.08, 12, 2), spec(.04, 2, 12))
+    row, = f['frame_attribution_difference']['wait_rows']['sleep']
+    assert row['impact_us'] == 0
+    assert sorted(c['delta_us'] for c in row['function_changes']) == [-10000, 10000]
+    paired = projected(result)[1]
+    assert any(title.endswith('被Worker阻塞，Shader编译负载增加') and us == 10000 for title, us in paired.items())
+    assert not any('lcom' in title for title in paired)
 
 
 def test_worker_comparison_uses_full_baseline_before_ranking(tmp_path):
