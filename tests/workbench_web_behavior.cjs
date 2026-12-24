@@ -1316,18 +1316,27 @@ async function main() {
   assert.equal(run('state.selectedJob'),'new-report-anchor');
   run('newAssistantConversation()');assert.equal(run('state.selectedJob'),null);
 
-  // A pin is scoped to one conversation. Returning to ordinary chat drops the frame and its history.
+  // Switching cards retains the conversation. Only the active card scopes the next question.
   run(`reportJob='${manualJob}';selectReportContext({label:'目标帧',frame:{revision:'saved',section:'guest',side:'target',index:19}})`);
   const pinned=run('state.assistantConversation');
   await run("sendAssistant('谁在等锁？')");
   assert.deepEqual(manualBody.report_frame,{revision:'saved',section:'guest',side:'target',index:19});
   assert.equal(manualBody.selected_job_id,manualJob);
   assert.deepEqual(manualBody.history,[]);
+  const firstPin=manualBody.report_frame;
+  run("selectReportContext({label:'基线帧',frame:{revision:'saved',section:'guest',side:'baseline',index:21}})");
+  await run("sendAssistant('基线这一帧呢？')");
+  assert.equal(run('state.assistantConversation'),pinned);
+  assert.deepEqual(manualBody.report_frame,{revision:'saved',section:'guest',side:'baseline',index:21});
+  assert.deepEqual(manualBody.related_frames,[{job_id:manualJob,frame:firstPin}]);
+  assert(manualBody.history.some(item=>item.content==='谁在等锁？'));
   run('selectReportContext(null)');
   await run("sendAssistant('查整份报告')");
   assert.equal(manualBody.selected_job_id,manualJob);
   assert(!manualBody.report_frame);
-  assert(!manualBody.history.some(item=>item.content==='谁在等锁？'));
+  assert(!manualBody.related_frames);
+  assert.equal(run('state.assistantConversation'),pinned);
+  assert(manualBody.history.some(item=>item.content==='基线这一帧呢？'));
   run("selectReportContext({label:'目标帧',frame:{revision:'saved',section:'guest',side:'target',index:19}})");
   assert.equal(run('state.assistantConversation'),pinned);
   run("newAssistantConversation()");

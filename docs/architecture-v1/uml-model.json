@@ -2495,6 +2495,7 @@
       "members": [
         "Report page embeds the same-origin workbench assistant. A sandboxed card selection adds optional per-conversation frame context. Collapse retains the live session.",
         "POST /chat with report_frame uses report_frame_table.card_reference and agent_chat.reply to reopen the selected published card by revision, section, side and original index on each turn",
+        "ReportQuerySession passes the verified file stamp and ArtifactReadCache to query_cards. Mapped structural lookup caches only byte spans. Each turn charges the selected card before parsing. Full tables retain chunk accounting.",
         "query_cards supplies frame_filters from the original frame_key and side. The gateway pins TraceScope and investigate_frame to that observation. preview_vsync is a hint, not a new pairing.",
         "conversations persists up to two related_frames. read_report and query_trace use previous_frame to reopen one through read_related and a separate TraceScope with current permissions. Report-only turns omit raw tools.",
         "agent_chat.CitationCheck uses the remaining model budget for one tool-free completion after truncated or empty report output. Partial results retain verified evidence only",

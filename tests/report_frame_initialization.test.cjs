@@ -73,6 +73,9 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
     assert.equal(nodes.get('frSearch').value,'unpaired-21');
     assert.equal(nodes.get('frameResultCount').textContent,1);
     assert.match(nodes.get('frameList').innerHTML,/baselineFrame 21/);
+    await nodes.get('frameList').listeners.click({target:{closest:s=>s==='[data-chat-card]'?{dataset:{chatCard:'0'}}:null}});
+    assert.equal(messages.at(-1).type,'perfsage.frame-chat');
+    assert.deepEqual({...messages.at(-1).frame},{section:'report',side:'baseline',index:21,key:'unpaired-21'});
     continue;
   }
   if(initial==='#overview')tab.listeners.click();
@@ -88,6 +91,14 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
   assert.match(nodes.get('frameList').innerHTML,/40/);
   const detail=nodes.get('frameList').innerHTML;
   assert.equal(detail.includes('对此帧提问'),sandboxed);
+  if(sandboxed){
+    await nodes.get('frameList').listeners.click({target:{closest:s=>s==='[data-chat-card]'?{dataset:{chatCard:'0'}}:null}});
+    const selected=messages.at(-1);
+    assert.equal(selected.type,'perfsage.frame-chat');
+    assert.equal(selected.load_id,'online');
+    assert.equal(selected.vsync,1234);
+    assert.deepEqual({...selected.frame},{section:'report',side:'target',index:0,key:'saved-frame'});
+  }
   assert.doesNotMatch(detail,/data-frame-thumbnail|<svg/);
   assert.match(detail,/已完成调查，但未提交结构化根因/);
   assert.match(detail,/codrax agent 分析结果/);

@@ -133,8 +133,10 @@ class ReportQuerySession:
                     return deepcopy(cards[excerpt_id])
             if (document and 'frames' in document) or (reference and reference['card']):
                 from .report_frame_table import query_cards
+                # Across turns reuse byte locations only. Authorization, revision,
+                # evidence reads and their budget remain local to each turn.
                 result=query_cards(path,artifact,(document or {}).get('frames',{}),excerpt_id,
-                                   self._check,self._charge_result)
+                                   self._check,self._charge_result,span_cache=(self.store.artifact_reads,stamp))
             else:
                 result=read_document(path,artifact,document or {},excerpt_id,self._check)
             # Legacy full-text hits use the sealed HTML, including copies in operation summaries.

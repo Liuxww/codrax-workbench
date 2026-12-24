@@ -97,7 +97,7 @@ def html(rows, section='report'):
         items=rows,baseline_items=[card(80,3)])),ensure_ascii=False)+';</script>'
 
 
-def test_pinned_card_bills_only_parsed_chunks_in_selected_section(tmp_path):
+def test_pinned_card_bills_only_selected_card_in_selected_section(tmp_path):
     from perfsage.workbench.report_frame_table import card_reference,query_cards
     large=html([dict(card(90,1),unused='x'*200000)],'harmony')
     path=tmp_path/'report.html'
@@ -107,7 +107,134 @@ def test_pinned_card_bills_only_parsed_chunks_in_selected_section(tmp_path):
     key=card_reference(report['sha256'],'guest','target',0)
     result=query_cards(path,report,{},key,lambda:None,billed.append)
     assert 'VSync 10' in result['excerpts'][0]['text']
-    assert billed==[65536]
+    assert billed==[len(json.dumps(card(10,8),ensure_ascii=False).encode())]
+
+
+def test_pinned_card_does_not_shift_past_a_broken_row_or_swallow_cancel(tmp_path):
+    from perfsage.workbench.contracts import WorkbenchError
+    from perfsage.workbench.report_frame_table import card_reference,query_cards
+    path=tmp_path/'report.html'
+    report=dict(job_id='job-sample',sha256='a'*64)
+    key=card_reference(report['sha256'],'report','target',1)
+    path.write_text(html([None,card(10,1),card(10,8)]),encoding='utf8')
+    result=query_cards(path,report,{},key,lambda:None,lambda _:None)
+    assert result['status']=='incomplete' and result['excerpts']==[]
+    path.write_text(html([dict(card(10,1),unused='x'*200000),card(10,8)]),encoding='utf8')
+    checks=0
+    def cancel():
+        nonlocal checks
+        checks+=1
+        if checks==3:
+            raise WorkbenchError('cancelled',409)
+    with pytest.raises(WorkbenchError,match='cancelled'):
+        query_cards(path,report,{},key,cancel,lambda _:pytest.fail('read after cancellation'))
+
+
+@pytest.mark.parametrize('section,side',[('report','target'),('harmony','baseline'),('guest','target')])
+def test_frame_chat_skips_large_prefix_but_enforces_card_and_table_budget(service,fake_model,monkeypatch,section,side):
+    import hashlib
+    from contextlib import closing
+    from perfsage.workbench import report_query_session
+    from perfsage.workbench.report_frame_table import card_reference
+    monkeypatch.setattr(report_query_session,'MAX_REPORT_BYTES',65536)
+    app,browser,headers,project=client(service)
+    other=dict(card(10,1),unused='x'*90000, nested=[card(10,2)],
+               text='} , { "items": [ { "frame": { "baseline_items": [ \\')
+    chosen=dict(card(10,8,source='selected'),frame_key='obs-selected')
+    content=dict(before=dict(frame=dict(items=[chosen])),frame=dict(
+        baseline_items=[other,chosen],items=[other,chosen]))
+    prefix='' if section=='report' else f'<template data-platform-report="{section}">'
+    job,path=publish(app.state.store,project,'e',prefix+'<script data-platform-payload>'+
+                     json.dumps(content,ensure_ascii=False)+'</script>')
+    sha=hashlib.sha256(path.read_bytes()).hexdigest()
+    frame=dict(revision=sha,section=section,side=side,index=1)
+    install,AI=fake_model
+    install([AI(content='所选帧的布局负载为 8 ms [1]。')])
+    response=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
+        message='只看报告，这帧为什么慢？',selected_job_id=job,report_frame=frame))
+    assert response.status_code==200,response.text
+    source,=response.json()['sources']
+    assert source['excerpt_id']==card_reference(**frame)
+    assert ('基线' if side=='baseline' else '目标')+' selected VSync 10' in source['text']
+    with closing(ReportQuerySession(app.state.store,lambda *_:None)) as session:
+        result=session.read(job,'定位',card_reference(**frame))
+        assert result['frame_filters']==dict(observation_id='obs-selected',side=side)
+        assert session.bytes_read==len(json.dumps(chosen,ensure_ascii=False).encode())
+        for args in [dict(excerpt_id=card_reference(sha,section,side,0)),dict(document=dict(frames={}))]:
+            result=session.read(job,'查帧',**args)
+            assert result['status']=='incomplete' and not result['excerpts']
+            assert '读取预算' in result['message'] and 'ResultReadBudgetExceeded' not in result['message']
+    response=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
+        message='为什么这帧慢？',selected_job_id=job,report_frame=dict(frame,index=0)))
+    assert response.status_code==409 and response.json()['error_code']=='frame_unavailable'
+    assert '所选帧卡' in response.text and '读取预算' in response.text and 'ResultReadBudgetExceeded' not in response.text
+
+
+def test_streamed_frame_chat_and_followup_beyond_default_budget(service,fake_model):
+    """Exercise the actual chat route with baseline rows first, as in published JSON."""
+    from perfsage.workbench.agent_queries import MAX_REPORT_BYTES
+    from perfsage.workbench.artifacts import _digest
+    from perfsage.workbench.report_frame_table import card_reference
+    app,browser,headers,project=client(service)
+    store=app.state.store
+    job,path=publish(store,project,'e','')
+    # Stream the fixture so the test never needs a second 64 MiB report in memory.
+    filler=json.dumps(dict(card(10,1),detail='x'*(256*1024))).encode()+b','
+    count=MAX_REPORT_BYTES//len(filler)+1
+    with path.open('wb') as stream:
+        stream.write(b'<script>const REPORT_DATA = {"frame":{"baseline_items":[')
+        for _ in range(count):
+            stream.write(filler)
+        assert stream.tell()>64*1024*1024
+        stream.write(json.dumps(card(10,5,source='old')).encode()+b'],"items":[')
+        stream.write(json.dumps(card(10,8,source='new')).encode()+b']}};</script>')
+    sha=_digest(path)
+    with store.db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='report.html'",(sha,job))
+    install,AI=fake_model
+    install([AI(content='帧卡记录了布局负载[1]。')])
+    history=[]
+    for side,index,expected,question in [
+        ('target',0,'目标 new VSync 10','这帧为什么慢？'),
+        ('target',0,'目标 new VSync 10','还有什么证据？'),
+        ('baseline',count,'基线 old VSync 10','这帧为什么慢？')]:
+        frame=dict(revision=sha,section='report',side=side,index=index)
+        response=browser.post('/api/workbench/v1/chat',headers=headers,json=dict(
+            message=question,history=history if side=='target' else [],selected_job_id=job,report_frame=frame))
+        assert response.status_code==200,response.text
+        events=[json.loads(line) for line in response.text.splitlines()]
+        assert events[-1]['type']=='result',events[-1]
+        result=events[-1]['result']
+        assert result['reply']=='帧卡记录了布局负载[1]。'
+        source,=result['sources']
+        assert source['excerpt_id']==card_reference(**frame) and expected in source['text']
+        assert [(c['tool'],c['status']) for c in result['tool_calls']]==[('read_report','succeeded')]
+        history=[dict(role='user',content=question),dict(role='assistant',content=result['reply'])]
+
+
+def test_cached_location_rechecks_permission_revision_and_budget(reports,monkeypatch):
+    from contextlib import closing
+    from perfsage.workbench import report_frame_table,report_query_session
+    from perfsage.workbench.artifacts import _digest
+    app,_,_,project,*_=reports
+    store=app.state.store
+    job,path=publish(store,project,'e',html([card(10,8)]))
+    key=report_frame_table.card_reference(_digest(path),'report','target',0)
+    auth=[]
+    def read():
+        with closing(ReportQuerySession(store,lambda *args:auth.append(args))) as session:
+            return session.read(job,'查帧',key),session.bytes_read
+    first,size=read()
+    assert first['status']=='ready' and size>0
+    monkeypatch.setattr(report_frame_table,'_card_span',lambda *args:pytest.fail('rescanned a verified card'))
+    assert read()==(first,size)
+    monkeypatch.setattr(report_query_session,'MAX_REPORT_BYTES',size-1)
+    result,billed=read()
+    assert result['status']=='incomplete' and billed==0
+    with store.db(write=True) as db:
+        db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='report.html'",('0'*64,job))
+    assert read()[0]['status']=='stale_reference'
+    assert auth==[(project['id'],'report.read')]*4
 
 
 def test_invalid_report_filter_allows_correcting_the_same_turn(service,fake_model):
