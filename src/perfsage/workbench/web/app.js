@@ -1291,15 +1291,34 @@ for(const preview of [true,false]) {
 let clusterPerformancePending=false;
 let storageReadAt=0,storageGeneration;
 // Scenery only. Choose a new destination at the end of a trip, never on each poll or frame.
-$('studio-cat').addEventListener('animationiteration',event=>{
+function routeCat(event) {
   if(event.animationName!=='cat-stroll' || document.hidden) return;
-  const style=event.currentTarget.style;
-  const from=parseInt(style.getPropertyValue('--to') || '231',10);
-  const to=from<240 ? 250+Math.floor(Math.random()*137) : 95+Math.floor(Math.random()*136);
-  style.setProperty('--from',from+'px');
-  style.setProperty('--to',to+'px');
-  style.setProperty('--facing',to>from?'1':'-1');
-});
+  const cat=event.currentTarget,style=cat.style;
+  const room=cat.parentElement.getBoundingClientRect();
+  const sill=room.width*62/480;
+  const start=event.type==='animationstart' || !style.getPropertyValue('--next-x');
+  const x=start?room.width*.74:parseFloat(style.getPropertyValue('--next-x'));
+  const y=start?sill:parseFloat(style.getPropertyValue('--next-y'));
+  const work=$('codrax-slots').children,rest=$('rest-slots').children;
+  // A row's top edge is the clear strip above the desks, even with details expanded.
+  const lane=$('studio-work'),zones=[lane];
+  if(work.length) zones.push(work[Math.floor(Math.random()*work.length)]);
+  if(rest.length) zones.push(rest[Math.floor(Math.random()*rest.length)]);
+  if(y!==sill) zones.push(null);
+  const target=zones[Math.floor(Math.random()*zones.length)];
+  const rect=target?.getBoundingClientRect();
+  const nextX=target && target!==lane?rect.left-room.left+rect.width/2:room.width*(.22+Math.random()*.56);
+  const nextY=target?rect.top-room.top+(target===lane?rect.height-2:0):sill;
+  const right=x<room.width/2 && nextX<room.width-32;
+  style.setProperty('--dir',right?'1':'-1');
+  style.setProperty('--aisle',(right?room.width-30:30)+'px');
+  style.setProperty('--x',x+'px');
+  style.setProperty('--y',y+'px');
+  style.setProperty('--next-x',nextX+'px');
+  style.setProperty('--next-y',nextY+'px');
+}
+$('studio-cat').addEventListener('animationstart',routeCat);
+$('studio-cat').addEventListener('animationiteration',routeCat);
 function routeCourier(event) {
   if(event.animationName!=='trace-trip' || document.hidden) return;
   const route=$('studio-route').getBoundingClientRect();

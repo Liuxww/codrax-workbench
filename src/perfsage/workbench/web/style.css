@@ -114,7 +114,11 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 .hat{opacity:var(--hat,0)}.ears{opacity:var(--ears,0)}.antenna{opacity:var(--antenna,0)}.headset{opacity:var(--headset,0)}
 .bot-0{--hat:1}.bot-1{--headset:1}.bot-2{--antenna:1}.bot-3{--ears:1}
 #studio-office.absent{display:none}
-#studio-cat{transform:translateX(355px)}
+.studio-hall{overflow:clip}
+.studio-rear{position:relative}
+#studio-cat{position:absolute;pointer-events:none;z-index:1;top:0;left:74%;margin-top:12.9167%;translate:-50% -92%;width:clamp(44px,4.6cqw,60px);shape-rendering:crispEdges}
+.studio-side,.studio-roles>div,.slot-item>:not(.slot-desk),#studio-work h3,#studio-rest h3{z-index:2}
+.studio-side,.studio-roles>div,#studio-work h3{position:relative}
 .cat-facing{transform:scaleX(-1)}
 .cat-body{transform:translateY(2px)}
 .cat-tail{transform-origin:-11px -6px}
@@ -140,41 +144,50 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 #studio-work{width:100%;justify-content:center}
 #studio-work h3,#studio-rest h3{font-size:12px;letter-spacing:1px;background:var(--plate);border:2px solid var(--slate);box-shadow:0 2px #4e577433;color:#fff;line-height:20px;padding:1px 14px}
 #studio-work h3:before,#studio-rest h3:before{content:"◆";font-size:9px;margin-right:7px;color:#b9c8ff}
-#studio-route{display:none;pointer-events:none;overflow:hidden;position:relative;width:100%;height:52px}
+#studio-route{display:none;pointer-events:none;overflow:hidden;position:relative;width:100%;height:clamp(78px,7.6cqw,98px)}
 #studio-courier{width:100%;position:absolute;inset:0;transform:translateX(100%)}
-#studio-courier svg{display:block;shape-rendering:crispEdges}
+#studio-courier svg{display:block;height:100%;width:auto;shape-rendering:crispEdges;--shell:#8695ff;--eyes:#82ffe2;--hat:1}
 .delivery-spark{opacity:0}
 @media(prefers-reduced-motion:no-preference){
   #studio:has(#studio-motion:checked){
-    #studio-cat{animation:cat-stroll 9s linear infinite}
-    .cat-facing{transform:scaleX(var(--facing,-1))}
-    .cat-paws{animation:cat-walk 9s steps(1) infinite}
+    --aisle-gap:16px;
+    #studio-cat{left:0;margin:0;animation:cat-stroll 12s linear infinite}
+    .slot-grid{row-gap:32px}
+    #rest-slots{padding-top:30px}
+    .cat-facing{animation:cat-turn 12s steps(1) infinite}
+    .cat-paws{animation:cat-walk 12s steps(1) infinite}
     .cat-paws path{animation:cat-step .38s steps(2) infinite alternate}
     .cat-paws path+path{animation-direction:alternate-reverse}
-    .cat-body{animation:cat-rest 9s steps(3) infinite}
+    .cat-body{animation:cat-rest .32s steps(2) infinite alternate}
     .cat-tail{animation:cat-flick 1.4s steps(4) infinite alternate}
     .cat-eyes{animation:cat-blink 4s steps(1) infinite}
     #studio-work:has(+ #codrax-slots :is(.slot-idle,.slot-busy):not(.slot-dispatch-paused)) #studio-route{display:block}
     #studio-courier{animation:trace-trip 10s ease-in-out infinite}
+    #studio-courier svg{animation:courier-turn 10s steps(1) infinite}
+    .courier-foot{animation:courier-step .32s steps(3) infinite alternate}
+    .courier-foot+.courier-foot{animation-direction:alternate-reverse}
+    .courier-body{animation:courier-bob .32s steps(2) infinite alternate}
     .trace-crate{animation:trace-drop 10s ease-in-out infinite}
     .delivery-spark{animation:trace-flash 10s steps(3) infinite}
   }
 }
 @keyframes cat-stroll{
-  0%,8%{transform:translateX(var(--from,355px))}
-  54%,100%{transform:translateX(var(--to,231px))}
+  0%,4%{transform:translate(var(--x),var(--y))}
+  26%{transform:translate(var(--aisle),var(--y))}
+  56%{transform:translate(var(--aisle),var(--next-y))}
+  82%,100%{transform:translate(var(--next-x),var(--next-y))}
 }
+@keyframes cat-turn{0%{transform:scaleX(var(--dir))}56%,100%{transform:scaleX(calc(-1 * var(--dir)))}}
 @keyframes cat-step{from{transform:translateX(-2px)}to{transform:translateX(2px)}}
-@keyframes cat-walk{0%,54%{opacity:0}8%{opacity:1}}
-@keyframes cat-rest{
-  0%,6%,58%,100%{transform:translateY(2px)}
-  10%,18%,26%,34%,42%,50%{transform:translateY(-1px)}
-  14%,22%,30%,38%,46%,54%{transform:translateY(0)}
-}
+@keyframes cat-walk{0%,82%,100%{opacity:0}4%{opacity:1}}
+@keyframes cat-rest{from{transform:translateY(1px)}to{transform:translateY(-1px)}}
 @keyframes cat-flick{to{transform:rotate(32deg)}}
 @keyframes cat-blink{92%{transform:scaleY(.25)}96%{transform:none}}
-@keyframes trace-trip{0%,89%,100%{transform:translateX(100%)}36%,55%{transform:translateX(calc(var(--dock,50%) - 30px))}}
-@keyframes trace-drop{0%,37%{transform:none;opacity:1}44%{opacity:1}48%,100%{transform:translateY(24px);opacity:0}}
+@keyframes trace-trip{0%,94%,100%{transform:translateX(calc(100% + 56px))}36%,55%{transform:translateX(var(--dock,50%))}}
+@keyframes courier-turn{0%{transform:translateX(-50%) scaleX(1)}52%,100%{transform:translateX(-50%) scaleX(-1)}}
+@keyframes courier-step{from{transform:translate(-3px,-3px)}50%{transform:translateY(0)}to{transform:translate(3px,0)}}
+@keyframes courier-bob{from{transform:translateY(-1px)}to{transform:translateY(1px)}}
+@keyframes trace-drop{0%,37%{transform:none;opacity:1}44%{opacity:1}48%,100%{transform:translateY(15px);opacity:0}}
 @keyframes trace-flash{0%,44%,55%,100%{opacity:0}48%{opacity:1}}
 #studio-rest{margin:0 14px 13px;background:repeating-linear-gradient(90deg,#ffffff05 0 5px,#0000 5px 10px),#ccd1e7;border:3px solid var(--slate);box-shadow:inset 0 0 0 2px #f7f8fa,0 3px #45526d33;outline:2px dashed #fff;outline-offset:-8px}
 #studio-rest h3{margin-top:-14px}
@@ -254,7 +267,7 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
   #studio[data-density=compact] #studio-work{width:calc(100% - var(--side));margin:0}
   #studio-work h3{width:fit-content;margin:auto}
   #studio[data-density=compact] #codrax-slots{display:block;text-align:center;padding:9px 10px 23px;font-size:0}
-  #studio[data-density=compact] #codrax-slots .slot-item{display:inline-flex;vertical-align:top;width:var(--station);margin:8px .55%}
+  #studio[data-density=compact] #codrax-slots .slot-item{display:inline-flex;vertical-align:top;width:var(--station);margin:var(--aisle-gap,8px) .55%}
   #studio[data-density=compact] #studio-rest{clear:both}
 }
 @container(max-width:820px){
