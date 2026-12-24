@@ -267,6 +267,52 @@ def test_no_backup_cli_skips_backup_directory_and_passes_option(tmp_path,monkeyp
     assert not (workspace/'tmp').exists()
 
 
+@pytest.mark.parametrize('change,blocked', [
+    ('replay', None),
+    ('lz4', None),
+    ('dependencies', 'pyproject.toml'),
+    ('python', 'pyproject.toml'),
+    ('later_section', 'pyproject.toml'),
+    ('worker', 'src/perfsage/workbench/worker.py'),
+    ('reporting', 'src/perfsage/reporting.py'),
+])
+def test_online_packaging_changes_at_both_checks(tmp_path, change, blocked):
+    from test_release_runtime import commands, installation
+    project, *_ = installation(tmp_path)
+    (tmp_path/'old').mkdir()
+    (tmp_path/'new').mkdir()
+    helpers = [project/'deploy/workbench-linux'/name for name in ('online_update.py', 'release_runtime.py')]
+    for helper in helpers:
+        helper.write_text('# previous updater')
+    anchor, _ = module.prepare_release(project, tmp_path/'old', commands([]))
+    for helper in helpers:
+        helper.write_text('# updated updater')
+    metadata = project/'pyproject.toml'
+    text = metadata.read_text(encoding='utf8')
+    entry = ('"share/perfsage/native/test" = ["native/test.c"]' if change == 'lz4'
+             else '"static/test" = ["static/test.js"]')
+    text = text.replace('[tool.setuptools.data-files]', '[tool.setuptools.data-files]\n' + entry)
+    if change == 'dependencies':
+        text = text.replace('jsonschema>=4', 'jsonschema>=5')
+    if change == 'python':
+        text = text.replace('requires-python = ">=3.8"', 'requires-python = ">=3.10"')
+    if change == 'later_section':
+        text += '\n[project.urls]\nHomepage = "https://example.org"\n'
+    if change in ('worker', 'reporting'):
+        (project/blocked).touch()
+    metadata.write_text(text, encoding='utf8')
+    calls = []
+    if blocked:
+        with pytest.raises(ValueError, match=blocked):
+            module.prepare_release(project, tmp_path/'new', commands(calls), online_anchor=anchor)
+        assert not calls
+    else:
+        candidate, _ = module.prepare_release(project, tmp_path/'new', commands(calls), online_anchor=anchor)
+        assert module.incompatible(anchor, candidate) is None
+        before = module.verify_release(anchor)['files']['pyproject.toml']
+        assert module.verify_release(candidate)['files']['pyproject.toml'] != before
+
+
 def test_incompatible_source_exits_before_build(tmp_path):
     import json
     from release_runtime import inventory,snapshot

@@ -260,7 +260,7 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
         previous=json.loads((online_anchor/'release.json').read_text(encoding='utf8'))['files']
         trees=tuple(tree+'/' for tree in TREES)
         sources={k:v for k,v in previous.items() if k.startswith(trees) or k in FILES}
-        reason=incompatible_file(sources,inventory(release))
+        reason=incompatible_file(sources,inventory(release),online_anchor,release)
         if reason:raise ValueError(f'{reason} 不兼容，请使用 --full 完整更新。')
     env=source_environment(release,dict(os.environ,PYTHONDONTWRITEBYTECODE='1',
         TMPDIR=str(stage/'tmp'),TMP=str(stage/'tmp'),TEMP=str(stage/'tmp'),PIP_CACHE_DIR=str(project/'runtime/build/pip-cache')))
