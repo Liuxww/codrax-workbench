@@ -31,15 +31,32 @@ COMPARISON_SUMMARY_STAGES = [1, 2, 6]
 OPERATION_PROSE_WORKERS = 6
 
 
+def _failed_operation(row, phase, error):
+    LOG.exception('stage=operation_prose phase=%s status=failed operation=%s error_type=%s',
+                  phase, row['atom_scene_operation'], type(error).__name__)
+    evidence = row.get('operation_evidence') or {}
+    summary = evidence.get('operation_summary') or {}
+    attempt = dict(phase=phase, status='failed', error_type=type(error).__name__, error=str(error))
+    return dict(row, operation_evidence=dict(evidence, operation_summary=dict(summary, last_attempt=attempt)))
+
+
 def map_operation_rows(rows, edit, *, candidates, phase):
     """Finish a batch in report order before publishing or reviewing it."""
+    def compose(row):
+        try:
+            return edit(row)
+        except native_unit.NativeUnitCancelled:
+            raise
+        except Exception as error:
+            return _failed_operation(row, phase, error)
+
     workers = min(OPERATION_PROSE_WORKERS, candidates)
     started = monotonic()
     if workers < 2:
-        updated = list(map(edit, rows))
+        updated = list(map(compose, rows))
     else:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='operation-prose') as pool:
-            updated = list(pool.map(edit, rows))
+            updated = list(pool.map(compose, rows))
     LOG.info('stage=operation_prose phase=%s candidates=%d workers=%d elapsed_s=%.3f',
              phase, candidates, workers, monotonic() - started)
     return updated
@@ -65,7 +82,13 @@ def revise_while_investigating(result, investigate, revise, check):
         rows = []
         for row in comparison['rows']:
             future = revisions.get(identity(row))
-            rows.append(future.result() if future else row)
+            try:
+                rows.append(future.result() if future else row)
+            except native_unit.NativeUnitCancelled:
+                raise
+            except Exception as error:
+                # Keep the completed investigation and the previous draft.
+                rows.append(_failed_operation(row, 'revised', error))
         check()
     LOG.info('stage=investigation_and_revision operations=%d elapsed_s=%.3f', len(revisions), monotonic()-started)
     return dict(result, overview=dict(overview, operation_comparison=dict(comparison, rows=rows)))

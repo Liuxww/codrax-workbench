@@ -86,6 +86,62 @@ def test_repair_uses_approved_frame_balance_and_recorded_stage_only():
     assert not attempt and revised['overview']==answer['overview']
 
 
+@pytest.mark.parametrize('harness', [None, 'deepagents'])
+def test_forced_operation_tools_use_required_on_wire(monkeypatch, harness):
+    import asyncio
+    import httpx
+    import json
+    import langchain_openai
+
+    if harness:
+        pytest.importorskip('deepagents')
+
+    def inspect_pair_window():
+        """Inspect the pair."""
+        return dict(required_scope_scan=True)
+
+    def scan_difference_scope():
+        """Scan for differences."""
+        return dict(contrast_candidates=[])
+
+    def select_scope_frames():
+        """Select representative frames."""
+        return dict(status='selected')
+
+    tools = [inspect_pair_window, scan_difference_scope, select_scope_frames]
+    requests = []
+    def respond(request):
+        payload = json.loads(request.content)
+        requests.append(payload)
+        message = dict(role='assistant', content='{"ok":true}')
+        if len(requests) <= len(tools):
+            name = tools[len(requests)-1].__name__
+            message = dict(role='assistant', content=None, tool_calls=[
+                dict(id=name, type='function', function=dict(name=name, arguments='{}'))])
+        return httpx.Response(200, json=dict(id='reply', model='test', created=1, object='chat.completion',
+            choices=[dict(index=0, message=message, finish_reason='tool_calls' if 'tool_calls' in message else 'stop')]))
+
+    async def call():
+        original = langchain_openai.ChatOpenAI
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            def factory(**kwargs):
+                kwargs['http_async_client'] = client
+                return original(**kwargs)
+            monkeypatch.setattr(langchain_openai, 'ChatOpenAI', factory)
+            settings = dict(operation_harness=harness, endpoints=[
+                dict(url='https://example.invalid/v1/chat/completions', model='test', api_key='test')])
+            evidence = dict(evidence_lookup=dict(unscanned_target_points_without_saved_baseline=True))
+            return await summary_agent.request_operation_json(settings, 'inspect', evidence, lambda:None,
+                                                               max_tokens=256, evidence_tools=tools)
+
+    assert asyncio.run(call()) == {'ok':True}
+    assert len(requests)==4
+    for payload, tool in zip(requests, tools):
+        assert [t['function']['name'] for t in payload['tools']]==[tool.__name__]
+        assert payload['tool_choice']=='required'
+    assert len(requests[-1]['tools'])==3 and 'tool_choice' not in requests[-1]
+
+
 def test_autonomous_json_repair_keeps_one_session(monkeypatch):
     import asyncio
     from types import SimpleNamespace
@@ -1172,6 +1228,22 @@ def test_lock_delta_separates_same_object_from_different_peer_contributions():
     assert 'worker-A' in text and 'worker-B' in text
     assert '阻塞线程优先级 10，主线程优先级 53' in text
     assert '不一定是持锁者' in text and '+12.000' not in text
+
+
+@pytest.mark.parametrize('platform', ['guest', 'android', 'openharmony'])
+def test_pattern_order_keeps_running_and_unknown_measurements(platform):
+    from perfsage.vnext.operation_summary import _frame_regressions, operation_patterns, pattern_order
+    frames = [dict(platform=platform, domain='ui', status='normal', execution_id='A',
+                   frame_attribution_difference=dict(duration_us=7000, totals_us=dict(running=5000, other_wait=2000)))]
+    patterns = list(operation_patterns(frames, _frame_regressions(frames)))
+    del patterns[0]['changes']['other_wait']['mean_net_ms']
+    summary = dict(items=[])
+    pattern_order(summary, {}, patterns)
+    line, = summary['pattern_overview']
+    assert '运行时间帧均 +5.000 ms' in line and '1 帧的运行时间增加' in line
+    assert 'other_wait帧均 未提供' in line
+    pattern_order(summary, {}, [dict(patterns[0], changes={'other_wait': patterns[0]['changes']['other_wait']})])
+    assert '1 帧的other_wait增加' in summary['pattern_overview'][0]
 
 
 def test_operation_patterns_use_all_valid_pairs_and_keep_story_indices():

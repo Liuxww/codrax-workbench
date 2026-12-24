@@ -596,19 +596,12 @@ async def _langchain_phase(phase, endpoint, evidence, context, directory):
                         '未读取的原查询完整性/枚举/同进程归属不能标已核验。统计窗原指标和doFrame指标都保留，不宣称后者是唯一正确比较。'
                         '原稿body审核用于发现整体矛盾；存在单项finding时只选单项，不重复发布原稿概述。'
                         '选择修正后最重要的至多八项；不重复全稿概述，缺证据须明确降级。')))])
-            request = request.override(tools=available_tools)
-            if active_options.get('extra_body', {}).get('thinking', {}).get('type') == 'disabled':
-                request = request.override(tool_choice='required')
-            if reviewing and phase == 'synthesis' and len(available_tools) == 1:
-                if active_options.get('extra_body', {}).get('thinking', {}).get('type') == 'disabled':
-                    request = request.override(tool_choice=dict(type='function',function=dict(name=available_tools[0].name)))
             elif (phase_models == phase_model_limit or phase_tools >= phase_tool_limit or
                     all(tool.name == 'submit_result' for tool in tools)):
                 available_tools = [tool for tool in available_tools if tool.name == 'submit_result']
-                overrides = dict(tools=available_tools)
-                if active_options.get('extra_body', {}).get('thinking', {}).get('type') == 'disabled':
-                    overrides['tool_choice'] = dict(type='function', function=dict(name='submit_result'))
-                request = request.override(**overrides)
+            request = request.override(tools=available_tools)
+            if active_options.get('extra_body', {}).get('thinking', {}).get('type') == 'disabled':
+                request = request.override(tool_choice='required')
             if monotonic()-started >= budget.limits.phase_seconds:
                 raise TimeoutError('LangChain phase deadline exhausted')
             system = getattr(request, 'system_message', None)

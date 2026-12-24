@@ -291,13 +291,15 @@ def test_real_sdk_wire_uses_separate_bounded_review_and_selection(tmp_path,monke
     assert len(requests)==2
     assert requests[0]['thinking']['type']=='disabled'
     assert requests[0]['reasoning_effort']=='none'
-    assert requests[0]['tool_choice']['function']['name']=='submit_claim_reviews'
+    assert requests[0]['tool_choice']=='required'
+    assert [t['function']['name'] for t in requests[0]['tools']]==['submit_claim_reviews']
     first_input=json.loads(next(message['content'] for message in requests[0]['messages'] if message['role']=='user'))
     assert set(first_input['result_schema']['properties'])=={'claim_reviews','unknowns'}
     assert requests[0]['max_tokens']==Limits().review_output_tokens
     assert requests[1]['thinking']['type']=='disabled'
     assert requests[1]['max_tokens']==Limits().selection_output_tokens
-    assert requests[1]['tool_choice']['function']['name']=='submit_result'
+    assert requests[1]['tool_choice']=='required'
+    assert [t['function']['name'] for t in requests[1]['tools']]==['submit_result']
     assert set(requests[1]['tools'][0]['function']['parameters']['properties'])=={'selected_claim_ids','review_amendments','unknown_amendments'}
     assert 'unknowns' in requests[0]['tools'][0]['function']['parameters']['required']
     assert all('max_completion_tokens' not in request for request in requests)

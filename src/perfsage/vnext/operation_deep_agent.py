@@ -26,7 +26,7 @@ def build_operation_agent(model, prompt, tools, evidence, check, *, autonomous=F
         if not remaining:
             return await handler(request.override(tools=[], model_settings={'response_format': {'type': 'json_object'}}))
         if required:
-            return await handler(request.override(tools=[tools[required]], tool_choice=required))
+            return await handler(request.override(tools=[tools[required]], tool_choice='required'))
         return await handler(request.override(tools=list(tools.values())))
 
     @wrap_tool_call

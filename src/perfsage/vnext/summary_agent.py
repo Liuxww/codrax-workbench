@@ -600,20 +600,24 @@ async def _operation_json(endpoint, settings, prompt, evidence, check, max_token
                 need_selection=False
                 selection_candidates=[]
                 need_window='inspect_pair_window' in tools
+                # Offering only this tool makes "required" unambiguous on gateways
+                # that reject a named function object.
+                def required_tool(name):
+                    return model.bind_tools([tools[name]], tool_choice='required')
+
                 while True:
                     if need_window and remaining:
-                        message=await invoke(model.bind_tools([tools['inspect_pair_window']],tool_choice='inspect_pair_window'))
+                        message=await invoke(required_tool('inspect_pair_window'))
                     elif need_scope and remaining:
-                        message=await invoke(model.bind_tools([scope_tool],tool_choice='scan_difference_scope'))
+                        message=await invoke(required_tool('scan_difference_scope'))
                     elif need_selection and remaining:
                         selection_messages=[SystemMessage(content='你正在选代表帧。只从实测差异候选中挑能说明主要差异的最少量测引用。'
                             '先区分具体业务动作和原始函数，再为每个有独立差异的问题选代表帧。不同函数同为多次调用并不重复。仅提交 contrast_refs、reason 和 unresolved。'),
                             HumanMessage(content=_json(selection_candidates))]
-                        selector=tools['select_scope_frames']
-                        message=await invoke(model.bind_tools([selector],tool_choice='select_scope_frames'),selection_messages)
+                        message=await invoke(required_tool('select_scope_frames'),selection_messages)
                         if not message.tool_calls:
                             choice=await invoke(json_model,selection_messages+[HumanMessage(content='按上述字段返回一个 JSON 对象。')])
-                            selected=selector.invoke(json.loads(choice.content))
+                            selected=tools['select_scope_frames'].invoke(json.loads(choice.content))
                             remaining-=1
                             need_selection=selected.get('status')!='selected'
                             messages.append(HumanMessage(content='模型选帧的工具回执：'+_json(selected)))
@@ -633,7 +637,7 @@ async def _operation_json(endpoint, settings, prompt, evidence, check, max_token
                             result={'status':'read_scope_before_selecting_frames'}
                         elif need_window and call['name']!='inspect_pair_window':
                             result={'status':'inspect_unexplained_pair_first'}
-                        elif need_scope and call['name']!='scan_difference_scope':
+                        elif not need_window and need_scope and call['name']!='scan_difference_scope':
                             result={'status':'scope_scan_required','next_tool':'scan_difference_scope'}
                         elif need_selection and call['name']!='select_scope_frames':
                             result={'status':'select_key_frames_first'}

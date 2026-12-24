@@ -124,6 +124,75 @@ def test_single_statistics_keep_report_order(tmp_path, monkeypatch):
     assert [row['operation_statistics'] for row in output['overview']['operation_comparison']['rows']] == ['Op0','Op1']
 
 
+@pytest.mark.parametrize('revised', [False, True])
+def test_failed_operation_keeps_siblings_and_version_handoff(tmp_path, monkeypatch, revised):
+    rows = [dict(app_name='app', test_scene_name='case', atom_scene_operation=name,
+                 operation_evidence=dict(summary_html='已有统计')) for name in ('bad', 'good')]
+    if revised:
+        rows[0]['operation_evidence']['operation_summary'] = dict(phase='first', overview=dict(text='初稿'))
+    groups = [dict(row, agent_analysis=dict(status='succeeded')) for row in rows]
+    result = dict(overview=dict(operation_comparison=dict(rows=rows), agent_version_summary={},
+                                trace_frame_analysis=dict(groups=groups)))
+    context = SimpleNamespace(run=tmp_path, manifest=dict(config={}))
+    directory = tmp_path / 'version-summary'
+    directory.mkdir()
+    (directory / 'single-version-evidence.json').write_text('{}')
+
+    def compose(row, *args, **kwargs):
+        if row['atom_scene_operation']=='bad':
+            raise KeyError('running')
+        return dict(row, operation_evidence=dict(operation_summary=dict(overview=dict(text='成功'))))
+
+    monkeypatch.setattr(single, '_operation_settings', lambda ctx: {'enabled': True})
+    monkeypatch.setattr(single, '_supplement_unmeasured_samples', lambda ctx, result, *_: result)
+    monkeypatch.setattr(operation_summary, 'compose_operation_summary', compose)
+    monkeypatch.setattr(single, 'finalize_version', lambda ctx, result, check: dict(result, finalized=True))
+    run = single.refresh_investigation_summaries if revised else single.edit_summaries
+    output = run(context, result, lambda: None)
+    assert output['finalized']
+    bad, good = output['overview']['operation_comparison']['rows']
+    assert good['operation_evidence']['operation_summary']['overview']['text']=='成功'
+    assert bad['operation_evidence']['summary_html']=='已有统计'
+    summary = bad['operation_evidence']['operation_summary']
+    attempt = summary['last_attempt']
+    assert attempt['status']=='failed' and attempt['error_type']=='KeyError' and 'running' in attempt['error']
+    if revised:
+        assert summary['overview']['text']=='初稿'
+
+
+def test_paired_failure_preserves_version_and_completed_operation(tmp_path, monkeypatch):
+    from perfsage.reporting import _project_codrax_reports
+
+    context, result = setup(tmp_path, [8, 2], executables=0)
+    context.manifest['config']['summary_architecture']='langchain-framewise-codrax/1'
+    monkeypatch.setattr(ops, 'model_settings', lambda *_: None)
+    compose = operation_summary.compose_operation_summary
+
+    def compose_one(row, *args, **kwargs):
+        if row['atom_scene_operation']=='Op0':
+            raise KeyError('running')
+        return compose(row, *args, **kwargs)
+
+    monkeypatch.setattr(operation_summary, 'compose_operation_summary', compose_one)
+    overview = ops.add_summaries(context, result)['overview']
+    assert overview['agent_version_summary']['html']
+    bad, good = overview['operation_comparison']['rows']
+    assert bad['operation_evidence']['operation_summary']['last_attempt']['status']=='failed'
+    assert good['operation_evidence']['operation_summary']['overview']['text']
+    projected = _project_codrax_reports(overview, True, lambda html:None)
+    assert projected['agent_version_summary']['html']
+    assert all(r['operation_statistics']['html'] for r in projected['operation_comparison']['rows'])
+
+
+@pytest.mark.parametrize('workers', [1, 2])
+def test_first_draft_cancellation_still_aborts_batch(workers):
+    def cancel(row):
+        raise native_unit.NativeUnitCancelled('cancelled')
+
+    with pytest.raises(native_unit.NativeUnitCancelled):
+        ops.map_operation_rows([{}, {}], cancel, candidates=workers, phase='first')
+
+
 def test_large_batch_limits_concurrency_without_dropping_operations():
     batch = Barrier(6)
 

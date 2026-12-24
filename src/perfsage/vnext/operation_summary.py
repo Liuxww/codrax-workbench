@@ -630,11 +630,12 @@ def paired_issue_facts(frames):
 
 def pattern_order(summary, facts, patterns):
     """Order presentation only. Story charts and supporting links use original indices."""
-    names = dict(load='高负载', supply='供给不足', sleep='Sleep 阻塞', lock='锁阻塞', d='D 状态阻塞', io='IO 阻塞')
-    categories = dict(function_load='load', thread_high_load='load', io_blocking='io', io_wait='io',
-                      art_runtime_lock='lock', lock_contention='lock', java_monitor='lock',
-                      sleep_dependency='sleep', cpu_supply='supply', running='load', runnable='supply',
-                      **{k:k for k in names})
+    names = dict(load='高负载', supply='供给不足', sleep='Sleep 阻塞', lock='锁阻塞', d='D 状态阻塞',
+                 io='IO 阻塞', running='运行时间', runnable='就绪等待')
+    categories = dict({k:k for k in names}, function_load='load', thread_high_load='load',
+                      io_blocking='io', io_wait='io', art_runtime_lock='lock', lock_contention='lock',
+                      java_monitor='lock', sleep_dependency='sleep', cpu_supply='supply',
+                      running='load', runnable='supply')
     normal = [g for g in patterns if g['baseline_status']=='normal' and g['changes']]
     if not normal:
         return
@@ -643,11 +644,11 @@ def pattern_order(summary, facts, patterns):
         n = group['frames']
         top = list(group['changes'].items())[:3]
         label = (group.get('domain') or '').upper()+' ' if len(normal)>1 else ''
-        leading = top[0][1]
+        mechanism, leading = top[0]
         coverage = f'，分布在 {leading["executions"]} 次执行' if leading['executions'] else ''
         lines.append(f'{label}对照正常基线的 {n} 帧中，'+'、'.join(
-            f'{names[k]}帧均 {m["mean_net_ms"]}' for k,m in top)
-            + f'。其中 {leading["positive_frames"]} 帧的{names[top[0][0]]}增加{coverage}。')
+            f'{names.get(k, k)}帧均 {m.get("mean_net_ms", "未提供")}' for k,m in top)
+            + f'。其中 {leading["positive_frames"]} 帧的{names.get(mechanism, mechanism)}增加{coverage}。')
     summary['pattern_overview'] = lines
     if len(normal) != 1:
         return
