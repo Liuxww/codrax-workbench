@@ -36,18 +36,22 @@ def test_sleep_crossing_fact_window_before_do_frame(tmp_path, format, window):
 
 
 @pytest.mark.parametrize('side', ['target', 'baseline'])
-def test_truncated_pair_keeps_match_without_delta(tmp_path, side):
+@pytest.mark.parametrize('frames', [9, 18])
+def test_truncated_pair_keeps_match_without_delta(tmp_path, side, frames):
     from test_native_frame_matching_parity import _native, _trace
     target, baseline = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
     for name, path in (('target', target), ('baseline', baseline)):
-        count = 9 if name == side else 2
+        count = frames if name == side else 2
         _trace(path, [(41, 1., .02, [f'jank_event_sync: jank_frames={count}', 'SharedBusiness'])], render=True)
     detection = dict(mode='jank_event_sync', jank_frames_gt=0, refresh_hz=60, jank_frame_period_ms=16)
     result = _native(tmp_path, target, baseline, config_overrides={'jank_detection': detection}, frame_cards=True)
     target_row, = [r for r in result['analysis']['findings'] if r['side'] == 'target']
     card = target_row['frame_card']
     assert card['baseline_match']['matched']
-    assert card[side]['root_cause'] == 'Trace 截断，帧证据不完整'
+    assert (card[side]['root_cause'] == 'Trace 截断') == (frames == 18)
+    gap = card[side]['frame_attribution']['trace_truncation']
+    assert gap['impact_duration_ns'] == gap['missing_before_ns'] > 0
+    assert sum(r.get('root_cause_id')=='trace_truncated' for r in card[side]['analysis_results']) == 1
     delta = card['target']['frame_attribution_difference']
     assert (delta['status'], delta['side']) == ('trace_truncated', side)
     assert card['ledger_heads']['difference'] is None and not card['difference_results']
@@ -55,7 +59,15 @@ def test_truncated_pair_keeps_match_without_delta(tmp_path, side):
     from perfsage.workbench.statistics import finding_problem
     assert _frame(target_row)['frame_metrics']['frame_attribution_difference'] == delta
     if side == 'target':
-        assert finding_problem(target_row) == ('Trace 截断，帧证据不完整', None)
+        # The two 50 us markers are separate from the sparse execution row.
+        assert finding_problem(target_row) == (card[side]['root_cause'], max(119_900_000, gap['impact_duration_ns']))
+        from types import SimpleNamespace
+        from perfsage.vnext.operation_behavior_report import target_frame_balance
+        plan = SimpleNamespace(rows={'pair':_frame(target_row)}, targets=['pair'], sources={}, operation={})
+        entry, = target_frame_balance(plan, dict(executions=[]))['target_frames']
+        assert entry['cause'] == card['ledger_heads']['single']['label']
+        assert entry['evidence'] == card['ledger_heads']['single']['evidence']
+        assert 'Trace 截断' in entry['costs'] and entry['attribution_gap'] == 'trace_truncated'
 
 
 def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
@@ -125,8 +137,13 @@ def _assert_frame_bounds(tmp_path, format, window, count, renders, expected_end,
         # 95 - 9 * 16.6 = -54.4 ms, but this capture starts at -20 ms.
         assert cut['missing_before_ns'] == 34_400_000
         assert cut['missing_after_ns'] == 0
-        assert card['ledger_heads']['single']['label'] == 'Trace 截断，帧证据不完整'
-        assert card['ledger_heads']['single']['impact_us'] is None
+        assert cut['impact_duration_ns'] == 34_400_000
+        ledger = card['target']['frame_attribution']
+        assert ledger['totals_us']['trace_truncated'] == 34_400
+        assert ledger['impact_threshold_us'] == (expected_end+20)*50
+        assert card['ledger_heads']['single']['label'] == card['target']['root_cause']
+        assert card['ledger_heads']['single']['impact_us'] > 34_400
+        assert sum(r.get('root_cause_id')=='trace_truncated' for r in card['target']['analysis_results']) == 1
     else:
         assert cut is None
     scope = row['scope']

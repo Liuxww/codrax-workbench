@@ -49,7 +49,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
-#include <iomanip>
 #include <limits>
 #include <map>
 #include <memory>
@@ -5229,24 +5228,6 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 projected.finding,port?port->measured_domains(scope.source_index):nullptr,control,
                 port?port->measured_constraints(scope.source_index):nullptr,observation_allowed);
             auto& ledger=projected.finding["frame_attribution"];
-            // Use the source's observed extent, never the detail window or a thread's first switch.
-            const auto first=store->first,last=store->last;
-            if(first>=0&&last>=first) {
-                const I end=last<=std::numeric_limits<I>::max()-1000?last+1000:last;
-                const I before=std::max<I>(0,std::min(scope.end_ns,first)-scope.start_ns);
-                const I after=std::max<I>(0,scope.end_ns-std::max(scope.start_ns,end));
-                if(before||after) {
-                    std::ostringstream detail;
-                    detail<<std::fixed<<std::setprecision(3);
-                    if(before)detail<<"帧头缺失 "<<before/1e6<<" ms";
-                    if(after)detail<<(before?"，":"")<<"帧尾缺失 "<<after/1e6<<" ms";
-                    detail<<"。仅展示采集范围内的记录，无法确定整帧根因。";
-                    ledger["trace_truncation"]=Object{{"trace_start_ns",first},{"trace_end_ns",end},
-                        {"missing_before_ns",before},{"missing_after_ns",after},
-                        {"root_cause","Trace 截断，帧证据不完整"},{"root_cause_id","trace_truncated"},
-                        {"status","insufficient"},{"causal_claim",false},{"evidence",detail.str()}};
-                }
-            }
             if(page_scheduler&&direct_frame&&!member(ledger,"scheduler").null()) {
                 // The page consumes ranges and occupants now. Only compare_preemptors
                 // still needs individual switches, including the full first successor,

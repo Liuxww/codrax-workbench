@@ -63,5 +63,33 @@ assert.equal(context.frameAttributionRows(partial,false,true).reduce((sum,row)=>
 const pair={target:partial,baseline_match:{matched:true}};
 assert.match(context.frameDifferenceAnalysis(pair),/基线帧被 Trace 截断/);
 assert.match(context.frameRootStatistics(['a'],new Map([['a',pair]]),false),/1 帧因 Trace 截断/);
+for(const gap of [250,10000,35000]){
+  const observed=40000-gap;
+  const frame={frame_attribution:{duration_us:40000,impact_threshold_us:Math.ceil(observed/20),
+    totals_us:{trace_truncated:gap,unresolved:observed},
+    breakdown_us:{trace_truncated:{before:100,after:gap-100},unresolved:{running_unscaled:observed}},
+    trace_truncation:{root_cause:'Trace 截断',root_cause_id:'trace_truncated',impact_duration_ns:gap*1000,
+      evidence:'帧头缺失 0.100 ms，帧尾缺失 '+((gap-100)/1000).toFixed(3)+' ms。'}}};
+  const ranked=context.frameAttributionRows(frame);
+  assert.deepEqual(Array.from(ranked,r=>r.impact_us),[observed,gap].sort((a,b)=>b-a));
+  assert.equal(ranked.filter(r=>r.root_cause==='Trace 截断').length,1);
+  assert.match(ranked.find(r=>r.root_cause==='Trace 截断').evidence,/影响时长 .*帧头缺失 .*帧尾缺失/);
+  assert.equal(ranked.reduce((sum,row)=>sum+row.share,0),10000);
+  assert.equal(context.frameAttributionRows(frame,false,true).reduce((sum,row)=>sum+row.impact_us,0),40000);
+  const panel=context.targetFrameAnalysis(frame,'目标帧根因',[]);
+  assert.ok(panel.includes('Trace 截断')&&panel.includes('未分解执行'));
+  const stats=context.frameRootStatistics(['a'],new Map([['a',{target:frame}]]),false);
+  assert.match(stats,/Trace 截断/);
+  assert.ok(stats.includes((gap/1000).toFixed(3)+' ms')&&stats.includes((observed/1000).toFixed(3)+' ms'));
+  assert.doesNotMatch(stats,/未计入/);
+}
+const many=context.frameAttributionRows({frame_attribution:{duration_us:50100,
+  totals_us:{load:50000,trace_truncated:100},
+  breakdown_us:{load:{main:50000},trace_truncated:{before:100,after:0}},
+  functions:['alpha','beta','gamma','delta','epsilon'].map(name=>({name,role:'main',load_us:10000})),
+  trace_truncation:{root_cause:'Trace 截断',root_cause_id:'trace_truncated',impact_duration_ns:100000,
+    evidence:'帧头缺失 0.100 ms。'}}});
+assert.equal(many.length,6);
+assert.equal(many[5].root_cause,'Trace 截断');
 assert(source.includes('analysisResultList(results,"差异分析",[],true,summary)'));
 console.log('Explicit native frame-local observation displayed separately; original roots and relative differences preserved: passed');

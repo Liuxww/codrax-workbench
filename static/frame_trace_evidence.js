@@ -532,7 +532,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
             [[origin,origin+w.duration_ms*1000]];
           mark(io.thread_id,spans,['Io']);
         }
-      }else if(group==='unresolved'&&(part==='missing'||part==='unknown')){
+      }else if(group==='trace_truncated'||(group==='unresolved'&&(part==='missing'||part==='unknown'))){
         const gaps=[];
         for(const [g,p,tid,l,r] of ranges){
           if(g!==group||p!==part||!tracks.some(t=>t.thread_id===tid&&t.events?.length))continue;

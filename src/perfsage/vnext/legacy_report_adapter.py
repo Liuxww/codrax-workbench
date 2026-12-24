@@ -1303,12 +1303,22 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
             if not frame:continue
             cut=(frame.get('frame_attribution') or {}).get('trace_truncation')
             if cut:
-                # The ledger and preview retain the measurements from inside the capture.
-                frame['root_cause']=cut['root_cause']
-                frame['analysis_results']=[dict(cut,rank=1,impact_duration_ns=None)]
-                frame.pop('frame_local_observation',None)
-                frame.pop('problem_causes',None)
                 mode='target'
+                if 'impact_duration_ns' not in cut:
+                    frame['root_cause']=cut['root_cause']
+                    frame['analysis_results']=[dict(cut,rank=1,impact_duration_ns=None)]
+                    frame.pop('frame_local_observation',None)
+                    frame.pop('problem_causes',None)
+                    continue
+                from ..analysis.impact import measured_impact_order
+                observed=[r for r in frame.get('analysis_results',())
+                          if r.get('root_cause_id') not in ('unknown','trace_truncated')
+                          and not is_unresolved_placeholder(r.get('root_cause'))]
+                # Preserve investigation ranks used by the evidence links.
+                gap=dict(cut,rank=1+max((r.get('rank',0) for r in observed),default=0),
+                         impact_duration_ms=cut['impact_duration_ns']/1e6)
+                frame['analysis_results']=measured_impact_order([*observed,gap])
+                frame['root_cause']=frame['analysis_results'][0]['root_cause']
         codrax_context=comparison['codrax_context'] if 'codrax_context' in comparison else (comparison.get('frame_match') or {}).get('codrax_context')
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            **{key:comparison['frame_match'][key] for key in ('preanalysis_candidates',)

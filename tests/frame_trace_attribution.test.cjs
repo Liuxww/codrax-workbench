@@ -24,6 +24,11 @@ assert.deepEqual(target.evidence_events.map(e=>[e.rank,e.id,e.thread_id,e.ranges
   [2,'wait',10,[{start_ms:1,end_ms:1.2},{start_ms:3.5,end_ms:4}]],
   [3,'io',10,[{start_ms:4,end_ms:5}]]]);
 assert.deepEqual(target.tracks,tracks);
+const cutWindow=api.attributionWindow(w,{frame_attribution:{...book,trace_ranges_us:[
+  ['trace_truncated','missing',10,1000,1500],['unresolved','missing',10,3000,3500],
+  ['trace_truncated','missing',10,6000,7000]]}},[row('trace_truncated',{part:'missing'})]);
+assert.deepEqual(cutWindow.evidence_causes[0].ranges.map(r=>[r.start_ms,r.end_ms]),[[0,.5],[5,6]]);
+assert.equal(cutWindow.evidence_events.length,0);
 // The first callback in a group may be absent from the bounded preview.
 // Only the exact contributing calls can stand in for the group's example name.
 const callback='TimerCallback CallbackInfo address:0x01';

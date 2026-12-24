@@ -1359,6 +1359,10 @@ def _frame(row):
             output['frame_attribution'] = {key:attribution[key] for key in
                 ('schema','revision','platform','domain','window_basis','duration_us',
                  'totals_us','breakdown_us','display_titles','trace_truncation') if key in attribution}
+            if role == 'target' and attribution.get('trace_truncation'):
+                head = (page.get('ledger_heads') or {}).get('single')
+                if head:
+                    output['single_head'] = head
         difference = source.get('frame_attribution_difference') or info.get('frame_attribution_difference')
         if difference and difference.get('status') == 'trace_truncated':
             output['frame_attribution_difference'] = difference

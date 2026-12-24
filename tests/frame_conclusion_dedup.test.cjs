@@ -6,6 +6,7 @@ const context={
   compactCauseEvidence:fact=>fact?`FACT:${fact.label}`:'',
 };
 vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('  function runtimeIssue('),source.indexOf('  function loadPointTitle(')),context);
 vm.runInContext(source.slice(source.indexOf('  function analysisResultList('),source.indexOf('  const issueFramesByKey')),context);
 const rows=[
   {root_cause:'GC暂停',root_cause_id:'first',evidence:'FIRST_DETAIL',evidence_details:'FIRST_RECORD'},
@@ -24,6 +25,12 @@ for(const matched of [false,true]){
   assert(html.includes('<div class="analysis-result-index">5</div>'));
 }
 assert.equal(JSON.stringify({rows,facts}),before);
+const cut={root_cause:'Trace 截断',levels:['Trace 截断'],attribution_group:'trace_truncated',
+  evidence:'影响时长 0.100 ms，帧头缺失 0.100 ms。'};
+const partial=context.analysisResultList([...rows,cut],'单帧分析',facts,false);
+assert.equal((partial.match(/class="analysis-result-root"/g)||[]).length,6);
+assert.match(partial,/analysis-result-index">6<[^]*Trace 截断[^]*帧头缺失 0.100 ms/);
+assert(!partial.includes('额外结论'));
 // Exact text only: do not normalize whitespace or merge different conclusions with identical details.
 const exact=context.analysisResultList(['GC暂停','GC暂停 ','gc暂停'].map(root_cause=>({root_cause,evidence:'SAME'})),'单帧分析',[],false);
 assert.equal((exact.match(/class="analysis-result-root"/g)||[]).length,3);

@@ -41,6 +41,8 @@ _SELECT_HEADS = """
       const single = frameAttributionRows(card.target);
       return JSON.stringify({
         single:head(single),
+        baseline:card.baseline?.frame_information?.frame_attribution?.trace_truncation
+          ? head(frameAttributionRows(card.baseline)) : undefined,
         difference:['measured','new_frame'].includes(difference?.status)
           ? head(displayedFrameRows(card,false,single)) : null
       });
@@ -66,12 +68,20 @@ def project_heads(cards):
         baseline = card.get('baseline') or {}
         delta = (target.get('frame_attribution_difference') or info.get('frame_attribution_difference')
                  or (card.get('difference_investigation') or {}).get('frame_attribution_difference'))
+        baseline_ledger=baseline.get('frame_attribution') or (baseline.get('frame_information') or {}).get('frame_attribution')
         data = dict(target=dict(frame_attribution=ledger, frame_attribution_difference=delta,
                                 frame_local_observation=target.get('frame_local_observation'),
                                 analysis_results=target.get('analysis_results')),
-                    baseline=dict(frame_attribution=baseline.get('frame_attribution') or
-                                  (baseline.get('frame_information') or {}).get('frame_attribution')),
+                    baseline=dict(frame_attribution=baseline_ledger),
                     baseline_match=card.get('baseline_match'), difference_results=card.get('difference_results'))
+        if (baseline_ledger or {}).get('trace_truncation'):
+            data['baseline'].update(analysis_results=baseline.get('analysis_results'),
+                                    frame_local_observation=baseline.get('frame_local_observation'))
         # Include the same worker evidence, sparse work and cause details as the offline card.
         projected = project_frame_fields(data)
-        card['ledger_heads'] = json.loads(select(json.dumps(projected, ensure_ascii=False, separators=(',', ':'))))
+        heads = json.loads(select(json.dumps(projected, ensure_ascii=False, separators=(',', ':'))))
+        if head := heads.pop('baseline', None):
+            baseline['root_cause'] = head['label']
+        if ledger.get('trace_truncation') and heads['single']:
+            target['root_cause'] = heads['single']['label']
+        card['ledger_heads'] = heads

@@ -170,7 +170,9 @@ def displayed_frame_problem(frame):
     if 'ledger_heads' in frame:
         match=frame.get('baseline_match') or {}
         heads=frame['ledger_heads']
-        if (heads['single'] or {}).get('mechanism')=='trace_truncated':
+        target=frame.get('target') or {}
+        delta=target.get('frame_attribution_difference') or (target.get('frame_information') or {}).get('frame_attribution_difference') or {}
+        if delta.get('status')=='trace_truncated' or (heads['single'] or {}).get('mechanism')=='trace_truncated':
             return _ledger_problem(heads['single'])
         paired=match.get('matched') or match.get('reference_only') or heads['difference']
         return _ledger_problem(heads['difference' if paired else 'single'])

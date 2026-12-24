@@ -1724,8 +1724,10 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     const data=frame?.[key]||frame?.frame_information?.[key];
     if(!data?.totals_us||!data.breakdown_us||(delta&&data.status!=='measured'))return null;
     const cut=data.trace_truncation;
-    if(cut&&!fullLedger)return [{...cut,levels:[cut.root_cause],attribution_group:cut.root_cause_id,impact_us:null}];
-      const labels={...frameCostLabels(),
+    // Older ledgers include the capture gap in missing state time.
+    if(cut&&data.totals_us.trace_truncated==null&&!fullLedger)
+      return [{...cut,levels:[cut.root_cause],attribution_group:cut.root_cause_id,impact_us:null}];
+    const labels={...frameCostLabels(),
       main:'主线程',render:'渲染线程',ipa_limit:'IPA 限频',thermal_limit:'温控频率上限限制',other_limit:'限频',
       frequency_ramp:'提频慢',sustained_low:'持续低频运行',other_frequency:'其他频率损失',
       cluster:'核簇供给损失',lower_capacity:'其他核簇供给损失',
@@ -1775,6 +1777,11 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
       for(const key of [...dispatch,'other_limit','power_limit','frequency_unknown','lower_capacity'])subtypes.add(key);
     }
     for(const [group,total] of Object.entries(data.totals_us)){
+      if(group==='trace_truncated'){
+        rows.push({...cut,levels:[cut.root_cause],attribution_group:group,impact_us:total,
+          details:cut.evidence,traceBinding:{part:'missing'}});
+        continue;
+      }
       let parts=Object.entries(data.breakdown_us[group]||{}).filter(([,time])=>time);
       const functions=group==='load'?(delta?data.function_changes:data.functions)||[]:[];
       const locks=group==='lock'?(delta?data.lock_changes:data.lock_groups):null;
@@ -2178,6 +2185,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     // neither fill vacant TOP slots nor suppress unresolved regressions.
     const regression=delta||newFrame;
     const candidates=rows.filter(row=>!row.frame_entry&&!row.missingWaitDetail&&
+      !(cut&&row.attribution_group==='unresolved'&&row.traceBinding.part!=='running_unscaled')&&
       (!regression||(!stateOnlyDifference(row)&&row.impact_us>0&&row.impact_us>=minimum)));
     // A pending cause is a fallback for this panel, across all headings.
     // A known limit with an unknown source remains classified.
@@ -2191,7 +2199,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         return worker?.thread_id>0&&worker.waiting_thread_id>0&&!row.state_supplement;
       return row===unscaled||!/(?:原因|根因)待确认$/.test(row.levels[row.levels.length-1]);
     });
-    let eligible=classified.filter(row=>row.impact_us>=minimum);
+    let eligible=classified.filter(row=>row.impact_us>=minimum||row.attribution_group==='trace_truncated');
     if(!eligible.length&&!regression){
       const pending=candidates.filter(row=>row.impact_us>=minimum).sort((a,b)=>b.impact_us-a.impact_us);
       const threshold='帧长的 5%（'+measured(minimum)+'）';
@@ -2216,7 +2224,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     // Rank on the exclusive ledger only. A broader finding supplies context once.
     const shown=new Set();
     const annotated=new Set();
-    return eligible.slice(0,5).map(candidate=>{
+    // A short capture gap remains visible even after five larger findings.
+    return eligible.filter((row,i)=>i<5||row.attribution_group==='trace_truncated').map(candidate=>{
       let {source,parent,...row}=candidate;
       row.amount=duration(row.impact_us)+(row.share==null?'':' · '+(row.share/100).toFixed(2)+'%');
       // Historical ledgers retain the unscaled total without a function split.
@@ -2458,7 +2467,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         ?card&&['measured','new_frame'].includes(framePairAttribution(card)?.status)&&displayedFrameRows(card)
         :frameAttributionRows(card?.target);
       if(!rows){missing++;continue;}
-      if(rows[0]?.root_cause_id==='trace_truncated'){truncated++;continue;}
+      if(rows[0]?.root_cause_id==='trace_truncated'&&rows[0].impact_us==null){truncated++;continue;}
       for(const row of rows){
         const [category,...path]=row.levels;
         const name=path.join('·')||category;
@@ -2984,7 +2993,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       if(seen.has(key))return false;
       seen.add(key);
       return true;
-    }).slice(0,5):[];
+    }).filter((row,i)=>i<5||row.attribution_group==='trace_truncated'):[];
     if(!rows.length&&!summary)return "";
     const facts=Array.isArray(evidenceFacts)?evidenceFacts:[];
     const usedFacts=new Set();
@@ -3102,7 +3111,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     return `<details class="frame-key-evidence" open><summary>关键证据 · ${esc(frameDisplayName(i,0))}</summary><p class="muted">仅展示直接支撑当前结论的核心函数、线程或文件；完整明细请打开 Trace 查看。累计统计不表示阶段先后顺序或唤醒关系。</p>${factDiff}${i.baseline_match?.matched?'<p class="muted">函数、文件按名称／路径对应；线程按唯一同名统计项对应，不证明因果关系。同名不唯一、未提供或未对应的值不计算差值。</p>':""}${(i.baseline_match?.matched?[]:facts).map(f=>`<div class="evidence-fact"><span class="muted">根因 ${esc(f.rank??"")} · 支撑数据</span>${Array.isArray(f.functions)&&f.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${f.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.blockers)&&f.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞主线程的线程</th><th>阻塞时长</th><th>Running</th><th>Runnable</th><th>Sleep</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${f.blockers.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.sleep_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(f.io_file)&&f.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${f.io_file.slice(0,5).map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(f.high_load_threads)&&f.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th><th>等效大核运行时长</th></tr></thead><tbody>${f.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}</div>`).join('')}</details>`;
   }
   function targetFrameAnalysis(target, title, evidence, attribution=frameAttributionRows(target)){
-    if(attribution?.[0]?.root_cause_id==='trace_truncated'){
+    if(attribution?.[0]?.root_cause_id==='trace_truncated'&&attribution[0].impact_us==null){
       const cut=attribution[0];
       return `<div class="analysis-result-group"><div class="analysis-result-group-title">${esc(title.replace('根因','证据'))}</div><strong>${esc(cut.root_cause)}</strong><p class="analysis-result-evidence">${esc(cut.evidence)}</p></div>`;
     }

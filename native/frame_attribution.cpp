@@ -21,7 +21,10 @@
 #include <cctype>
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
+#include <limits>
 #include <set>
+#include <sstream>
 
 namespace perfsage::unit {
 namespace {
@@ -1285,7 +1288,16 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         }
     };
     auto& main=owners.at(scope.tid);
-    visit_states(store,scope.tid,scope.start_ns,scope.end_ns,[&](const facts::State* state,I a,I b){
+    // Only the source extent bounds the observed part. A thread or a detail
+    // window may have shorter coverage even when the capture is complete.
+    I start=scope.start_ns,end=scope.end_ns;
+    const I first=store.first,last=store.last;
+    const I limit=last<=std::numeric_limits<I>::max()-1000?last+1000:last;
+    if(first>=0&&last>=first) {
+        start=std::clamp(first,scope.start_ns,scope.end_ns);
+        end=std::clamp(limit,scope.start_ns,scope.end_ns);
+    }
+    visit_states(store,scope.tid,start,end,[&](const facts::State* state,I a,I b){
         book.poll();
         if(!joint.ready||!state||state->kind!=3){own(main,state,a,b);return;}
         const auto delegate=[&](I tid,I l,I r){
@@ -1640,7 +1652,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             {"kind",get(domain,"reference_kind")},{"scale",scale}});
     }
     const auto& investigation=get(finding,"sleep_investigation");
-    const I threshold=scoped_impact_threshold(scope)/1000;
+    const I threshold=start<end?scoped_impact_threshold(start,end,startup_impact(scope))/1000:0;
     // Preserve the paths for eligible single-frame rows, including individual
     // members of pooled workers. The report selects the final displayed ranks.
     std::set<Branch> preview_workers;
@@ -1743,6 +1755,28 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         {"totals_us",std::move(totals)},{"breakdown_us",std::move(parts)},{"blockers",std::move(workers)},
         {"io_details",std::move(io_details)},{"preemptors",std::move(switches)},{"priority_boundary_uncertain_us",book.crossing},
         {"truncated_segments",book.truncated},{"joint",joint.ready},{"observed_renderer",observed}};
+    if(start!=scope.start_ns||end!=scope.end_ns) {
+        const I before=start-scope.start_ns,after=scope.end_ns-end;
+        const I head_us=start/1000-scope.start_ns/1000,tail_us=scope.end_ns/1000-end/1000;
+        std::ostringstream detail;
+        detail<<std::fixed<<std::setprecision(3);
+        auto& ranges=ledger["trace_ranges_us"].items();
+        if(before) {
+            detail<<"帧头缺失 "<<before/1e6<<" ms";
+            ranges.emplace_back(Array{"trace_truncated","missing",scope.tid,scope.start_ns/1000,start/1000});
+        }
+        if(after) {
+            detail<<(before?"，":"")<<"帧尾缺失 "<<after/1e6<<" ms";
+            ranges.emplace_back(Array{"trace_truncated","missing",scope.tid,end/1000,scope.end_ns/1000});
+        }
+        detail<<"。缺失时段无法归因，其余结论仅依据采集到的记录。";
+        ledger["totals_us"]["trace_truncated"]=head_us+tail_us;
+        ledger["breakdown_us"]["trace_truncated"]=Object{{"before",head_us},{"after",tail_us}};
+        ledger["trace_truncation"]=Object{{"trace_start_ns",first},{"trace_end_ns",limit},
+            {"missing_before_ns",before},{"missing_after_ns",after},{"impact_duration_ns",before+after},
+            {"root_cause","Trace 截断"},{"root_cause_id","trace_truncated"},
+            {"status","insufficient"},{"causal_claim",false},{"evidence",detail.str()}};
+    }
     if(!unexpanded_load.empty())ledger["unexpanded_load_us"]=amounts(unexpanded_load);
     if(!unscaled.empty())ledger["unscaled_running_us"]=amounts(unscaled);
     return ledger;

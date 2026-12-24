@@ -147,17 +147,18 @@ def target_frame_balance(plan, flow):
         inside = any(lo <= row['start_ns'] < row['end_ns'] <= hi for lo, hi in ranges[sid])
         primary = next(iter(row.get('conclusions') or ()), {})
         local = metrics.get('frame_local_observation') or {}
+        head = metrics.get('single_head') or {}
         native = metrics.get('frame_attribution') or {}
         amounts = sorted((native.get('totals_us') or {}).items(), key=lambda item: -item[1])
-        cost_labels = dict(labels, unresolved='未归因时段') if native.get('trace_truncation') else labels
+        cost_labels = dict(labels, unresolved='未归因时段', trace_truncated='Trace 截断') if native.get('trace_truncation') else labels
         costs = '，'.join(f'{cost_labels[key]} {us/1000:.3f} ms' for key, us in amounts if us and key in cost_labels)
         execution = plan.sources.get(sid, {}).get('test_case_execution_id') or (row.get('scope') or {}).get('test_case_execution_id')
         frames.append(dict(observation_id=identity, execution_id=execution,
             target=metrics.get('vsync_id'), duration_ms=metrics.get('frame_duration_ms'), inside=inside,
             status=status, baseline=base.get('vsync_id') if paired else None,
             baseline_ms=base.get('frame_duration_ms') if paired else None,
-            cause=local.get('root_cause') or metrics.get('root_cause') or primary.get('root_cause') or '原因待确认',
-                           evidence=(local or primary).get('evidence') or '', costs=costs,
+            cause=head.get('label') or local.get('root_cause') or metrics.get('root_cause') or primary.get('root_cause') or '原因待确认',
+                           evidence=(head or local or primary).get('evidence') or '', costs=costs,
                            groups={c['root_group_ref']:c['root_cause'] for c in row.get('conclusions', ())
                                    if c.get('root_group_ref') and c.get('root_cause')},
                            **frame_ledger_evidence(row, paired)))
@@ -239,7 +240,10 @@ def aligned_operation_statistics(row, evidence, document):
     for (platform, domain), targets in sorted(groups.items(), key=lambda item:str(item[0])):
         label = escape(platforms.get(platform, platform or '')+' '+(domain or '').upper())
         sections.append(f'<h4>目标丢帧单帧根因统计 · {label} · {len(targets)} 帧</h4>')
-        sections.append('<p>按目标单帧展示的根因统计，每帧最多 5 项，单项影响至少占帧长的 5%。同一根因在同一帧只计一次，帧均按该根因影响的帧数计算。</p>')
+        if any('trace_truncated' in (f.get('target_totals_us') or {}) for f in targets):
+            sections.append('<p>按单帧影响时长取前 5 项。Trace 截断按帧头和帧尾缺失时长之和统计，排在前 5 项之外也会列出。其余根因按帧内已采集时长的 5% 筛选。同一根因在同一帧只计一次，帧均按该根因影响的帧数计算。</p>')
+        else:
+            sections.append('<p>按目标单帧展示的根因统计，每帧最多 5 项，单项影响至少占帧长的 5%。同一根因在同一帧只计一次，帧均按该根因影响的帧数计算。</p>')
         sections.append(_ledger_table(targets,'target'))
         sample = [f for f in targets if f.get('frame_attribution_difference')]
         net = sum(f['frame_attribution_difference']['duration_us'] for f in sample)

@@ -96,7 +96,11 @@ def test_frame_capture_bounds(tmp_path, platform, format, before, after):
     cut = ledger['trace_truncation']
     assert (cut['trace_start_ns'], cut['trace_end_ns']) == (1_000_000_000, 1_110_001_000)
     assert (cut['missing_before_ns'], cut['missing_after_ns']) == (before, after)
-    assert ledger['breakdown_us']['unresolved']['missing'] == (before + after) // 1000 + 1
+    assert cut['impact_duration_ns'] == before + after
+    assert ledger['totals_us']['trace_truncated'] == (before + after) // 1000
+    assert ledger['breakdown_us']['unresolved']['missing'] == 1
+    assert sum(ledger['totals_us'].values()) == ledger['duration_us']
+    assert sum(r[4]-r[3] for r in ledger['trace_ranges_us'] if r[0]=='trace_truncated') == (before+after)//1000
 
 
 @pytest.mark.parametrize('side', ['target', 'baseline'])
@@ -108,9 +112,10 @@ def test_truncated_frame_publication(tmp_path, monkeypatch, side):
     try:
         card, = data['frame']['items']
         frame = card['target'] if side == 'target' else data['frame']['baseline_items'][0]['target']
-        title = 'Trace 截断，帧证据不完整'
+        title = 'Trace 截断'
         assert frame['root_cause'] == title
         assert frame['analysis_results'][0]['root_cause'] == title
+        assert frame['analysis_results'][0]['impact_duration_ms'] == 100
         assert '帧头缺失 100.000 ms' in frame['analysis_results'][0]['evidence']
         assert all('原因待确认' not in r['root_cause'] for r in frame['analysis_results'])
         if side == 'target':
@@ -118,6 +123,25 @@ def test_truncated_frame_publication(tmp_path, monkeypatch, side):
             assert not card.get('difference_results')
         counts = next(r for r in data['overview']['root_cause_distribution'] if r['root_cause'] == title)
         assert counts['affected_frames' if side == 'target' else 'baseline_count'] == 1
+    finally:
+        result['findings'].close()
+
+
+@pytest.mark.parametrize('gap_ms', [2, 30])
+def test_truncated_frame_keeps_observed_io(tmp_path, monkeypatch, gap_ms):
+    monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS', str(tmp_path / 'markers.sqlite'))
+    ctx = external_context(tmp_path, 'text_ftrace', False, True, io_ns=4_000_000)
+    ctx.manifest['metrics'][0]['locations'][0]['start'] -= gap_ms * 1_000_000
+    result, data = publish_html(ctx)
+    try:
+        target = data['frame']['items'][0]['target']
+        causes = target['analysis_results']
+        ids = [r.get('root_cause_id') for r in causes]
+        assert ids.count('trace_truncated') == 1
+        assert (ids.index('trace_truncated') < ids.index('io_blocking')) == (gap_ms > 16)
+        ledger = target['frame_information']['frame_attribution']
+        assert ledger['totals_us']['io'] == 16_000
+        assert ledger['totals_us']['trace_truncated'] == gap_ms * 1000
     finally:
         result['findings'].close()
 
