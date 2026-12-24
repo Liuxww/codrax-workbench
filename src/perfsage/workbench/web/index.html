@@ -106,16 +106,13 @@
         </section>
 
         <section id="tab-cluster" hidden aria-label="集群监控">
-          <div class="workshop-bar">
-            <h2>资源工坊</h2>
-            <span id="studio-time"></span>
-            <a href="#studio-orders">在办任务</a><a href="#studio-work">工作区</a><a id="studio-rest-link" href="#studio-rest" hidden>休息区</a>
-            <a href="#cluster-machines">计算节点</a>
-          </div>
           <div id="studio">
             <div class="studio-head">
               <div><strong>工作台 Agent</strong><span id="studio-assistant">正在读取…</span><small>仅查看</small></div>
-              <a href="#cluster-machines"><strong>计算节点</strong><span id="studio-servers">正在读取…</span></a>
+              <div>
+                <span id="studio-time"></span>
+                <a href="#studio-orders">在办任务</a><a href="#studio-work">工作区</a><a id="studio-rest-link" href="#studio-rest" hidden>休息区</a>
+              </div>
             </div>
             <div class="studio-hall">
             <svg class="studio-floor" aria-hidden="true" width="100%" height="100%">
@@ -181,12 +178,6 @@
                   <path fill="#874a46" d="M-9-12H9v4H7v9H-7v-9h-2z"/><path fill="#f29054" d="M-8-11H8v3H-8zm3 4h7v6h-7z"/>
                   <path fill="#296451" d="M-1-12h-6v-4h-5v-7h8v5h3v-12h4v11h3v-5h7v7H9v5z"/>
                   <path fill="#88be61" d="M-11-22h6v4h-6zm8-8h6v7h-6zm10 7h5v4H7z"/>
-                </g>
-                <g id="studio-rack">
-                  <path fill="#263647" d="M0 0h33v56H0z"/><path fill="#b9d4d8" d="M1 1h31v5H1z"/>
-                  <path stroke="#587488" stroke-width="5" d="M4 12h25M4 19h25M4 26h25M4 33h25M4 40h25"/>
-                  <path stroke="currentColor" stroke-width="2" d="M24 12h3m-3 7h3m-3 7h3m-3 7h3m-3 7h3M5 50h23"/>
-                  <path fill="currentColor" d="M11-4h11v5H11z"/>
                 </g>
                 <g id="studio-bot">
                   <path fill="#21384b" d="M-12 7h24v17h-24z"/><path fill="var(--shell)" d="M-9 11H9v12H-9z"/>
@@ -258,7 +249,6 @@
               <use href="#studio-lamp" x="181"/><use href="#studio-lamp" x="298"/>
               <use href="#studio-pot" x="29" y="120"/><use href="#studio-pot" x="191" y="93"/>
               <use href="#studio-pot" x="286" y="93"/><use href="#studio-pot" x="452" y="122"/>
-              <g id="studio-racks" transform="translate(152 36) scale(.68)"></g>
               <path fill="#64718c" d="M69 63h342v4H69z"/><path fill="#faf8f1" d="M69 62h342v2H69z"/>
               <g transform="translate(0 62)">
                 <g id="studio-cat">
@@ -333,12 +323,6 @@
             </div>
           </div>
           <p class="speed-help">关闭后停止接收新调查，进行中的调查结束后移入休息区。开启后可继续接收待执行的调查。分析速度按实际调用统计，最近一次的速度不计作当前集群吞吐量。</p>
-          <h2 id="cluster-machines">计算节点</h2>
-          <p id="cluster-status" role="status">正在读取集群状态…</p>
-          <div id="cluster-summary" class="cluster-summary"></div>
-          <p class="muted">Worker 为调度额度占用，不等同于 CPU 使用率。网络收发为整机实测吞吐，包含该机器其他流量；失联节点仍可能保留资源，不能当作空闲。</p>
-          <div id="cluster-nodes" class="cluster-nodes"></div>
-          <div class="row"><button id="cluster-prev" type="button" disabled>上一页</button><button id="cluster-next" type="button" disabled>下一页</button></div>
         </section>
         <section id="tab-datasets" hidden>
           <div class="panel">

@@ -80,11 +80,7 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 
 /* Shared pixel workshop. Only the illustration responds to the local light. */
 #tab-cluster{min-width:0;container-type:inline-size;font-variant-numeric:tabular-nums}
-.workshop-bar,.studio-head,#studio-work,.storage-caption{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
-.workshop-bar{margin-bottom:12px;font-size:12px}
-.workshop-bar a{color:#514a7b;text-decoration:none}
-.workshop-bar a:hover{text-decoration:underline}
-#studio-time{color:#71717a;margin-right:auto}
+.studio-head,#studio-work,.storage-caption{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
 #studio{
  --sky:#99e1f2;--leaves:#9bc765;--trees:#427b62;--cloud:#fff7d9;--sun:#fff3af;--beam:.28;--stars:0;
  --bulb:#ffe9a4;--glow:.08;--shade:transparent;--floor:#e3e6ee;--slate:#45526d;--plate:#394259;--indigo:#494f9c;--beamwood:#94a0b9;
@@ -94,11 +90,10 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 #studio[data-light=dusk]{--sky:#ffac85;--leaves:#966964;--trees:#595273;--cloud:#ffe5ac;--sun:#ffb050;--beam:.32;--glow:.36;--shade:#77386120}
 #studio[data-light=night]{--sky:#304675;--leaves:#375672;--trees:#283f57;--cloud:#53649a;--stars:1;--beam:0;--bulb:#ffffd7;--glow:.5;--shade:#111e4c70}
 .studio-head{background:#fff;color:var(--ink);justify-content:space-between;padding:9px 14px;font-size:12px}
-.studio-head>div,.studio-head>a{display:flex;align-items:center;gap:3px 9px;flex-wrap:wrap;color:inherit}
+.studio-head>div{display:flex;align-items:center;gap:3px 9px;flex-wrap:wrap;color:inherit}
 .studio-head strong:before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:#c9a2ff}
-.studio-head a strong:before{background:#8bd7dc}
 .studio-head span,.studio-head small{color:#526072}
-.studio-head a{text-decoration:none}
+.studio-head a{color:var(--indigo);text-decoration:none}
 .studio-head a:hover{text-decoration:underline}
 .studio-room,.slot-desk svg{display:block;width:100%;shape-rendering:crispEdges}
 .studio-hall{--side:clamp(246px,25%,312px);position:relative;isolation:isolate;display:grid;grid-template-columns:minmax(0,1fr) var(--side);align-content:start;align-items:start;background:var(--floor);border-inline:6px solid var(--slate)}
@@ -266,8 +261,6 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
   .studio-roles{width:97%;margin-top:1%}
   .studio-roles>div{font-size:11px}
   .studio-head{gap:5px;padding:7px 10px}
-  .studio-head>div,.studio-head>a{max-width:48%}
-  .studio-head>a{justify-content:flex-end;text-align:right}
   .slot-item{flex-basis:clamp(115px,32%,155px)}
   #studio .slot-item :is(strong,.slot-dispatch){padding-inline:4px;font-size:11px}
   #studio .slot-desk{padding-top:12px}
@@ -440,12 +433,6 @@ body:has(#workspace:not([hidden]))>.account-menu .account-actions{bottom:calc(10
 .analysis-dialog form input:not([type=checkbox]),.analysis-dialog form select{border-radius:8px}
 .analysis-dialog header button{flex:none;border-radius:9px;min-width:40px;min-height:36px}
 .job-creation-choices{margin:18px 0;padding:16px;border:1px solid #e7e7e7;border-radius:14px;background:#fafafa}
-.cluster-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px;margin:22px 0}
-.cluster-stat,.cluster-node{border:1px solid #e8e8e8;border-radius:18px;background:#fff;padding:20px}
-.cluster-stat span{display:block;color:#737373;font-size:12px}.cluster-stat strong{display:block;font-size:28px;margin-top:8px}
-.cluster-nodes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,370px),1fr));gap:16px;margin:20px 0}
-.cluster-node-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.cluster-node h2{font-size:16px;margin:0;overflow-wrap:anywhere}
-.cluster-state{font-size:12px;background:#f2f2f2;border-radius:999px;padding:6px 10px;white-space:nowrap}.cluster-node p,.cluster-node li{font-size:13px;line-height:1.7;overflow-wrap:anywhere}.cluster-node progress{width:100%;accent-color:#222}.cluster-node ul{padding-left:18px}
 .job-creation-choices h4{margin:0 0 12px;font-size:13px;font-weight:600}
 .case-selection-field{min-width:0}.case-field-label{display:block;color:#444;font-size:14px;font-weight:500;margin-bottom:8px}
 #analysis-test-case[hidden]{display:none!important}

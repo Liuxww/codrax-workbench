@@ -7583,7 +7583,7 @@ target_admission 使用 target-demand/2 并由 analysis fingerprint 引用该常
 
 ## 统一监控与效率口径（2026-10-15）
 
-控制台只保留“集群监控”入口，内部区分整体效率、计算节点、Agent 状态三部分。旧 Agent 导航意图转向该页，不再保留重复页面；Agent 调用速度与集群计算吞吐分别展示，不相加。缺少实测时不显示默认分析速度。
+控制台只保留“集群监控”入口。页面展示 Agent 状态、在办任务和存储余量，任务板可展开查看效率指标。旧 Agent 导航意图转向该页，不再保留重复页面；Agent 调用速度与集群计算吞吐分别展示，不相加。缺少实测时不显示默认分析速度。
 
 GET /cluster/performance 同样需要登录。console 指标仅覆盖 kind=analysis 的任务：按最终 attempt.finished 的最近一小时统计完成／部分成功／失败／取消，排除数据接入和未完成时间的历史记录；每个任务只按当前最终 attempt 计一次。完成任务平均执行耗时包含该任务已结束重试的执行时间，不包含排队。窗口内缺少耗时样本时，last_completed_execution 提供最近一次已完成分析的实测执行耗时和完成时间，单独展示。该统计不读取报告或遍历进度目录。attempts_finished 索引在现有部署初始化阶段安装，不在监控请求中创建索引。
 
@@ -7593,7 +7593,7 @@ runtime_unit_timing 与 claim／commit 同事务登记，成功提交仅产生�
 
 Trace 处理速率尚未接入完整可信计数，trace_per_hour=null，前端在效率说明中标明未采集；单元可能包含多份 Trace，任务规模不同，不允许以任务数、工作单元数或 Agent 调用数换算 Trace/h、预计版本完成时间或实际加速比。已知差异不影响确定性分析结果、统计口径或缓存版本。
 
-### 资源工坊
+### 集群监控页面
 
 鸿蒙、卓易通和安卓共用这套运行监控。工坊不参与 Trace 分析、任务派发决策或运行结果认定。
 
@@ -7628,7 +7628,7 @@ ClusterMonitorPort.snapshot(after,limit) 返回有界节点分页、注册／在
 
 runtime_node_heartbeat 与调度 node／grant 分离：仅登记节点时显示 unknown；NodeHeartbeat 在真实 Temporal Worker 运行上下文中约十秒上报一次，超过四十五秒显示 offline，隔离优先，心跳不能解除隔离。CPU／整机内存／网络收发与预约额度明确分开，网络包括同机其他流量，不等于 Trace 传输速度；首个速率样本或采集失败显示未采集，不能填零。遥测失败不阻止存活心跳。失联或租约过期仍保留未释放资源，需原停止证明流程处置。
 
-GET /api/workbench/v1/cluster/nodes 需要登录，参数 limit=1..100、after 最多 256 字符。响应不包含请求配置、对象引用、凭据或原始路径。控制台左侧独立集群监控页，按当前分页自动刷新，失败标示过期，不把旧遥测当新值。未接入明确 configured=false，不伪造本机计算节点或将 Agent 槽位混为节点。
+GET /api/workbench/v1/cluster/nodes 需要登录，参数 limit=1..100、after 最多 256 字符。响应不包含请求配置、对象引用、凭据或原始路径。集群监控页面不再展示计算节点，也不再轮询此接口。未接入明确 configured=false，不伪造本机计算节点或将 Agent 槽位混为节点。
 
 集群监控的 Agent 卡片通过 GET /api/workbench/v1/codrax/slots 读取 `dispatch_enabled`。已配置且启用的槽位可通过 PUT /api/workbench/v1/codrax/slots/{slot_id}/dispatch 修改该状态，请求体包含布尔字段 `enabled`，沿用共享工作台的登录与 CSRF 校验。开关按现有容量身份共享，同一可执行文件的别名默认同开同关。状态保存在工作台共享容量目录，供控制台和使用该目录的工作进程读取。
 

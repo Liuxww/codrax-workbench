@@ -1288,7 +1288,7 @@ for(const preview of [true,false]) {
     } catch(error) {$('cleanup-result').textContent=error.message;}
   }));
 }
-let clusterCursor='',clusterNext=null,clusterPages=[],clusterPending=false,clusterPerformancePending=false;
+let clusterPerformancePending=false;
 let storageReadAt=0,storageGeneration;
 // Scenery only. Choose a new destination at the end of a trip, never on each poll or frame.
 $('studio-cat').addEventListener('animationiteration',event=>{
@@ -1324,7 +1324,7 @@ function studioLighting(hour) {
 function refreshCluster(generation=state.generation,poll=false) {
   studioLighting(new Date().getHours());
   if(!poll || storageGeneration!==generation || Date.now()-storageReadAt>=60000) loadStudioStorage(generation);
-  return Promise.all([loadClusterNodes(generation,poll),loadClusterPerformance(generation,poll),loadCodraxSlots(generation,poll)]);
+  return Promise.all([loadClusterPerformance(generation,poll),loadCodraxSlots(generation,poll)]);
 }
 async function loadStudioStorage(generation) {
   if(storageGeneration!==generation) $('studio-storage').replaceChildren();
@@ -1454,61 +1454,6 @@ function clusterBytes(value) {
   if(value>=1099511627776) return (value/1099511627776).toFixed(2)+' TiB';
   return value>=1073741824?`${(value/1073741824).toFixed(1)} GiB`:value>=1048576?`${(value/1048576).toFixed(1)} MiB`:`${(value/1024).toFixed(1)} KiB`;
 }
-async function loadClusterNodes(generation=state.generation,poll=false) {
-  if(clusterPending) return;clusterPending=true;
-  try {
-    const path=`/cluster/nodes?after=${encodeURIComponent(clusterCursor)}&limit=50`;
-    const result=poll?(await pollRead(path)).body:await request(path);
-    if(generation!==state.generation) return;
-    const box=$('cluster-nodes');box.replaceChildren();$('cluster-summary').replaceChildren();
-    clusterNext=result.next_cursor;
-    $('cluster-prev').disabled=!clusterPages.length;$('cluster-next').disabled=!clusterNext;
-    const racks=$('studio-racks');
-    racks.replaceChildren();
-    if(!result.configured) {
-      $('studio-servers').textContent='尚未接入';
-      $('cluster-status').textContent='尚未接入集群控制面。接入后将在这里显示真实节点，不以本机 Agent 槽位替代。';return;
-    }
-    const summary=result.summary;
-    $('studio-servers').textContent=summary.online+' / '+summary.total+' 在线 · '+summary.quarantined+' 隔离 · 本页 '+result.items.length+' 台';
-    const count=result.items.length,columns=Math.max(1,Math.min(count,Math.ceil(Math.sqrt(count*2.6))));
-    const scale=Math.min(1,126/(columns*38),72/(Math.ceil(count/columns)*64));
-    result.items.forEach((item,index)=>{
-      const x=369+(index%columns-columns/2)*38*scale;
-      const y=106-(Math.ceil(count/columns)-Math.floor(index/columns))*64*scale;
-      const rack=workshopSvg('use',{href:'#studio-rack',transform:'translate('+x+' '+y+') scale('+scale+')',
-        color:({busy:'#64fac0',idle:'#9dd8ff',offline:'#ff7563',quarantined:'#ffd360'})[item.status] || '#c6c6c6'});
-      const title=workshopSvg('title',{});title.textContent=item.node_id;rack.append(title);racks.append(rack);
-    });
-    $('cluster-status').textContent=`状态自动刷新 · 节点约 10 秒上报一次 · 更新于 ${new Date(result.checked_at*1000).toLocaleTimeString('zh-CN')}`;
-    for(const [title,value] of [['已注册节点',summary.total],['在线节点',summary.online],['已隔离节点',summary.quarantined],['注册 Worker 总额',summary.workers_total]]) {
-      const card=node('div',undefined,'cluster-stat');card.append(node('span',title),node('strong',String(value)));$('cluster-summary').append(card);
-    }
-    const names={idle:'在线 · 空闲',busy:'在线 · 计算中',offline:'心跳超时',quarantined:'已隔离',unknown:'状态未知'};
-    for(const item of result.items) {
-      const card=node('article',undefined,'cluster-node'),heading=node('div',undefined,'cluster-node-heading');
-      heading.append(node('h2',item.node_id),node('span',names[item.status]||'状态未知','cluster-state'));card.append(heading);
-      const online=['idle','busy'].includes(item.status),metrics=online?item.metrics:{};
-      card.append(node('p',`Worker ${item.workers_reserved} / ${item.workers_total} · ${item.hold_count} 份资源持有记录`));
-      const meter=node('progress');meter.max=Math.max(1,item.workers_total);meter.value=item.workers_reserved;meter.setAttribute('aria-label','Worker 占用');card.append(meter);
-      card.append(node('p',`CPU ${typeof metrics.cpu_percent==='number'?metrics.cpu_percent.toFixed(1)+'%':'未采集'} · 整机内存 ${clusterBytes(metrics.memory_used)} / ${clusterBytes(metrics.memory_total)}`));
-      card.append(node('p',`网络接收 ${clusterBytes(metrics.network_rx_bps)}/s · 发送 ${clusterBytes(metrics.network_tx_bps)}/s`));
-      card.append(node('p',`预约内存 ${clusterBytes(item.memory_reserved)} · 待释放本地存储 ${clusterBytes(item.storage_reserved)}`,'muted'));
-      card.append(node('p',item.last_seen?`最后心跳 ${new Date(item.last_seen*1000).toLocaleString('zh-CN')}`:'尚无心跳','muted'));
-      if(item.work.length) {
-        const list=node('ul');for(const work of item.work) list.append(node('li',`${work.task_id} · ${stageLabels[work.stage]||({'trace-analysis':'Trace 分析','result-assembly':'汇总报告','frame-deepening':'深入调查'})[work.stage]||'计算任务'}${work.lease_expired?' · 租约过期待恢复':''}${!work.workers?' · 等待资源释放':''}`));card.append(list);
-      }
-      box.append(card);
-    }
-    if(!result.items.length) box.append(node('p','暂无已注册计算节点。'));
-  } catch(error) {if(generation===state.generation) {
-    $('studio-racks').replaceChildren();$('studio-servers').textContent='读取失败';
-    $('cluster-status').textContent='集群状态读取失败，当前展示可能已过期。';
-  }}
-  finally {clusterPending=false;}
-}
-$('cluster-next').addEventListener('click',()=>{if(clusterNext&&!clusterPending){clusterPages.push(clusterCursor);clusterCursor=clusterNext;loadClusterNodes();}});
-$('cluster-prev').addEventListener('click',()=>{if(clusterPages.length&&!clusterPending){clusterCursor=clusterPages.pop();loadClusterNodes();}});
 function studioSlot(slot,generation,expanded) {
   const independent=slot.status==='discovered';
   const visual=independent?({running:'busy',idle:'idle'}[slot.runtime_status] || 'unknown'):slot.status;

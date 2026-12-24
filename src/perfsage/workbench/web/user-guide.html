@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="guide-source-sha256" content="91303502f6778f0eb2c68fdfe8d74d6573d7d4b87e5643f51920518d139f005c">
+<meta name="guide-source-sha256" content="84ed8c749c69190d903391042cfe6df297992d56e1f01a235627cf221d8baeba">
 <title>codrax workbench 使用手册</title>
 <link rel="icon" href="/web/codrax.svg" type="image/svg+xml">
 <style>
@@ -15,7 +15,7 @@ code{font-size:.92em;background:#f1f4f7;border-radius:4px;padding:2px 5px}pre{ov
 </style>
 </head>
 <body><header><div class="header-inner"><strong>workbench / 使用指南</strong><a href="/" target="_blank" rel="noopener">返回控制台 ↗</a></div></header>
-<div class="guide-layout"><aside class="guide-nav"><p>本页目录</p><nav aria-label="手册目录"><a href="#section">用一句话发起分析</a><a href="#section-7">登录控制台</a><a href="#section-8">从对话中创建一个分析任务</a><a href="#section-9">对话支持的控制台操作</a><a href="#section-12">使用页面选择和接入数据</a><a href="#section-16">在配置弹窗中选择分析选项</a><a href="#excel">使用 Excel 分析指定时间窗</a><a href="#section-22">预约执行</a><a href="#section-23">查看任务和报告</a><a href="#section-28">取消 恢复和重新分析</a><a href="#section-29">使用统计图表</a><a href="#section-30">管理会话和历史结果</a><a href="#section-33">遇到提示时怎么办</a><a href="#section-34">补充说明</a></nav></aside>
+<div class="guide-layout"><aside class="guide-nav"><p>本页目录</p><nav aria-label="手册目录"><a href="#section">用一句话发起分析</a><a href="#section-7">登录控制台</a><a href="#section-8">从对话中创建一个分析任务</a><a href="#section-9">对话支持的控制台操作</a><a href="#section-12">使用页面选择和接入数据</a><a href="#section-16">在配置弹窗中选择分析选项</a><a href="#excel">使用 Excel 分析指定时间窗</a><a href="#section-22">预约执行</a><a href="#section-23">查看任务和报告</a><a href="#section-28">取消 恢复和重新分析</a><a href="#section-29">使用统计图表</a><a href="#section-30">管理会话和历史结果</a><a href="#section-33">遇到提示时怎么办</a><a href="#section-34">集群监控</a><a href="#section-35">补充说明</a></nav></aside>
 <main><h1 id="codrax-workbench">codrax workbench 使用手册</h1>
 <p>本手册说明如何通过浏览器使用 workbench：上传或选择数据、创建分析任务、查看进度和报告，以及管理历史结果。无需执行命令行或填写内部任务参数。</p>
 <h2 id="section">用一句话发起分析</h2>
@@ -598,12 +598,13 @@ code{font-size:.92em;background:#f1f4f7;border-radius:4px;padding:2px 5px}pre{ov
 </tbody>
 </table>
 <p>反馈问题时提供任务 ID、选择的分析配置和页面提示即可，不要发送密码、涉密 Trace 或含访问凭据的链接。</p>
-<h2 id="cluster-workshop">集群监控</h2>
-<p>工坊后排是四个只读工位。对话助手显示本服务正在处理的请求数和并发上限。主 Agent 负责规划和复核，操作 Agent 负责操作调查，版本 Agent 负责版本汇总。工位显示采样时正在执行的调用数，同一任务可以有多个并发调用。点击工位或在办任务板上的任务名可查看详情。旁边的机柜对应当前页的计算节点。</p>
+<h2 id="section-34">集群监控</h2>
+<p>后排有四个只读工位。对话助手显示当前请求数和并发上限。主 Agent 负责规划和复核，操作 Agent 负责操作调查，版本 Agent 负责版本汇总。工位显示采样时正在执行的调用数，同一任务可以有多个并发调用。</p>
+<p>点击工位或在办任务板上的任务名可查看详情。点击“近一小时完成”可展开执行耗时和效率指标。小车搬运 Trace 是场景动画，实际进度以任务板为准。</p>
 <p>等待模型名额的请求不计入后三个工位，短调用可能在两次刷新之间完成。缺少运行数据时显示“未采集”，部分任务有数据时显示“至少”。对话与总结回放只向本人展示已关联的任务链接，其他人只能看到工作类型。</p>
 <p>存储柜标出各配置目录所在文件系统的剩余容量和总量。分片按配置顺序编号，同盘目录共享可用空间。容量约每分钟采集一次，读取失败时请留意采样时间。</p>
 <p>工位气泡标出状态，“运行 × 2”表示有两个调用正在执行。点击机器人查看实测速率、关联任务、逐帧深查并发和完成情况，也可以展开全部指标。点击工牌旁的“关闭”后停止接单，已接的调查继续执行，确认空闲后机器人进入休息区。点击“开启”后返回工作区。工作台 Agent 没有接单开关。</p>
-<h2 id="section-34">补充说明</h2>
+<h2 id="section-35">补充说明</h2>
 <p>日常操作以上述步骤为准。需要了解特定功能的限制时，可查看：</p>
 <ul>
 <li><a href="/help/reference/workbench-reservations.md">预约执行</a></li>

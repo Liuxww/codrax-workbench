@@ -5,7 +5,7 @@ class Element {
   setAttribute(k,v){this.attrs[k]=v;} getAttribute(k){return this.attrs[k];} addEventListener(name,callback){this.handlers[name]=callback;}
 }
 const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);};
-let response={configured:false,items:[]};const paths=[],opened=[];
+let response;const paths=[],opened=[];
 const context=vm.createContext({console,Date,Number,Map,Set,Math,encodeURIComponent,state:{generation:0},stageLabels:{},$,
   document:{createElementNS:(_,tag)=>new Element(tag)},stageLabel:s=>s,jobStatus:j=>j.status,
   openAssistantJob:id=>opened.push(id),
@@ -23,7 +23,7 @@ const source=fs.readFileSync('src/perfsage/workbench/web/app.js','utf8');
 const html=fs.readFileSync('src/perfsage/workbench/web/index.html','utf8');
 assert.doesNotMatch(html,/整体分析效率|cluster-efficiency/);
 assert.match(html.match(/<aside class="studio-side">[\s\S]*?<\/aside>/)[0],/id="studio-jobs"[\s\S]*id="studio-completed"[\s\S]*id="cluster-performance"[\s\S]*id="studio-storage"/);
-vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf('function updateAssistantScrollButton')),context);
+vm.runInContext(source.slice(source.indexOf("let clusterPerformancePending="),source.indexOf('function updateAssistantScrollButton')),context);
 (async()=>{
   const style=new Map();
   const scene={style:{getPropertyValue:key=>style.get(key),setProperty:(key,value)=>style.set(key,value)}};
@@ -46,20 +46,15 @@ vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf
   $('studio-courier').handlers.animationiteration(trip);
   assert.equal(style.get('--dock'),'100%');
   assert.deepEqual(paths,[]);
-  await vm.runInContext('loadClusterNodes()',context);
-  assert.match($('cluster-status').textContent,/尚未接入/);
-  response={configured:true,checked_at:100,summary:{total:2,online:1,quarantined:0,workers_total:32},next_cursor:'node-a',items:[
-    {node_id:'<script>node</script>',status:'offline',last_seen:90,workers_total:16,workers_reserved:4,hold_count:1,
-      memory_reserved:1024,storage_reserved:2048,metrics:{cpu_percent:99,network_rx_bps:1048576},work:[]}]};
-  await vm.runInContext('loadClusterNodes()',context);
+  assert.doesNotMatch(html,/计算节点|资源工坊|cluster-machines|studio-rack|cluster-nodes|cluster-next|cluster-prev/);
   const texts=element=>[element.textContent,...element.children.flatMap(texts)].filter(Boolean);
-  const rendered=texts($('cluster-nodes')).join(' ');
-  assert.match(rendered,/<script>node<\/script>/); // text node, never innerHTML
-  assert.match(rendered,/心跳超时/);assert.match(rendered,/Worker 4 \/ 16/);
-  assert.match(rendered,/CPU 未采集/);assert.doesNotMatch(rendered,/99%/);
-  assert.equal($('cluster-next').disabled,false);
-  $('cluster-next').handlers.click();await new Promise(resolve=>setImmediate(resolve));
-  assert.match(paths.at(-1),/after=node-a/);
+  response={console:{running:0,waiting:0,jobs_per_hour:0,active_jobs:[],failed:0,cancelled:0},
+    cluster:null,configuration_complete:true,items:[],filesystems:{},checked_at:100};
+  await context.refreshCluster();
+  assert.deepEqual(paths.slice().sort(),['/cluster/performance','/cluster/storage','/codrax/slots']);
+  context.pollRead=async path=>{paths.push(path);return {body:response};};
+  await context.refreshCluster(0,true);
+  assert.deepEqual(paths.slice(3).sort(),['/cluster/performance','/codrax/slots']);
   response={console:{running:2,waiting:1,jobs_per_hour:3,average_execution_seconds:120,partial:0,failed:0,cancelled:0},
     cluster:{workers_reserved:8,stages:[{stage:'trace-analysis',per_minute:.4}]}};
   await vm.runInContext('loadClusterPerformance()',context);
@@ -102,7 +97,6 @@ vm.runInContext(source.slice(source.indexOf("let clusterCursor="),source.indexOf
   response={checked_at:100,filesystems:{workspace:{total_bytes:2**40,free_bytes:2**30},'shared_traces_roots:2':{unavailable:true}}};
   await context.loadStudioStorage(0);
   assert.match(texts($('studio-storage')).join(' '),/剩余 1.0 GiB.*共 1.00 TiB.*共享 Trace 分片 2.*容量不可读/);
-  const html=fs.readFileSync('src/perfsage/workbench/web/index.html','utf8');
   assert.equal((html.match(/data-tab="cluster"/g)||[]).length,1);assert.doesNotMatch(html,/data-tab="codrax"/);
   assert.match(html.slice(html.indexOf('id="tab-cluster"'),html.indexOf('id="tab-datasets"')),/id="codrax-slots"/);
   response={configuration_complete:true,checked_at:100,items:[
