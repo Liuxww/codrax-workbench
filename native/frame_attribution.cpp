@@ -717,7 +717,21 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
                             active_sleep=wake==wakes.end()||wake->stamp!=s->end();
                         }
                         if(s&&s->kind!=2&&t)book.trace_ranges.emplace_back(Array{entry,active_sleep?"active_sleep":states[s->kind],tid,left/1000,right/1000,p.tid});
-                        if(!s)parts["unresolved"]+=t;
+                        if(!s) {
+                            // The parent Sleep and the edge to this worker are measured.
+                            // A switch pair without a wake proves only time off CPU.
+                            if(entry=="sleep"&&!truncated&&t) {
+                                const auto& gaps=book.store.point_rows("off_cpu_unknown",tid);
+                                auto gap=std::lower_bound(gaps.begin(),gaps.end(),left,
+                                    [](const auto& row,I stamp){return row.a()<=stamp;});
+                                if(gap!=gaps.end()&&gap->stamp<=left&&gap->a()>=right) {
+                                    parts["wakeup_unobserved"]+=t;
+                                    book.trace_ranges.emplace_back(Array{entry,"wakeup_unobserved",tid,left/1000,right/1000,p.tid});
+                                    return;
+                                }
+                            }
+                            parts["unresolved"]+=t;
+                        }
                         else if(s->kind==1)(local?local->running:worker.running).emplace_back(left,right);
                         else if(s->kind==2)book.ready(entry,parts,tid,*s,left,right,
                             local?&local->inversion:&worker.inversion);
@@ -1357,7 +1371,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             reason["mechanism"]="thread_high_load";
             reason["evidence_kind"]="observed_thread_running_without_specific_cause";
             reason["title"]=thread+"高负载";
-        } else if(part=="active_sleep"||part=="priority_inversion")reason["mechanism"]=part;
+        } else if(part=="active_sleep"||part=="wakeup_unobserved"||part=="priority_inversion")reason["mechanism"]=part;
         else if(part=="cpu_competition"||part=="idle_wait"||part=="affinity_wait"||part=="cpu_quota"||part=="ready_unknown")reason["mechanism"]="cpu_scheduling_delay";
         else if(part=="higher_capacity_busy")reason["mechanism"]="cpu_higher_capacity_occupied";
         else if(part=="migration_opportunity")reason["mechanism"]="cpu_not_migrated_to_higher_capacity";
@@ -1491,6 +1505,18 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                 row["waiter"]=name(waiter);
                 if(display_worker!=worker)row["display_thread_name"]=display_worker;
                 if(display_waiter!=subject)row["display_waiter"]=display_waiter;
+                if(entry=="sleep"&&pool.empty()&&(part=="wakeup_unobserved"||part=="active_sleep")) {
+                    // Keep the original uniquely bound call, never a frame wrapper or another worker's subject.
+                    for(const auto& cause:rows(get(owners.at(waiter).finding,"hypotheses"))) {
+                        const auto& detail=get(cause,"sleep_detail");
+                        const auto& bound=get(detail,"blocked_subject");
+                        if(get(detail,"blocker_thread_id").integer()!=tid||get(bound,"thread_id").integer()!=waiter||
+                           get(bound,"binding_status").text()!="observed_unique")continue;
+                        const auto call=get(bound,"name").text();
+                        if(!frame_execution_envelope(call))row["display_waiter"]=call;
+                        break;
+                    }
+                }
                 row["part"]="blocker_"+part;
                 if(rs&&harmony&&part=="load"&&name(tid).text().find("RSUniRender")==0) {
                     auto draws=worker_draws(store,tid,w.running,control);
@@ -1796,7 +1822,7 @@ bool comparable_compute(const Value& target,const Value& baseline) {
 bool incomplete_wait(const Value& side,const char* group) {
     const auto& parts=side.at("breakdown_us").at(group);
     for(const char* key:{"unexpanded","truncated","unresolved","cycle","ambiguous","blocker_unexpanded",
-            "blocker_truncated","blocker_unresolved","blocker_running_unscaled"})
+            "blocker_truncated","blocker_unresolved","blocker_wakeup_unobserved","blocker_running_unscaled"})
         if(get(parts,key).integer())return true;
     return false;
 }
@@ -2041,6 +2067,8 @@ Value attribution_difference(const Value& target,const Value& baseline) {
         for(const auto& [key,pair]:pairs) {
             if(ambiguous.count(key))continue;
             const auto [x,y]=pair;
+            // A missing wake on one side is not a new wait on the other.
+            if(std::get<3>(key)=="blocker_wakeup_unobserved"&&(!x||!y))continue;
             const I a=x?x->at("impact_us").integer():0,b=y?y->at("impact_us").integer():0;
             // Zero deltas still count on both sides of an operation comparison.
             auto row=x?*x:*y;

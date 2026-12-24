@@ -170,6 +170,19 @@ frame_information.frame_attribution_ref 指向 [列表名, 下标或候选键, t
 `trace_ranges_us` 用 `active_sleep` 记录对应区间。保留原始首因，按原有分组累计
 后沿用整帧 5% 门槛，展示为「等待方被阻塞方阻塞，主动休眠」。旧账本不反推。
 
+上层 Sleep 已沿唯一唤醒链落到阻塞线程，链未截断，且阻塞线程的排他区间内有
+切出、切回记录而缺少中间唤醒事件时，复用 `off_cpu_unknown`。原未解析区间
+由该记录完整覆盖的部分在 `wait_rows.sleep` 记为 `blocker_wakeup_unobserved`，
+展示「等待方被阻塞方阻塞，未观测到下层唤醒」。沿用单帧门槛，时长只算上层
+等待的这一部分。此时无法划分阻塞线程的等待与排队，也不能确认主动休眠。
+`trace_ranges_us` 的 `wakeup_unobserved` 只高亮等待方对应的 Sleep。无切换对的
+缺口、锁、D 入口及已转交区间不按本规则归因。已匹配帧的该项仅在两侧都有唯一
+对应实测记录时比较，保留等待总账的净差，不把单侧缺采当作新增。上述两类
+非线程池等待项若已有同一等待方及阻塞线程唯一绑定的业务调用，`display_waiter`
+沿用函数名，否则沿用线程名。原始调查和首因顺序不变。分析身份更新为
+`unified-specialties-and-waits/18`，概览为
+`card-ledger-heads/9`。原生库、报告脚本与 Python 同步更新或回退，旧结果需重分析。
+
 entry_blockers 和 wait_rows 中，线程展示名与原名不同时输出 display_thread_name 和
 display_waiter，复用原生线程规范化及结论标题清理规则。锁与持锁线程的 title 同样清理。
 原始线程名、线程 ID、锁键、配对、耗时及排序保持原义。旧账本可省略展示字段。

@@ -1731,6 +1731,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
       cluster:'核簇供给损失',lower_capacity:'其他核簇供给损失',
       priority_insufficient:'优先级不足',priority_inversion:'优先级反转',preempted:'被抢占后等待',wake_queue:'唤醒后排队',
       other_ready:'CPU调度延迟',unknown_priority:'优先级未知',io_wait:'IO阻塞',active_sleep:'主动休眠',
+      wakeup_unobserved:'未观测到下层唤醒',
       running_unscaled:'运行算力未知',missing:'缺少状态',
       common_parent:'共同父级',running:'Running 耗时',ready:'Runnable 耗时',cycle:'依赖环',ambiguous:'依赖有歧义',
       measure:'测量',layout:'布局',build:'构建',upload:'上传',record:'录制',command:'命令',composition:'合成',
@@ -2059,6 +2060,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         if(name==='preempted'||name==='blocker_preempted')facts.push(...scheduling);
         const mechanism=name.replace(/^blocker_/,'');
         if(mechanism==='active_sleep')facts.push('阻塞线程在等待区间内处于 Sleep，未观测到其他线程唤醒它，按调度记录推断为主动休眠');
+        if(mechanism==='wakeup_unobserved')facts.push('已确认上层等待和阻塞线程。阻塞线程切出后至再次运行前未观测到唤醒事件，无法区分等待与排队时长，也无法确认主动休眠');
         if(['sustained_low','other_frequency','unknown_priority','ready'].includes(mechanism))facts.push(label);
         if(unified&&mechanism==='cpu_competition'){
           facts.push(...scheduling);

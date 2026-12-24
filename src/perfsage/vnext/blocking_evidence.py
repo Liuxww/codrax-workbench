@@ -3,7 +3,8 @@ from __future__ import annotations
 
 _NAMES = dict(load='高负载', frequency_ramp='提频慢', priority_inversion='优先级反转',
               migration_opportunity='未迁大核', higher_capacity_busy='高算力核被占用',
-              io_wait='IO阻塞', active_sleep='主动休眠', cpu_competition='CPU 竞争', thermal_limit='温控限频',
+              io_wait='IO阻塞', active_sleep='主动休眠', wakeup_unobserved='未观测到下层唤醒',
+              cpu_competition='CPU 竞争', thermal_limit='温控限频',
               ipa_limit='IPA 限频', other_limit='限频', power_limit='功耗限频',
               frequency_unknown='频率损失来源待确认', lower_capacity='核簇供给不足',
               unknown_priority='优先级未知', idle_wait='空闲 CPU 未调度',

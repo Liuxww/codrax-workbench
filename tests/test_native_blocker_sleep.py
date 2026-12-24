@@ -38,6 +38,19 @@ def test_blocker_sleep(tmp_path, platform, source):
         assert "blocker_active_sleep" not in parts
         worker = next(w for w in ledger["entry_blockers"]["sleep"] if w["thread_id"] == 200)
         assert worker["delegated_us"] == (91_000 if source == "worker" else 0)
+        if source == "worker":
+            assert "blocker_wakeup_unobserved" not in parts
+            return
+        assert parts["blocker_wakeup_unobserved"] == 92_000
+        assert [r for r in ledger["trace_ranges_us"] if r[1] == "wakeup_unobserved"] == [
+            ["sleep", "wakeup_unobserved", 200, 1_003_000, 1_095_000, 100]]
+        card = {"target": {"frame_attribution": ledger}}
+        project_heads([card])
+        head = card["ledger_heads"]["single"]
+        assert head["label"] == "同步等待·com.example.app被worker阻塞，未观测到下层唤醒"
+        assert head["impact_us"] == 92_000
+        assert "无法确认主动休眠" in head["evidence"]
+        assert card["ledger_heads"]["difference"] is None
         return
     expected = 5_000 if source == "split" else 91_000
     assert parts.get("blocker_active_sleep") == expected, parts
@@ -54,3 +67,37 @@ def test_blocker_sleep(tmp_path, platform, source):
     head = card["ledger_heads"]["single"]
     assert head["label"] == "同步等待·com.example.app被worker阻塞，主动休眠"
     assert head["impact_us"] == 91_000
+
+
+@pytest.mark.parametrize("baseline_gap", [True, False])
+def test_missing_worker_wake_preserves_parent_wait_without_zero_baseline(tmp_path, baseline_gap):
+    from perfsage.vnext.legacy_report_adapter import adapt
+    from test_native_frame_difference import pair
+
+    target = dict(duration=1.52974, work=[(1.001, 2.510, "H:InputMethodController::AttachWithTextConfig")],
+                  switches=[(1.002, 100, 268, "S", 120), (1.003, 268, 300, "S", 120),
+                            (2.503, 300, 268, "R", 120), (2.505112, 268, 100, "R", 120)])
+    baseline = dict(duration=.04, switches=[(1.002, 100, 268, "S", 120),
+                                             (1.003, 268, 300, "S", 120),
+                                             (1.023, 300, 268, "R", 120),
+                                             (1.025, 268, 100, "R", 120)] if baseline_gap else [])
+    result, finding = pair(tmp_path, target, baseline)
+    ledger = finding["frame_attribution"]
+    assert ledger["impact_threshold_us"] == 76_487
+    assert ledger["totals_us"]["sleep"] == 1_503_112
+    assert ledger["breakdown_us"]["sleep"]["blocker_wakeup_unobserved"] == 1_500_000
+    delta = finding["frame_attribution_difference"]
+    assert sum(delta["totals_us"].values()) == delta["duration_us"]
+    waits = [row for row in delta["wait_rows"]["sleep"] if row["part"] == "blocker_wakeup_unobserved"]
+    card = next(item for item in adapt(result)["frame"]["items"] if item.get("baseline"))
+    project_heads([card])
+    single = card["ledger_heads"]["single"]
+    assert single["impact_us"] == 1_500_000
+    assert "AttachWithTextConfig被Worker阻塞，未观测到下层唤醒" in single["label"]
+    if baseline_gap:
+        change, = waits
+        assert (change["target_us"], change["baseline_us"], change["impact_us"]) == (1_500_000, 20_000, 1_480_000)
+        assert card["ledger_heads"]["difference"]["impact_us"] == 1_480_000
+    else:
+        assert not waits
+        assert card["ledger_heads"]["difference"] is None

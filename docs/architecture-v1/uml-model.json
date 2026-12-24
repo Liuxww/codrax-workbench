@@ -2172,6 +2172,7 @@
       "members": [
         "wait_rows by state, waiter, mechanism and local Binder PID / OS_IPC TID -> members -> entry_blockers intervals for each original thread",
         "wait_rows.sleep/d blocker_active_sleep: exclusive worker Sleep without an observed upstream task on an untruncated chain. trace_ranges_us active_sleep, same frame threshold",
+        "wait_rows.sleep blocker_wakeup_unobserved: off_cpu_unknown switch pair on an untruncated exclusive wake path. trace_ranges_us wakeup_unobserved marks the waiter only. Compare measured pairs only.",
         "BuildItems.top() -> functions[].build_items and function_changes[].target_build_items / baseline_build_items. GC and Shader specialty -> runtimeIssue in shared report projection.",
         "Trace thumbnail: functions[].execution_windows_us paired with execution_call_indices -> frame_preview prioritizes contributors -> attributionWindow matches source, side, thread and slice.source_call_index only. trace_ranges_us, lock_groups[].intervals_us and scheduler[].parts_intervals_us -> display_ledger ready_ranges_us -> state marks by displayed rank",
         "Sleep, D and lock entry_blockers[].wake_paths: exclusive span and admitted wakee, waker, wait line, wake line per hop -> frame_preview resolves observed records -> attributionWindow keeps relay tracks and labels arrows by single-frame rank",

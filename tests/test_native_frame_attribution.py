@@ -399,6 +399,14 @@ const sleepWindow=PerfSageFrameTraceEvidence.attributionWindow(
   {frame_attribution:sleepBook},context.frameAttributionRows({frame_attribution:sleepBook}));
 assert.deepEqual(sleepWindow.evidence_events.map(e=>[e.thread_id,e.ranges]),[
   [2184,[{start_ms:2,end_ms:7}]],[100,[{start_ms:2,end_ms:7}]]]);
+const gapBook=JSON.parse(JSON.stringify(sleepBook).replaceAll('active_sleep','wakeup_unobserved'));
+const gapRows=context.frameAttributionRows({frame_attribution:gapBook});
+assert.equal(gapRows[0].root_cause,'同步等待·Render被OS_IPC阻塞，未观测到下层唤醒');
+const gapWindow=PerfSageFrameTraceEvidence.attributionWindow(
+  {source_id:'s',start_ns:0,duration_ms:100,tracks:[stateTrack(2184),stateTrack(100)]},
+  {frame_attribution:gapBook},gapRows);
+assert.deepEqual(gapWindow.evidence_events.map(e=>[e.thread_id,e.ranges]),[
+  [100,[{start_ms:2,end_ms:7}]]]);
 const numberedDelta=context.frameAttributionRows({frame_attribution_difference:{...numberedLedger,
   status:'measured',wait_rows:{sleep:[{...numbered,thread_name:'cgi-ui-4',display_thread_name:'cgi-ui',
   baseline_us:500,target_us:4000}]}}},true)[0];

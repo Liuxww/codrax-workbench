@@ -227,7 +227,8 @@ std::string label_at(const V& hypothesis,std::size_t depth,bool display=false) {
     static const std::map<std::string,std::string> labels{{"cpu_supply","供给不足"},{"priority_insufficiency","优先级不足"},
         {"cpu_higher_capacity_occupied","高算力核被占用"},{"cpu_not_migrated_to_higher_capacity","未迁大核"},
         {"cpu_affinity_capacity_limit","CPU亲和性限制"},{"cpu_cluster_unresolved","核簇供给不足（原因待确认）"},
-        {"active_sleep","主动休眠"},{"priority_inversion","优先级反转"},{"cpu_scheduling_delay","CPU调度延迟"},
+        {"active_sleep","主动休眠"},{"wakeup_unobserved","未观测到下层唤醒"},
+        {"priority_inversion","优先级反转"},{"cpu_scheduling_delay","CPU调度延迟"},
         {"network_dns","DNS解析耗时"},{"network_connect","网络连接建立耗时"},{"network_tls","TLS握手耗时"},
         {"network_response_wait","网络响应等待"},{"network_transfer","网络响应接收耗时"},
         {"network_processing","网络响应处理耗时"},{"network_wait","网络等待阻塞关键路径"}};
