@@ -313,6 +313,32 @@ def test_online_packaging_changes_at_both_checks(tmp_path, change, blocked):
         assert module.verify_release(candidate)['files']['pyproject.toml'] != before
 
 
+def test_online_markdown_keeps_prompts_with_the_worker_release(tmp_path):
+    from perfsage.workbench.online_release import launch, worker_release
+    from test_release_runtime import commands, installation
+    import json
+
+    project, *_ = installation(tmp_path)
+    (tmp_path/'old').mkdir()
+    (tmp_path/'new').mkdir()
+    guide = Path('src/perfsage/vnext/guides/operation-comparison.md')
+    (project/guide).parent.mkdir(parents=True)
+    (project/guide).write_text('original')
+    readme = project/'deploy/workbench-linux/README.md'
+    readme.write_text('original')
+    anchor, _ = module.prepare_release(project, tmp_path/'old', commands([]))
+    readme.write_text('updated')
+    (project/guide).write_text('updated')
+    candidate, _ = module.prepare_release(project, tmp_path/'new', commands([]), online_anchor=anchor)
+    assert module.incompatible(anchor, candidate) is None
+    assert module.verify_release(candidate)['files'][guide.as_posix()] != module.verify_release(anchor)['files'][guide.as_posix()]
+    state = project/'runtime/config'/('online-'+anchor.name)
+    state.write_text(json.dumps(dict(active=candidate.name)))
+    for projection, expected in [({}, 'updated'), (dict(worker_release=anchor.name), 'original')]:
+        _, env = launch(worker_release(anchor, projection))
+        assert (Path(env['PYTHONPATH']).parent/guide).read_text() == expected
+
+
 def test_incompatible_source_exits_before_build(tmp_path):
     import json
     from release_runtime import inventory,snapshot

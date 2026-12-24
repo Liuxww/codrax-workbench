@@ -40,6 +40,18 @@ def test_release_boundary(releases, name, online):
     assert (incompatible(a,b) is None) == online
 
 
+@pytest.mark.parametrize('name,removable', [
+    ('deploy/workbench-linux/README.md', True),
+    ('src/perfsage/README.md', True),
+    ('src/perfsage/vnext/guides/single-frame-request.md', False),
+])
+def test_markdown_addition_and_removal(releases, name, removable):
+    a,b,*_ = releases
+    (b/'release.json').write_text(json.dumps({'files': {name:'new'}}))
+    assert incompatible(a,b) is None
+    assert incompatible(b,a) == (None if removable else name)
+
+
 def test_worker_identity_and_resume(releases):
     a,b,*_ = releases
     state = a.parent.parent/'config'/('online-'+a.name)

@@ -37,6 +37,12 @@ def incompatible_file(old, new, anchor, candidate):
         if name.startswith(('venv/', 'build/', 'native/', 'static/', 'templates/',
                             'docs/', 'src/perfsage/workbench/web/')):
             continue
+        if name.startswith(('deploy/workbench-linux/', 'src/')) and name.endswith('.md'):
+            # Workers read prompts from their own release. Unchanged Python
+            # code still needs the original paths when a guide is renamed.
+            if name.startswith('src/perfsage/vnext/guides/') and name not in new:
+                return name
+            continue
         if name in ('interpreter.json', 'native-runtime.env', 'src/perfsage/workbench/app.py',
                     'src/perfsage/workbench/ui_assets.py'):
             continue
