@@ -92,6 +92,13 @@ def test_published_trace_and_download(tmp_path):
             window = online(part=evidence['target']['_codrax_lazy_window'],view=token(compact))
             assert window.headers['x-report-part'] == 'gzip'
             assert json.loads(gzip.decompress(base64.b64decode(body(window))))['which'] == 'single'
+            key=f'codrax-{side}-evidence-1'
+            bundled=online(part=key,view=token(compact),bundle='1')
+            assert bundled.headers['x-report-part']=='bundle'
+            blocks=json.loads(body(bundled))
+            ref=evidence['target']['_codrax_lazy_window']
+            assert blocks[key]==evidence
+            assert json.loads(gzip.decompress(base64.b64decode(blocks[ref])))['which']=='single'
         for operation in ['download','online']:
             original_response = artifacts.artifact_response(store,row,operation)
             assert isinstance(original_response,FileResponse)
@@ -122,6 +129,37 @@ def test_mixed_platform_ids_are_local(tmp_path):
         assert html.count(b'data-app-platform="') >= 2
         assert f'"frame_key":"{key}0"'.encode() in html
         assert json.loads(body(read(view=token(html),part='codrax-frame-evidence-0')))['label'] == key+'0'
+        name='codrax-frame-evidence-0'
+        blocks=json.loads(body(read(view=token(html),part=name,bundle='1')))
+        assert blocks[name]['label']==key+'0'
+        ref=blocks[name]['target']['_codrax_lazy_window']
+        assert json.loads(gzip.decompress(base64.b64decode(blocks[ref])))['which']==key
+        with pytest.raises(WorkbenchError,match='not_found'):
+            read(view=token(html),part=ref,extra=name,bundle='1')
+
+
+def test_online_window_pair_is_scoped_to_saved_view(tmp_path):
+    path=tmp_path/'paired.html'
+    data=dict(overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=1,
+                                                   frame_count_delta=0,frame_count_delta_ratio=0)),
+              report_layout=dict(has_baseline=True),frame=dict(overview=dict(target_frame_count=1,matched_frame_count=1),
+              items=[dict(frame_key='pair',target=dict(function_name='draw'),
+                          trace_evidence={side:dict(label=side,detail='x'*6000) for side in ('target','baseline')})]))
+    path.write_text(''.join(ReportRenderer().chunks(data,lazy_evidence=True)),encoding='utf8')
+    store=SimpleNamespace(online_report_reads=ArtifactReadCache())
+    def read(**params):
+        return online_view(store,path,request(**params),artifacts.ONLINE_REPORT_HEADERS)
+    view=token(body(read()))
+    first,second='codrax-trace-window-0','codrax-trace-window-1'
+    result=json.loads(body(read(view=view,part=first,extra=second,bundle='1')))
+    assert set(result)=={first,second}
+    for name,side in zip((first,second),('target','baseline')):
+        assert result[name].encode()==body(read(view=view,part=name))
+        assert json.loads(gzip.decompress(base64.b64decode(result[name])))['label']==side
+    with pytest.raises(WorkbenchError,match='not_found'):
+        read(view=view,part=first,extra='codrax-trace-window-42',bundle='1')
+    with pytest.raises(WorkbenchError,match='artifact_changed'):
+        read(view='stale',part=first,extra=second,bundle='1')
 
 
 def test_old_feedback_template_gets_chat_only_in_online_view(tmp_path):

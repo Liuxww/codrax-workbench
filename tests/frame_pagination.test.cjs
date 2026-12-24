@@ -17,6 +17,10 @@ vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),so
 vm.runInContext(selection+'function renderFrames(reset=true){'+body+'}',context);
 context.renderFrames();assert.equal(context.frcount.textContent,51);
 assert.deepEqual(painted,Array.from({length:20},(_,i)=>i));assert(pager.innerHTML.includes('1 / 3'));
+context.frlist.firstElementChild={dataset:{frameIndex:'0'}};
+context.frlist.innerHTML='expanded trace';
+context.renderFrames();assert.equal(context.frlist.innerHTML,'expanded trace');
+context.frlist.firstElementChild=null;
 context.framePage=3;context.renderFrames(false);assert.deepEqual(painted,Array.from({length:11},(_,i)=>40+i));
 context.renderFrames();assert.equal(context.framePage,1);
 context.frs.value='50';context.renderFrames();assert.deepEqual(painted,[0]);assert.equal(context.frcount.textContent,1);

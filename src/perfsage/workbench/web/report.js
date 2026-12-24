@@ -94,14 +94,22 @@ window.addEventListener('message',async event => {
     if(typeof key!=='string'||!/^codrax-(answer|trace-window|frame-evidence|baseline-evidence)-[0-9]+$/.test(key)||
        typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token))return;
     const params=new URLSearchParams({viewer:'compact',view:token,part:key});
+    if(data.bundle){
+      params.set('bundle','1');
+      if(data.extra){
+        if(typeof data.extra!=='string'||!/^codrax-trace-window-[0-9]+$/.test(data.extra))return;
+        params.set('extra',data.extra);
+      }
+    }
     if(reportPlatform)params.set('app_platform',reportPlatform);
     const reply={type:'perfsage.report-part-result',load_id,key,token};
     try{
       const response=await fetch(API+'/artifacts/'+encodeURIComponent(artifact)+'/online?'+params);
       const format=response.headers.get('X-Report-Part');
-      if(response.ok&&['json','gzip'].includes(format)){
+      if(response.ok&&(data.bundle?format==='bundle':['json','gzip'].includes(format))){
         reply.body=await response.text();
         reply.packed=format==='gzip';
+        reply.bundle=format==='bundle';
       }
     }catch{ /* Send an empty response so the reader can retry. */ }
     if(load_id===loadId)frame.contentWindow.postMessage(reply,'*');

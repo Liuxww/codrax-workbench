@@ -5,6 +5,7 @@ templates keep their self-contained HTML and never acquire a partial view.
 """
 from dataclasses import dataclass
 import hashlib
+import json
 import mmap
 import os
 import re
@@ -29,7 +30,16 @@ BRIDGE = """
     if(!node){
       const load_id=new URLSearchParams(location.search).get('load_id');
       const token='__TOKEN__';
-      const result=new Promise((resolve,reject)=>{
+      // resolveWindows asks for both sides synchronously. Pair those reads
+      // before posting, without delaying unrelated frame or answer requests.
+      const windowKey=key.startsWith('codrax-trace-window-');
+      const pair=windowKey && savedEvidence.pendingWindow;
+      const keys=pair?pair.keys:[key];
+      if(pair){
+        keys.push(key);
+        savedEvidence.pendingWindow=null;
+      }
+      const request=pair?pair.request:new Promise((resolve,reject)=>{
         function finish(){
           clearTimeout(timer);
           window.removeEventListener('message',receive);
@@ -37,7 +47,7 @@ BRIDGE = """
         function receive(event){
           const reply=event.data;
           if(event.source!==parent||reply?.type!=='perfsage.report-part-result'||
-             reply.load_id!==load_id||reply.key!==key||reply.token!==token)return;
+             reply.load_id!==load_id||reply.key!==keys[0]||reply.token!==token)return;
           finish();
           if(typeof reply.body==='string')resolve(reply);
           else reject(new Error('报告证据加载失败，请刷新页面重试'));
@@ -47,8 +57,25 @@ BRIDGE = """
           reject(new Error('报告证据加载超时，请重试'));
         },60000);
         window.addEventListener('message',receive);
-        parent.postMessage({type:'perfsage.report-part',load_id,key,token},'*');
-      }).then(reply=>reply.packed?decompressEvidence(reply.body):decode(JSON.parse(reply.body)));
+        queueMicrotask(()=>{
+          if(savedEvidence.pendingWindow?.keys===keys)savedEvidence.pendingWindow=null;
+          parent.postMessage({type:'perfsage.report-part',load_id,key,token,
+            bundle:key.includes('-evidence-')||keys.length===2,extra:keys[1]},'*');
+        });
+      }).then(reply=>reply.bundle?JSON.parse(reply.body):{[key]:reply.packed?reply.body:JSON.parse(reply.body)});
+      if(windowKey&&!pair)savedEvidence.pendingWindow={keys,request};
+      const result=request.then(async blocks=>{
+        const value=blocks[key];
+        if(typeof value==='string')return decompressEvidence(value);
+        for(const side of ['target','baseline']){
+          const ref=value[side]?._codrax_lazy_window;
+          if(ref && Object.hasOwn(blocks,ref)){
+            const block=blocks[ref];
+            value[side]=typeof block==='string'?await decompressEvidence(block):block;
+          }
+        }
+        return decode(value);
+      });
       lazyEvidence.set(key,result);
       while(lazyEvidence.size>8)lazyEvidence.delete(lazyEvidence.keys().next().value);
       result.catch(()=>{if(lazyEvidence.get(key)===result)lazyEvidence.delete(key);});
@@ -153,6 +180,34 @@ def _stamp(stat):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
+def _bundle(html, parts, key, extra):
+    """Stream at most one frame and its two windows from this platform."""
+    start,end,packed = parts[key]
+    keys = [key]
+    if key.startswith(('codrax-frame-evidence-', 'codrax-baseline-evidence-')) and not packed:
+        evidence = json.loads(html[start:end])
+        for side in ('target','baseline'):
+            ref = (evidence.get(side) or {}).get('_codrax_lazy_window')
+            if ref and ref not in keys:
+                keys.append(ref)
+    elif key.startswith('codrax-trace-window-') and extra:
+        keys.append(extra)
+    else:
+        raise WorkbenchError('not_found',404)
+    pieces = [b'{']
+    for i,name in enumerate(keys):
+        if i and (not name.startswith('codrax-trace-window-') or name not in parts):
+            raise WorkbenchError('not_found',404)
+        start,end,packed = parts[name]
+        prefix = (b',' if i else b'') + b'"' + name.encode() + b'":'
+        if packed:
+            pieces.extend((prefix+b'"',(start,end),b'"'))
+        else:
+            pieces.extend((prefix,(start,end)))
+    pieces.append(b'}')
+    return pieces
+
+
 def _stream(path, stamp, pieces, compress):
     encoder = zlib.compressobj(1,wbits=31) if compress else None
     with path.open('rb') as stream:
@@ -160,7 +215,9 @@ def _stream(path, stamp, pieces, compress):
             raise WorkbenchError('artifact_changed',409)
         for piece in pieces:
             if isinstance(piece, bytes):
-                yield encoder.compress(piece) if encoder else piece
+                data = encoder.compress(piece) if encoder else piece
+                if data:
+                    yield data
                 continue
             start,end = piece
             stream.seek(start)
@@ -205,6 +262,8 @@ def online_view(store,path,request,headers):
                     entry = parts.get(part)
                     if not entry:
                         raise WorkbenchError('not_found',404)
+                    if params.get('bundle') == '1':
+                        pieces = _bundle(html,parts,part,params.get('extra'))
     if not view:
         if part is not None:
             raise WorkbenchError('not_found',404)
@@ -215,6 +274,9 @@ def online_view(store,path,request,headers):
     if part is None:
         pieces = tuple(BRIDGE.replace(b'__TOKEN__',token.encode()) if p is None else p for p in view.ranges)
         media = 'text/html'
+    elif params.get('bundle') == '1':
+        media = 'application/json'
+        headers['X-Report-Part'] = 'bundle'
     else:
         start,end,packed = entry
         pieces = ((start,end),)

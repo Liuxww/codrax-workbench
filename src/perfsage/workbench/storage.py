@@ -1,5 +1,5 @@
 """Service metadata only; engine tables remain owned by the task facade."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import logging
 import os
@@ -294,9 +294,9 @@ class Store:
                             time.monotonic()-started,os.getpid(),threading.get_ident(),traceback.extract_stack(limit=4)[:-1])
             db.close()
 
-    def project_dir(self,project_id):
+    def project_dir(self,project_id,*,db=None):
         # IDs are resolved through metadata before callers obtain a directory.
-        with self.db() as db:
+        with nullcontext(db) if db is not None else self.db() as db:
             if not db.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone():
                 raise ValueError('unknown project')
         root=self.root/'projects'/project_id

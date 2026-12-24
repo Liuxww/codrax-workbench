@@ -1,5 +1,6 @@
 """Original source locators and viewer links for report publication only."""
 import hashlib
+from contextlib import nullcontext
 import json
 from itertools import chain
 from pathlib import Path
@@ -106,8 +107,8 @@ def needs_obs_query_refresh(cache_inputs):
         for path in chain(links.values(),originals.values()))
 
 
-def report_projection(store,job_id,cache_inputs=None):
-    with store.db() as db:
+def report_projection(store,job_id,cache_inputs=None,db=None):
+    with nullcontext(db) if db is not None else store.db() as db:
         prefix=db.execute("SELECT value FROM settings WHERE key='trace-open-url-prefix'").fetchone()
         shared=db.execute("SELECT value FROM settings WHERE key='shared-trace-open-url-prefixes'").fetchone()
         prefix=json.loads(prefix[0]) if prefix else ''

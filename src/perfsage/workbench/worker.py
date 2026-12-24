@@ -1,5 +1,6 @@
 """Execute service-frozen requests through public input and task interfaces."""
 from .case_selection import selected_cases
+from contextlib import nullcontext
 import json
 import hashlib
 from pathlib import Path
@@ -21,10 +22,10 @@ def authorized(db,job):
     return bool(row and row['enabled'] and db.execute('SELECT 1 FROM projects WHERE id=?',(job['project_id'],)).fetchone())
 
 
-def execution_workspace(store,job):
+def execution_workspace(store,job,*,db=None):
     # Keep cache lease filenames within Win32 limits for the default service
     # layout; full public project IDs remain authoritative in service metadata.
-    with store.db() as db:
+    with nullcontext(db) if db is not None else store.db() as db:
         if not db.execute('SELECT 1 FROM projects WHERE id=?',(job['project_id'],)).fetchone():
             raise WorkbenchError('resource_not_found',404)
     project=hashlib.sha256(job['project_id'].encode('utf-8')).hexdigest()[:16]

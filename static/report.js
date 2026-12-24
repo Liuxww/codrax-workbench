@@ -3935,9 +3935,15 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const pages=Math.max(1,Math.ceil(rows.length/FRAME_PAGE_SIZE));
     framePage=Math.min(framePage,pages);
     const offset=(framePage-1)*FRAME_PAGE_SIZE;
-    visibleFrames=rows.slice(offset,offset+FRAME_PAGE_SIZE);
-    globalThis.PerfSageFrameTraceEvidence?.beginFramePage?.();
-    frlist.innerHTML=rows.length?visibleFrames.map((item,index)=>frameCard(item,offset+index,index,viewSide)).join(""):`<div class="empty-state">${viewSide==='baseline'&&!frame.baseline_items_available?'此结果未保存完整基线丢帧卡片，请使用更新后的程序重新运行分析。':items.length?'当前筛选条件下暂无帧数据':viewSide==='baseline'?'暂无已保存的基线丢帧记录':'无丢帧'}</div>`;
+    const nextFrames=rows.slice(offset,offset+FRAME_PAGE_SIZE);
+    // Keep expanded evidence and its listeners when the same cards stay on screen.
+    const sameCards=frlist.firstElementChild?.dataset.frameIndex===String(offset)
+      && nextFrames.length===visibleFrames.length && nextFrames.every((item,index)=>item===visibleFrames[index]);
+    if(!sameCards){
+      visibleFrames=nextFrames;
+      globalThis.PerfSageFrameTraceEvidence?.beginFramePage?.();
+      frlist.innerHTML=rows.length?visibleFrames.map((item,index)=>frameCard(item,offset+index,index,viewSide)).join(""):`<div class="empty-state">${viewSide==='baseline'&&!frame.baseline_items_available?'此结果未保存完整基线丢帧卡片，请使用更新后的程序重新运行分析。':items.length?'当前筛选条件下暂无帧数据':viewSide==='baseline'?'暂无已保存的基线丢帧记录':'无丢帧'}</div>`;
+    }
     const pager=document.getElementById('framePager');
     if(pager){
       pager.innerHTML=pages>1?`<button type="button" class="pager-btn" data-frame-page="prev" ${framePage===1?'disabled':''}>上一页</button><span class="pager-status">${framePage} / ${pages} · 共 ${rows.length} 帧</span><button type="button" class="pager-btn" data-frame-page="next" ${framePage===pages?'disabled':''}>下一页</button>`:'';

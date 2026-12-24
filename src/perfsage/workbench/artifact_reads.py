@@ -55,23 +55,27 @@ def record_stamp(db, artifact_id, path, sha256, stamp):
                (artifact_id, str(path), sha256, *stamp))
 
 
-def verified_file(store, artifact):
+def verified_file(store, artifact, *, db=None):
     from .artifacts import _controlled, _digest
 
-    path = _controlled(store, artifact['project_id'], artifact['path'])
+    path = _controlled(store, artifact['project_id'], artifact['path'], db=db)
     observed = file_stamp(path)
     artifact_key = (artifact['id'], artifact['path'], artifact['sha256'])
 
-    def registered_stamp():
-        with store.db() as db:
-            row = db.execute('SELECT size,mtime_ns FROM artifact_file_stamps '
-                             'WHERE artifact_id=? AND path=? AND sha256=?', artifact_key).fetchone()
+    def registered_stamp(connection):
+        row = connection.execute('SELECT size,mtime_ns FROM artifact_file_stamps '
+                                 'WHERE artifact_id=? AND path=? AND sha256=?', artifact_key).fetchone()
         return tuple(row) if row else None
 
-    expected = registered_stamp()
+    if db is None:
+        with store.db() as connection:
+            expected = registered_stamp(connection)
+    else:
+        expected = registered_stamp(db)
     if expected is None:
         def verify_legacy():
-            saved = registered_stamp()
+            with store.db() as connection:
+                saved = registered_stamp(connection)
             if saved is not None:
                 return saved
             if _digest(path) != artifact['sha256'] or file_stamp(path) != observed:

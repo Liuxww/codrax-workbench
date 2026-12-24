@@ -154,6 +154,9 @@ button,input,select{font:inherit}
 @media(max-width:950px){.donut-layout{grid-template-columns:1fr}.donut-chart{width:180px}.donut-legend{max-height:none}}
 .frame-list{display:flex;flex-direction:column;gap:18px}
 .frame-card{overflow:hidden}
+@media screen{
+  .frame-card{content-visibility:auto;contain-intrinsic-block-size:auto 700px}
+}
 .frame-header{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;padding:18px 20px;border-bottom:1px solid var(--border)}
 .frame-title{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 .frame-title h2{margin:0;font-size:18px;color:var(--text-strong)}

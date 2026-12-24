@@ -71,13 +71,13 @@ def _scopes(value,entry):
             if isinstance(item,(dict,list)):yield from _scopes(item,entry)
 
 
-def artifact_path_resolver(store,project):
+def artifact_path_resolver(store,project,*,db=None):
     """Load this project's allowed directories once for a single artifact read operation."""
     from .inputs import resolve_relative
     from .worker import execution_workspace
-    workspace=execution_workspace(store,{'project_id':project})
-    roots=[store.project_dir(project),workspace]
-    storage=store.runtime_storage()
+    workspace=execution_workspace(store,{'project_id':project},db=db)
+    roots=[store.project_dir(project,db=db),workspace]
+    storage=store.runtime_storage(db=db)
     if storage.get('results'):
         from ..runtime_storage import namespace
         roots.append(Path(storage['results'])/namespace(workspace))
@@ -92,8 +92,8 @@ def artifact_path_resolver(store,project):
     return resolve
 
 
-def _controlled(store,project,path):
-    return artifact_path_resolver(store,project)(path)
+def _controlled(store,project,path,*,db=None):
+    return artifact_path_resolver(store,project,db=db)(path)
 
 
 def _digest(path):
@@ -504,14 +504,19 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
                                           "AND name IN ('analysis.json','result.json') ORDER BY name LIMIT 1",(row['job_id'],)).fetchone()
                     if source_row:pin(source_row['path'])
         if operation=='download':filename=artifact_name(db,job,row['name'])
-    path,report_stamp=verified_file(store,row)
-    download=None
-    if operation=='download' and row['media_type']!='application/json':
-        download=FileResponse(path,media_type=row['media_type'],filename=filename)
-        if not source_row:return download
-    from .trace_links import needs_obs_query_refresh,report_projection
-    link_inputs=[]
-    _,link_projection=report_projection(store,row['job_id'],link_inputs)
+        # Release the publication snapshot before file I/O. Reuse only this
+        # request's read connection, never a transaction across the stream.
+        db.rollback()
+        path,report_stamp=verified_file(store,row,db=db)
+        download=None
+        if operation=='download' and row['media_type']!='application/json':
+            download=FileResponse(path,media_type=row['media_type'],filename=filename)
+            if not source_row:return download
+        from .trace_links import needs_obs_query_refresh,report_projection
+        link_inputs=[]
+        _,link_projection=report_projection(store,row['job_id'],link_inputs,db)
+        if operation=='online' and source_row:
+            source,source_stamp=verified_file(store,source_row,db=db)
     def projection(value):return _project(link_projection(value))
     if operation=='download' and row['media_type']=='application/json':
         from ..vnext.result_store import read_result
@@ -524,7 +529,7 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
         return download
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     if not source_row:raise WorkbenchError('report_projection_unavailable',409)
-    source,source_stamp=verified_file(store,source_row)
+    if operation=='download':source,source_stamp=verified_file(store,source_row)
     request=json.loads(job['request'])
     kind=request.get('kind','trace')
     projection_id=_online_projection_identity(request,link_inputs)
@@ -563,7 +568,7 @@ def _online_projection_identity(request,link_inputs):
     # Trace and Fence reports embed the Trace link renderer in the saved HTML.
     version=3 if kind=='fence-gap' else 1
     if kind=='trace':
-        version=22 if request.get('frame_platform')=='auto' else 21
+        version=24 if request.get('frame_platform')=='auto' else 23
     prefix=TRACE_PRIORITY_ENCODING if kind=='trace' else TRACE_LINK_ENCODING
     # Gap delivery changes after publication and is shown in job details only.
     return prefix+request_digest((f'workbench-online-report/{version}',kind,link_inputs,None))
