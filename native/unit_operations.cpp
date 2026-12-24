@@ -331,6 +331,30 @@ V operation_threshold_counts(const SourceSet& sources,const ScopePlan& plan,
     return O{{"counts",std::move(result)},{"interval_operations",std::move(interval_operations)}};
 }
 
+// Single-version startup scans have operation bounds without frame assignments.
+// Use the same source-local window history as the comparison frame binder.
+static V window_owner(const FrameDirectory::WindowOwners& windows,I tid,I start,I end,const std::string& name) {
+    const auto client=windows.clients.find(tid);
+    if(client==windows.clients.end())return {};
+    const auto& history=client->second;
+    auto first=std::lower_bound(history.begin(),history.end(),start,
+        [](const auto& e,I t){return e.stamp<t;});
+    // With no transition in the operation, carry only an earlier observation.
+    if(first==history.end()||first->stamp>=end) {
+        if(first==history.begin())return {};
+        --first;
+    }
+    bool confirmed=first->confirmed,collision=false;
+    for(auto e=first+1;e!=history.end()&&e->stamp<end;++e) {
+        if(e->package!=first->package){collision=true;break;}
+        confirmed|=e->confirmed;
+    }
+    if(!confirmed&&!collision)return {};
+    return O{{"status",collision?"ambiguous_suffix":"resolved_process"},
+        {"application",collision?V():V(first->package)},{"recorded_name",name},
+        {"name_source","window_owner"},{"timestamp_ns",first->stamp}};
+}
+
 // Consume the existing full marker catalogue before window hydration releases it.
 // No parser policy, frame decisions or matching inputs are changed.
 V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const OperationBindings& operations,const ControlView& control) {
@@ -393,46 +417,77 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
         const auto source=threads.find(operation.source_index);
         if(source==threads.end()){emit(app,-1,"unknown","application_main_thread_unavailable");continue;}
         const auto lease=sources.acquire(operation.source_index);if(!lease.store)continue;
-        std::map<std::string,I> main_candidates;
-        for(const auto& thread:source->second) {
-            const auto& item=thread.second;const auto* pid=lease.store->process_id(thread.first);
-            const auto frame=std::lower_bound(item.frames.begin(),item.frames.end(),start);
-            if(pid&&*pid==thread.first&&frame!=item.frames.end()&&*frame<end)++main_candidates[item.application];
-        }
-        std::set<std::string> ambiguous;
-        bool emitted=false;
+        // Resolve comm only inside this source, operation window and drawing layer.
+        // A second package with the same suffix must not inherit the first one's bind.
+        std::map<int,facts::PackageIndex> packages;
+        using Owner=std::pair<int,std::string>;
+        std::vector<std::pair<I,Owner>> owners;
         for(const auto& thread:source->second) {
             const auto& item=thread.second;
-            if(!app.empty()&&app!=item.application)continue;
             const auto frame=std::lower_bound(item.frames.begin(),item.frames.end(),start);
             if(frame==item.frames.end()||*frame>=end)continue;
-            emitted=true;
-            const auto* pid=lease.store->process_id(thread.first);
-            if(!pid||*pid!=thread.first) {
-                if(!main_candidates.count(item.application)&&ambiguous.insert(item.application).second)
-                    emit(item.application,-1,"unknown","application_main_thread_unverified");
+            auto application=item.application;
+            if(!app.empty()) {
+                const auto bound=operation.frame_owners.find({item.platform,thread.first});
+                V client;
+                if(bound==operation.frame_owners.end()&&item.platform==1)
+                    client=window_owner(plan.frames->window_owners.at(operation.source_index),thread.first,start,end,application);
+                const auto& identity=bound==operation.frame_owners.end()?client:bound->second;
+                const auto status=str(identity,"status");
+                if(status=="ambiguous_suffix")continue;
+                if(status=="resolved_process")application=str(identity,"application");
+                auto [names,inserted]=packages.try_emplace(item.platform);
+                if(inserted&&app.size()>facts::package_comm_length)names->second.add(app);
+                if(application.size()>facts::package_comm_length)names->second.add(application);
+            }
+            owners.emplace_back(thread.first,Owner{item.platform,std::move(application)});
+        }
+        std::map<Owner,I> main_candidates;
+        bool matched=false;
+        for(auto& [tid,owner]:owners) {
+            if(!app.empty()) {
+                const auto& names=packages.at(owner.first);
+                owner.second=names.resolve(owner.second);
+                if(owner.second.empty()||owner.second!=names.resolve(app)) {
+                    owner.second.clear();
+                    continue;
+                }
+            }
+            matched=true;
+            const auto* pid=lease.store->process_id(tid);
+            if(pid&&*pid==tid)++main_candidates[owner];
+        }
+        std::set<Owner> ambiguous;
+        for(const auto& [tid,owner]:owners) {
+            const auto& item=source->second.at(tid);
+            const auto& application=owner.second;
+            if(!app.empty()&&application.empty())continue;
+            const auto* pid=lease.store->process_id(tid);
+            if(!pid||*pid!=tid) {
+                if(!main_candidates.count(owner)&&ambiguous.insert(owner).second)
+                    emit(application,-1,"unknown","application_main_thread_unverified");
                 continue;
             }
-            if(main_candidates[item.application]>1) {
-                if(ambiguous.insert(item.application).second)emit(item.application,-1,"unknown","ambiguous_application_main_thread");
+            if(main_candidates[owner]>1) {
+                if(ambiguous.insert(owner).second)emit(application,-1,"unknown","ambiguous_application_main_thread");
                 continue;
             }
             if(item.platform==2) {
-                auto evidence=harmony_operation_startup_state(*lease.store,thread.first,start,end,control);
+                auto evidence=harmony_operation_startup_state(*lease.store,tid,start,end,control);
                 const auto state=str(evidence,"state"), reason=str(evidence,"reason");
-                emit(item.application,thread.first,state.c_str(),reason.c_str(),-1,-1,std::move(evidence));
+                emit(application,tid,state.c_str(),reason.c_str(),-1,-1,std::move(evidence));
                 continue;
             }
             if(item.platform!=1) {
-                emit(item.application,thread.first,"unknown","ambiguous_application_platform");continue;
+                emit(application,tid,"unknown","ambiguous_application_platform");continue;
             }
             const auto bind=std::lower_bound(item.binds.begin(),item.binds.end(),start);
             if(bind!=item.binds.end()&&*bind<end) {
-                emit(item.application,thread.first,"cold","bindApplication_observed",*bind,item.bind_lines.at(*bind));continue;
+                emit(application,tid,"cold","bindApplication_observed",*bind,item.bind_lines.at(*bind));continue;
             }
             const bool covered=lease.store->first<=start&&lease.store->last>=end&&
                 facts::trace_integrity_complete(*lease.store)&&lease.store->open_markers==0;
-            const auto& calls=lease.store->function_rows(thread.first);
+            const auto& calls=lease.store->function_rows(tid);
             auto first=std::lower_bound(calls.begin(),calls.end(),start,[](const auto& call,I t){return call.start()<t;});
             const facts::Function *life=nullptr,*marker=nullptr,*stopped=nullptr;
             for(auto it=first;covered&&it!=calls.end()&&it->start()<end;++it) {
@@ -447,7 +502,7 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
                     life=&*it;
             }
             if(!marker&&!life) {
-                emit(item.application,thread.first,"unknown","startup_capture_coverage_unverified");continue;
+                emit(application,tid,"unknown","startup_capture_coverage_unverified");continue;
             }
             if(!marker)marker=life;
             const bool create=marker->name().rfind("performCreate:",0)==0&&marker->name().size()>14;
@@ -470,11 +525,11 @@ V operation_startup_states(const SourceSet& sources,const ScopePlan& plan,const 
             V evidence=O{{"basis","android_main_thread_lifecycle"},{"activation_marker",marker->name()},
                 {"activation_ns",marker->start()},{"activation_source_line",marker->line}};
             if(stopped)evidence["previous_stop_ns"]=stopped->start();
-            emit(item.application,thread.first,create?"warm":stopped?"hot":"warm_or_hot",
+            emit(application,tid,create?"warm":stopped?"hot":"warm_or_hot",
                 create?"activity_created_without_bind":stopped?"stopped_activity_resumed":"activity_instance_reuse_unverified",
                 -1,-1,std::move(evidence));
         }
-        if(!emitted)emit(app,-1,"unknown","application_main_thread_unavailable");
+        if(!matched)emit(app,-1,"unknown","application_main_thread_unavailable");
     }
     return result;
 }
@@ -1269,32 +1324,12 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
                 const auto source=sources.acquire(operation.source_index);
                 if(const auto* thread=source.store?source.store->thread_name(tid):nullptr)name=*thread;
             }
-            if(family.second==1){
-                const auto& clients=plan.frames->window_owners.at(operation.source_index).clients;
-                const auto client=clients.find(tid);
-                if(client!=clients.end()){
-                    const auto& history=client->second;
-                    auto first=std::lower_bound(history.begin(),history.end(),*operation.start_ns,
-                        [](const auto& e,I start){return e.stamp<start;});
-                    // No transition in the operation: only an earlier observation
-                    // in this recording can be carried forward, never a future one.
-                    if(first==history.end()||first->stamp>=*operation.end_ns){
-                        if(first!=history.begin())--first;
-                    }
-                    if(first!=history.end()&&first->stamp<*operation.end_ns){
-                        bool confirmed=first->confirmed,collision=false;
-                        for(auto e=first+1;e!=history.end()&&e->stamp<*operation.end_ns;++e){
-                            if(e->package!=first->package){collision=true;break;}
-                            confirmed|=e->confirmed;
-                        }
-                        if(confirmed||collision){
-                            operation.frame_owners[{family.second,tid}]=O{
-                                {"status",collision?"ambiguous_suffix":"resolved_process"},
-                                {"application",collision?V():V(first->package)},{"recorded_name",name},
-                                {"name_source","window_owner"},{"timestamp_ns",first->stamp}};
-                            continue;
-                        }
-                    }
+            if(family.second==1) {
+                auto owner=window_owner(plan.frames->window_owners.at(operation.source_index),tid,
+                    *operation.start_ns,*operation.end_ns,name);
+                if(!owner.null()) {
+                    operation.frame_owners[{family.second,tid}]=std::move(owner);
+                    continue;
                 }
             }
             const bool input=received(tid);

@@ -41,7 +41,7 @@ def test_operation_light_scan_frame_prefix(tmp_path, platform, bind, expected, e
 
 def run_startup(tmp_path, *, side='target', bind='main', windowed=True,
                 name='点击启动应用', normal=False, truncated=False, second=False, platform='aosp',final=False,
-                binary=False,bind_time=.1,duplicate_main=False,worker_frame=False,history=()):
+                binary=False,bind_time=.1,duplicate_main=False,worker_frame=False,history=(),declared='com.example.app'):
     rows=[];events=[]
     def event(t, tid, pid, app, body):
         rows.append((t, f'{app}-{tid} ({pid}) [000] .... {t:.9f}: print: {body}\n'))
@@ -83,7 +83,7 @@ def run_startup(tmp_path, *, side='target', bind='main', windowed=True,
     else:path.write_text(''.join(line for _,line in sorted(rows)),encoding='utf-8')
     source=_source(side,path,side=side,format='openharmony_sys' if binary else 'text_ftrace',
         sha256=hashlib.sha256(path.read_bytes()).hexdigest())
-    operation=dict(source_id=side,side=side,application='com.example.app',
+    operation=dict(source_id=side,side=side,application=declared,
         test_case_name='启动场景',test_case_execution_id='run1',operation_name=name,
         operation_index=1,start_us=50_000,end_us=1_200_000,time_domain='trace')
     if binary:operation.update(start_us=1_050_000,end_us=2_200_000)  # SYS fixture page base is 1s.
@@ -97,6 +97,33 @@ def run_startup(tmp_path, *, side='target', bind='main', windowed=True,
     if windowed:request['frame_fact_window_ms']=200
     if final:request.update(final_frame_results=True,frame_cards_only=True,output_profile='report')
     return native_unit.execute(request),manifest
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('windowed',[False,True])
+def test_declared_full_package_finds_unique_startup_comm(tmp_path,platform,windowed):
+    result,_=run_startup(tmp_path,platform=platform,windowed=windowed,declared='org.com.example.app')
+    row,=result['analysis']['operation_startup_states']
+    assert row['application']=='org.com.example.app'
+    assert row['state']=='cold' and row['main_thread_id']==100
+
+
+@pytest.mark.parametrize('peer',['net.com.example.app','org.com.example.app'])
+def test_startup_comm_never_borrows_another_process_bind(tmp_path,peer):
+    result,_=run_startup(tmp_path,declared='org.com.example.app',
+                         history=[(.92,.95,'Choreographer#doFrame 7',200,200,peer)])
+    row,=result['analysis']['operation_startup_states']
+    assert row['state']=='unknown' and row['main_thread_id'] is None
+
+
+@pytest.mark.parametrize('platform',['aosp','guest'])
+@pytest.mark.parametrize('windowed',[False,True])
+def test_confirmed_window_owner_prevents_suffix_reassignment(tmp_path,platform,windowed):
+    marker='notifyContentCapture(START) for {net.com.example.app/org.shared.Page}'
+    result,_=run_startup(tmp_path,platform=platform,declared='org.com.example.app',windowed=windowed,
+                         history=[(.91,.92,marker)])
+    row,=result['analysis']['operation_startup_states']
+    assert row['state']=='unknown' and row['main_thread_id'] is None
 
 
 @pytest.mark.parametrize('platform',['aosp','guest'])
@@ -364,6 +391,34 @@ def test_saved_states_reach_checkpoint_summary_packet_and_render(tmp_path):
         startup_state_comparison=compare(raw['analysis']['operation_startup_states']))
     display=project_answer(answer,evidence,dict(operation=single))
     assert display['startup_state_comparison']['text']=='启动条件 · 目标 冷启动 1 次'
+
+
+@pytest.mark.parametrize('platform',['guest','harmony'])
+def test_same_package_startup_only_uses_current_drawing_platform(tmp_path,platform):
+    from contextlib import nullcontext
+    from perfsage.vnext import completed_frames
+    from perfsage.vnext.frame_card_records import prepare
+    from perfsage.vnext.frame_card_report import compose
+    implementation=native_unit.implementation_identity()
+    raw,manifest=run_startup(tmp_path,platform=platform,final=True)
+    states=raw['analysis']['operation_startup_states']
+    original,=states
+    other=dict(original,state='hot',main_thread_id=200,execution_identity='other-platform')
+    if platform=='guest':other['platform']='harmony'
+    else:other.pop('platform')
+    states.append(other)
+    request=_request(manifest,'startup-states-target','startup-states',implementation)
+    request.update(final_frame_results=True,frame_cards_only=True,output_profile='report',frame_fact_window_ms=200)
+    prepared=prepare(raw,manifest)
+    # An explicit single-platform fixture omits the mixed-capture partition labels.
+    for finding in prepared['analysis']['findings']:finding['scope']['report_platform']=platform
+    for count in prepared['analysis'].get('frame_count_summary',()):count['report_platform']=platform
+    ref=completed_frames.save(tmp_path,request,prepared,nullcontext,lambda:False)
+    result=compose(manifest,[ref],'startup-states',implementation,cancelled=lambda:False)
+    try:
+        row,=result['platform_reports'][platform]['overview']['operation_comparison']['rows']
+        assert row['startup_state_comparison']['executions']==[original]
+    finally:result['findings'].close()
 
 
 @pytest.mark.parametrize('conflict',[False,True])

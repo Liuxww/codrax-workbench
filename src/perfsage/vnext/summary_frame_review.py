@@ -108,6 +108,16 @@ def review_index(overview):
             if preferred:
                 match['preferred_candidate']=preferred
             index[(identity,) + scope] = dict(operation_match=match)
+    # The saved observation still carries the recorded comm. The rendered
+    # card uses the resolved name. Both must see the same frame-specific review.
+    aliases={tuple(row[k] for k in _SCOPE):row['app_aliases'] for row in operations if row.get('app_aliases')}
+    if aliases:
+        recorded={}
+        for (identity,app,case,name),review in index.items():
+            for alias in aliases.get((app,case,name),()):
+                key=(identity,alias,case,name)
+                recorded[key]=review if index.get(key,review)==review else None
+        index.update(recorded)
     return index
 
 

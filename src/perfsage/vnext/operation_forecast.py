@@ -128,7 +128,17 @@ class OperationForecast:
     @staticmethod
     def project(analysis):
         """Keep no frame payloads or Trace buffers across the writer boundary."""
-        rows = []
+        # A completed case can identify a short comm through another capture's
+        # drawing lane, even when that capture has no jank. Keep names only.
+        names = {}
+        for lane in analysis.get('operation_alignment', ()):
+            names[lane['test_scene_name'], lane['platform'], lane['app_name'], lane['atom_scene_operation']] = None
+        for profile in analysis.get('operation_frame_profiles', ()):
+            names[profile['test_scene_name'], profile['report_platform'], profile['app_name'], profile['atom_scene_operation']] = None
+        for count in analysis.get('operation_threshold_counts') or analysis.get('operation_radar_threshold_counts') or ():
+            app, case, name = operation_key({'scope': count})
+            names[case, count['report_platform'], app, name] = None
+        rows = list(names)
         for row in analysis['findings']:
             if row.get('metric_kind') != 'jank' or not row.get('count', 1):
                 continue
@@ -160,14 +170,20 @@ class OperationForecast:
             if sides != {'target', 'baseline'}:
                 continue
             groups = defaultdict(list)
-            for _, platform, app, name, side, source, obs, count in completed:
-                groups[platform if platform in ('harmony', 'guest') else None].append(
+            applications = defaultdict(set)
+            for _, platform, app, name, *frame in completed:
+                platform = platform if platform in ('harmony', 'guest') else None
+                if not frame:
+                    applications[platform].add((app, case, name))
+                    continue
+                side, source, obs, count = frame
+                groups[platform].append(
                     dict(side=side, source_id=source, observation_id=obs, count=count, metric_kind='jank',
                          scope=dict(app_name=app, test_scene_name=case, atom_scene_operation=name)))
             for platform, records in groups.items():
                 # Reuse native deduplication and the normal admission order. No
                 # version total or validity decision is inferred for this prefix.
-                comparison = operation_comparison(records, 0, 0, complete=False)
+                comparison = operation_comparison(records, 0, 0, complete=False, application_keys=applications[platform])
                 if comparison['status'] != 'available':
                     continue
                 # Each case closes once. Count its distinct operation rows before

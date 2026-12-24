@@ -7,17 +7,20 @@ def _key(row):
 
 def attach_screen(comparison,reviews,records=()):
     if not reviews:return
-    from .operation_count_projection import operation_key
+    from .operation_count_projection import application_aliases,operation_key
+    aliases=application_aliases(comparison)
     targets={}
     for record in records:
         if record.get('side')=='target' and record.get('metric_kind')=='jank':
-            targets.setdefault((record.get('source_id'),operation_key(record)),[]).append(record)
+            targets.setdefault((record.get('source_id'),operation_key(record,aliases)),[]).append(record)
     index={_key(row):row for row in comparison['rows']}
     for item in reviews:
         t=item['target']
-        item['frame_refs']=[r['observation_id'] for r in targets.get((t['source_id'],_key(t)),())
+        target,baseline=(_key(item[s]) for s in ('target','baseline'))
+        target=aliases.get(target,target)
+        item['frame_refs']=[r['observation_id'] for r in targets.get((t['source_id'],target),())
                             if t['start_ns']<=r['start_ns']<r['end_ns']<=t['end_ns']]
-        for key in dict.fromkeys(_key(item[s]) for s in ('target','baseline')):
+        for key in dict.fromkeys((target,aliases.get(baseline,baseline))):
             if key not in index:
                 if not comparison.get('count_comparison_available'):
                     comparison.setdefault('unassigned_execution_alerts',[]).append(item)

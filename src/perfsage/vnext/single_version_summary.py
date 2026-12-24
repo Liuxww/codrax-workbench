@@ -9,7 +9,7 @@ from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
 from ..analysis.result_formatting import io_object_label, saved_io_objects
 from .contracts import stable_id
-from .operation_count_projection import operation_key
+from .operation_count_projection import application_aliases, operation_key
 from .operation_radar import investigate_capture
 from .summary_sources import SummarySourceInputs, map_summary_queries
 from .summary_statistics import SavedStatistics, _project, ms, root_group_ref, saved_impact_ns
@@ -173,6 +173,7 @@ class SingleVersionFacts:
         self.source_names = {source['source_id']: str(source.get('capture_name') or source.get('path') or '').replace(
             '\\', '/').rsplit('/', 1)[-1] for source in result.get('sources', ())}
         self.index = SavedStatistics(check)
+        self.aliases = application_aliases(result.get('overview', {}).get('operation_comparison'))
         self.operations = defaultdict(set)
         self.saved_frames = defaultdict(dict)
         self.groups = defaultdict(lambda: defaultdict(dict))
@@ -186,7 +187,7 @@ class SingleVersionFacts:
         identity = self.index.observations.get(row.get('observation_id'))
         if identity is None:
             return
-        operation = operation_key(row)
+        operation = operation_key(row, self.aliases)
         if identity not in self.operations[operation]:
             from .supply_breakdown import collect_frame
             collect_frame(self.supply_profiles,row,operation=operation)

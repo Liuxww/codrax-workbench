@@ -22,7 +22,7 @@ from .summary_agent import invoke_summary,policy_identity
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
-from .operation_count_projection import operation_key
+from .operation_count_projection import application_aliases, operation_key
 from .operation_artifact_names import operation_artifact_directory, operation_artifact_name
 
 SCHEMA='operation-agent-summary/21-strict-correspondence'
@@ -136,6 +136,7 @@ def select(overview,*,has_baseline=True,intensity='medium',statistics_only=False
     fields=('app_name','test_scene_name','atom_scene_operation','target_count')
     if has_baseline:fields+=('baseline_count','frame_count_delta')
     return [dict({key:row[key] for key in fields},
+        **({'app_aliases':row['app_aliases']} if not has_baseline and row.get('app_aliases') else {}),
         **({'startup_state_comparison':row['startup_state_comparison']} if row.get('startup_state_comparison') else {}),
         **({'execution_alerts':row['execution_alerts']} if row.get('execution_alerts') else {}),
         **(dict(unbound=True,index_gaps=has_index_gaps(row)) if row.get('unbound_executions') else {}),
@@ -231,6 +232,7 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None,pai
     observation.mark('start')
     root.mkdir(parents=True,exist_ok=True)
     records=result['findings'];summary=getattr(records,'summary_records',None)
+    aliases=application_aliases(result['overview'].get('operation_comparison'))
     names={source['source_id']:str(source.get('capture_name') or source.get('path') or '').replace('\\','/').rsplit('/',1)[-1]
         for source in result.get('sources',context.manifest.get('sources',[])) if source.get('source_id')}
     with ExitStack() as stack:
@@ -268,9 +270,10 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None,pai
         for row in summary() if summary else records:
             check()
             if single_facts is not None:single_facts.add(row)
-            key=stable_id('operation',operation_key(row))
+            scope_key=operation_key(row,aliases)
+            key=stable_id('operation',scope_key)
             if key not in paths and version is None:continue
-            value=version_summary._frame(row);app,case,operation=operation_key(row)
+            value=version_summary._frame(row);app,case,operation=scope_key
             if names.get(row.get('source_id')):value['trace_name']=names[row['source_id']]
             baseline=value.get('baseline') or {}
             if guest_sources:
@@ -643,7 +646,7 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
                 paths=facts=None
             result=summarize_single(context,result,check,facts=facts)
             del facts
-            if paths is not None:
+            if paths is not None and operations:
                 try:
                     result=attach_single_version_statistics(context,result,check,operations=operations,paths=paths)
                 except native_unit.NativeUnitCancelled:

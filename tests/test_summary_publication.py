@@ -303,6 +303,84 @@ def test_version_retry_cancel_or_final_failure_keeps_saved_conclusions(tmp_path,
     assert not marker.get('terminal_published') and not marker.get('summary_complete')
 
 
+@pytest.mark.parametrize('resume',[False,True])
+@pytest.mark.parametrize('empty,active',[('harmony','guest'),('guest','harmony')])
+def test_zero_jank_platform_keeps_counts_without_dispatch(tmp_path,monkeypatch,resume,empty,active):
+    from perfsage.vnext import operation_agent_summary,run_publication
+    from perfsage.vnext.run_pipeline import AnalysisContext
+    run,result=_saved_summary_fixture(tmp_path)
+    manifest=json.loads((run/'import.json').read_text('utf8'))
+    events=[];calls=[];snapshots=[]
+    context=AnalysisContext(run,manifest,manifest['config'],1,'native','frozen',None,0,summary_observer=events.append)
+    result['report_layout']['metric_kind']='jank'
+    zero=dict(detected_frame_count=18557,overview=dict(
+        version_comparison=dict(target_frame_count=0,baseline_frame_count=0,frame_count_delta=0),
+        operation_comparison=dict(status='available',rows=[dict(app_name='app',test_scene_name='case',
+            atom_scene_operation=str(i),target_count=0,baseline_count=0,frame_count_delta=0) for i in range(3)])))
+    result['platform_reports']={empty:zero,active:dict(overview=result['overview'])}
+    def summarize(selected,scoped,*,on_progress,**kwargs):
+        calls.append(selected.report_platform)
+        on_progress(scoped,finished=0,total=1)
+        return dict(scoped,overview=dict(scoped['overview'],done=True))
+    def persist(context,validated,**kwargs):
+        snapshots.append(validated.result)
+        return validated.result
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',summarize)
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    published=run_publication._publish_platform_reports(context,result,result['findings'],lambda:False,resume=resume)
+    assert calls==[active]
+    assert len(snapshots)==2 and all(s['platform_reports'][empty]==zero for s in snapshots)
+    assert published['platform_reports'][active]['overview']['done']
+    assert events[-1]['finished']==events[-1]['total']==1
+    assert all(e['platform_progress']['platform']==active for e in events if 'platform_progress' in e)
+
+
+@pytest.mark.parametrize('single,split',[(True,False),(False,False),(False,True)])
+def test_zero_jank_report_publishes_without_summary_or_recovery(tmp_path,monkeypatch,single,split):
+    from perfsage.vnext import operation_agent_summary,run_publication,summary_publication
+    from perfsage.vnext.result_store import write_result
+    from perfsage.vnext.run_pipeline import AnalysisContext
+    run,result=_saved_summary_fixture(tmp_path)
+    manifest=json.loads((run/'import.json').read_text('utf8'))
+    events=[]
+    context=AnalysisContext(run,manifest,manifest['config'],1,'native','frozen',None,0,summary_observer=events.append)
+    result['report_layout'].update(metric_kind='jank',has_baseline=not single)
+    counts=dict(target_frame_count=0)
+    if not single:counts.update(baseline_frame_count=0,frame_count_delta=0)
+    result['overview']['version_comparison']=counts
+    if split:result['platform_reports']={k:dict(overview=result['overview']) for k in ('guest','harmony')}
+    class Rows(list):
+        def close(self):pass
+    result['findings']=Rows()
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',lambda *a,**kw:pytest.fail('empty summary'))
+    def persist(context,validated,**kwargs):
+        assert kwargs.get('terminal',True)
+        write_result(run/'analysis.json',validated.result)
+        return validated.result
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    assert run_publication.publish_trace(context,result,[])==result
+    assert not events
+    assert not summary_publication.summary_run_pending(run)
+    assert run_publication.resume_frame_investigation(context,result,result['findings'],cancelled=lambda:False)==result
+    assert not events
+
+
+@pytest.mark.parametrize('counts,allowed',[
+    (dict(target_frame_count=0,baseline_frame_count=0),False),
+    (dict(target_frame_count=0,baseline_frame_count=4),True),
+    (dict(target_frame_count=4,baseline_frame_count=4),True),
+    (dict(target_frame_count=0),True)])
+def test_version_retry_requires_nonempty_jank_scope(tmp_path,counts,allowed):
+    from perfsage.vnext.result_store import write_result
+    from perfsage.vnext.summary_publication import version_summary_retry_input
+    run,saved,_=_version_retry_fixture(tmp_path)
+    saved['report_layout']['metric_kind']='jank'
+    saved['overview']['version_comparison']=counts
+    write_result(run/'analysis.json',saved)
+    assert bool(version_summary_retry_input(run)) is allowed
+    assert bool(version_summary_retry_input(run,replay=True)) is allowed
+
+
 @pytest.mark.parametrize('platforms',[('android',),('harmony','guest')])
 def test_comparison_publishes_once_per_platform_then_final(tmp_path,monkeypatch,platforms,caplog):
     from perfsage.vnext import operation_agent_summary,run_publication,report_publication

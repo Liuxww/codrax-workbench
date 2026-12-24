@@ -9,6 +9,7 @@ from contextlib import contextmanager,nullcontext
 from threading import Event,Lock,local
 from .frame_card_records import SCHEMA, project_card_ledgers
 from .operation_coverage import execution_lookup, operation_execution_coverage, unbound_operation
+from .operation_count_projection import application_aliases, operation_key
 from .frame_problem_index import project_index, version_problem_groups
 from .finding_evidence import with_supplemental_operations
 from .platform_scope import application_display_name, frame_application_label
@@ -93,8 +94,9 @@ class PlatformFindings:
 
 class SavedFrameCards(JsonRows):
     """The existing renderer's read-only row protocol, backed by final output."""
-    def __init__(self,reader,projection=None,*,positions,baseline_links=None,executions=None,packed=None):
+    def __init__(self,reader,projection=None,*,positions,baseline_links=None,executions=None,packed=None,aliases=None):
         self.reader=reader
+        self.aliases=aliases
         self.packed=packed
         self.projection=projection
         self.positions=positions
@@ -115,6 +117,9 @@ class SavedFrameCards(JsonRows):
         else:
             row=self.reader.finding_at(position)
         card=dict(row['frame_card'],frame_count=row.get('count',1))
+        if self.aliases:
+            key=(card.get('app_name'),card.get('test_scene_name'),card.get('atom_scene_operation'))
+            if key in self.aliases:card['app_name']=self.aliases[key][0]
         # Preserve the owning callback clock even for baseline-only and unpaired cards.
         # The analysis window may start on a different frame.
         from .frame_card_records import _callback_start
@@ -135,7 +140,6 @@ class SavedFrameCards(JsonRows):
             for field in ('display_execution_id','capture_label'):
                 if execution.get(field) is not None:card[field]=execution[field]
         if self.executions is not None and card.get('atom_scene_operation') in (None,'','未提供操作'):
-            from .operation_count_projection import operation_key
             if operation_key(row)[2]=='未提供操作':
                 card['unbound_operation']=unbound_operation(row,execution)
         if self.baseline_links:
@@ -396,8 +400,6 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     profile['overview_conclusion_basis']=='displayed_first_conclusion' else 'frame_primary_conclusion',
                     problem_aggregation_version=VERSION if ledger_report else 'supported-mechanism-overview/1')
                 if has_baseline:data['overview']['root_cause_distribution_basis']='single_frame_first_conclusion'
-                if manifest['config'].get('workbench_agent_policy') or manifest['config'].get('analysis_intent_id'):
-                    data['overview']['version_problem_groups']=version_problem_groups(problem_index,by_id)
                 from .page_distribution import page_distribution
                 progress.observe(dict(phase='page_distribution'))
                 pages=page_distribution([],list(by_id.values()))
@@ -417,35 +419,50 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 progress.observe(dict(phase='operation_comparison'))
                 if executions:
                     data['overview']['operation_execution_coverage']=coverage
-                data['overview']['operation_comparison']=operation_comparison(
+                profiles=[r for r in operation_profiles if platform is None or r['report_platform']==platform]
+                comparison=data['overview']['operation_comparison']=operation_comparison(
                     by_id.values(),target,baseline,executions=executions,
+                    application_keys=((r['app_name'],r['test_scene_name'],r['atom_scene_operation']) for r in profiles),
                     alignment=(lane for lane in operation_alignment if platform is None or lane['platform']==platform),
                     complete=not excluded and
                     all(state in ('succeeded','completed','pass') for state in states) and
                     not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources),
                     threshold_counts=(row for row in threshold_counts
                                       if platform is None or row['report_platform']==platform))
-                if operation_profiles:
+                if manifest['config'].get('workbench_agent_policy') or manifest['config'].get('analysis_intent_id'):
+                    data['overview']['version_problem_groups']=version_problem_groups(problem_index,by_id,comparison)
+                if profiles:
                     from .operation_validity import attach_screen
                     from perfsage import native_unit
-                    profiles=[r for r in operation_profiles if platform is None or r['report_platform']==platform]
                     permit=compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission else nullcontext()
                     with permit:
                         screen=native_unit.execute(dict(schema='native-operation-screen-request/1',
                             records=profiles),cancelled=cancelled)
-                    attach_screen(data['overview']['operation_comparison'],screen['reviews'],by_id.values())
+                    attach_screen(comparison,screen['reviews'],by_id.values())
                 if startup_states:
                     progress.observe(dict(phase='startup_state_comparison'))
                     from perfsage import native_unit
+                    aliases=application_aliases(comparison)
+                    states_for_report=[]
+                    for state in startup_states:
+                        # Only Harmony main-thread records carry the lifecycle platform tag.
+                        # Unbound unknowns have no thread and supply no startup marker.
+                        if platform and state.get('main_thread_id') and (platform=='harmony')!=(state.get('platform')=='harmony'):
+                            continue
+                        _,case,name=operation_key({'scope':state['scope']})
+                        key=(state['application'],case,name)
+                        if key in aliases:
+                            state=dict(state,application=aliases[key][0])
+                        states_for_report.append(state)
                     permit=compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission else nullcontext()
                     with permit:
                         startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',
-                            records=startup_states),cancelled=cancelled)
+                            records=states_for_report),cancelled=cancelled)
                     by_operation={(row['app_name'],row['test_scene_name'],row['atom_scene_operation']):row
                         for row in startup['rows']}
-                    for row in data['overview']['operation_comparison']['rows']:
-                        comparison=by_operation.get((row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
-                        if comparison:row['startup_state_comparison']=comparison
+                    for row in comparison['rows']:
+                        startup_row=by_operation.get((row['app_name'],row['test_scene_name'],row['atom_scene_operation']))
+                        if startup_row:row['startup_state_comparison']=startup_row
                 return data
             from .baseline_trace_links import save_source_operations
             save_source_operations(sources,manifest)
@@ -691,8 +708,9 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
     from .report import _render_projected
     positions=frame_scan.positions
     executions=execution_lookup(meta['overview'].get('operation_execution_coverage') or {})
+    aliases=application_aliases(meta['overview'].get('operation_comparison'))
     frames=SavedFrameCards(reader,projection,positions=positions['target'],packed=frame_scan.packed,baseline_links=frame_scan.baseline_links,
-                           executions=executions)
+                           executions=executions,aliases=aliases)
     data=dict(report_layout=meta['report_layout'],overview=with_supplemental_operations(meta['overview']),
         frame=dict(overview=meta['frame_page_overview'],items=[]))
     if meta.get('user_operation_replays'):
@@ -734,6 +752,6 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
     if data['report_layout'].get('has_baseline'):
         data['frame']['baseline_items_available']=meta.get('baseline_frame_cards_available',False)
         if data['frame']['baseline_items_available']:
-            data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'],executions=executions,packed=frame_scan.packed)
+            data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'],executions=executions,packed=frame_scan.packed,aliases=aliases)
     yield from _render_projected(data,meta,transform,scratch_dir=reader.path.parent,
         gap_collection_status=gap_collection_status,platform_view=platform_view)

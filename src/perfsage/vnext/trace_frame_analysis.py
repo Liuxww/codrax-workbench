@@ -8,7 +8,7 @@ from perfsage import native_unit
 from perfsage.codrax_capacity import endpoint_pool_capacity
 from .contracts import stable_id
 from .execution_control import check_cancelled
-from .operation_count_projection import operation_key
+from .operation_count_projection import application_aliases, operation_key
 
 LOG=logging.getLogger(__name__)
 SCHEMA='trace-frame-analysis/1'
@@ -72,14 +72,16 @@ def frame_groups(result,check=lambda:None,*,operation_keys=None):
     """Retain native context boundaries for export within the selected operations."""
     records=result['findings']
     read=getattr(records,'frame_group_records',None) or getattr(records,'summary_records',None)
+    comparison=result.get('overview',{}).get('operation_comparison') or {}
+    aliases=application_aliases(comparison)
     statistics={(r['app_name'],r['test_scene_name'],r['atom_scene_operation']):r
-        for r in (result.get('overview',{}).get('operation_comparison') or {}).get('rows') or []}
+        for r in comparison.get('rows') or []}
     groups={};seen={}
     has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False
     for row in read() if read else records:
         check()
         if row.get('side')!='target' or row.get('metric_kind')!='jank' or row.get('count',1)<=0:continue
-        key=operation_key(row)
+        key=operation_key(row,aliases)
         if operation_keys is not None and key not in operation_keys:continue
         identity=row['observation_id']
         if identity in seen:
@@ -98,9 +100,12 @@ def frame_groups(result,check=lambda:None,*,operation_keys=None):
         card=row.get('frame_card') or {}
         from .legacy_report_adapter import _scope
         raw_scope=_scope(row)
+        report_scope={k:card.get(k,raw_scope[k]) for k in ('app_name','test_scene_name','atom_scene_operation')}
+        if report_scope['app_name'] in statistics.get(key,{}).get('app_aliases',()):
+            report_scope['app_name']=key[0]
         groups[key]['target_frames'][identity]=dict({k:row.get(k) for k in
             ('observation_id','source_id','side','thread_id','start_ns','end_ns')},
-            report_scope={k:card.get(k,raw_scope[k]) for k in ('app_name','test_scene_name','atom_scene_operation')},
+            report_scope=report_scope,
             vsync_id=(row.get('frame_metrics') or {}).get('vsync_id',(card.get('target') or {}).get('vsync_id')),
             report_frame_keys=list(dict.fromkeys([identity]+([card['frame_key']] if card.get('frame_key') else []))))
     return list(groups.values())

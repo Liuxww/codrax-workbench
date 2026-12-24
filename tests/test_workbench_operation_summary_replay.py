@@ -45,9 +45,14 @@ def test_single_operation_replay_inspects_generates_and_publishes_separate_previ
     overview = dict(version_comparison=dict(target_frame_count=5, baseline_frame_count=2,
                                             frame_count_delta=3, frame_count_delta_ratio=1.5),
                     operation_comparison=dict(rows=[row]))
-    result = dict(overview=overview, report_layout=dict(has_baseline=True))
+    result = dict(overview=overview, report_layout=dict(has_baseline=True, metric_kind='jank'))
     if platform != 'default':
         result['platform_reports'] = {platform:dict(result)}
+        # Legacy zero-jank companions can still contain generated HTML.
+        companion = 'guest' if platform == 'harmony' else 'harmony'
+        result['platform_reports'][companion] = dict(overview=dict(
+            version_comparison=dict(target_frame_count=0, baseline_frame_count=0),
+            operation_comparison=dict(rows=[dict(row, target_count=0, baseline_count=0, frame_count_delta=0)])))
     analysis.write_text(json.dumps(result), encoding='utf-8')
     original = analysis.read_bytes()
     with store.db(write=True) as db:

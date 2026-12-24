@@ -3,16 +3,24 @@ from ..analysis.decision_kernel import project_counts
 from .operation_coverage import unbound_operation
 
 
-def operation_key(row):
+def application_aliases(comparison):
+    """Reuse the native decision for this partition, case and operation only."""
+    return {(alias,row['test_scene_name'],row['atom_scene_operation']):
+            (row['app_name'],row['test_scene_name'],row['atom_scene_operation'])
+            for row in (comparison or {}).get('rows',()) for alias in row.get('app_aliases',())}
+
+
+def operation_key(row,aliases=None):
     from .legacy_report_adapter import _scope
     scope=_scope(row);card=row.get('frame_card') or {}
-    return (scope['app_name'] or card.get('app_name') or '未提供应用',
-            scope['test_scene_name'] or card.get('test_scene_name') or '未提供用例',
-            scope['atom_scene_operation'] or card.get('atom_scene_operation') or '未提供操作')
+    key=(scope['app_name'] or card.get('app_name') or '未提供应用',
+         scope['test_scene_name'] or card.get('test_scene_name') or '未提供用例',
+         scope['atom_scene_operation'] or card.get('atom_scene_operation') or '未提供操作')
+    return aliases.get(key,key) if aliases else key
 
 
 def operation_comparison(records, target_total, baseline_total, *, complete=True, threshold_counts=(), executions=None,
-                         alignment=()):
+                         alignment=(),application_keys=()):
     groups={};identities={};encoded=[];excluded={}
     executions=executions or {}
     unbound={};contexts={}
@@ -48,6 +56,7 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
     keys.update(dict.fromkeys(excluded))
     keys.update(dict.fromkeys((x['app_name'],x['test_scene_name'],x['atom_scene_operation']) for x in alignment))
     keys.update(dict.fromkeys(operation_key({'scope':x}) for x in threshold_counts))
+    keys.update(dict.fromkeys(application_keys))
     aliases={}
     ambiguous=set()
     if len(keys)>1 and any(len(k[0] or '')==15 for k in keys):
@@ -128,7 +137,12 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
         rows.append(dict(app_name=app,test_scene_name=scene,atom_scene_operation=name,target_count=0,
                          baseline_count=0,frame_count_delta=0,operation_alignment=lanes))
     from .operation_behavior_report import drawing_observations
+    observed={}
+    for original,canonical in aliases.items():
+        observed.setdefault(canonical,[]).append(original[0])
     for row in rows:
+        if names:=observed.get((row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):
+            row['app_aliases']=names
         if lanes:=row.get('operation_alignment'):
             row['drawing_observations']=list(drawing_observations(lanes))
     # Validate saved observation coverage against the existing overview census

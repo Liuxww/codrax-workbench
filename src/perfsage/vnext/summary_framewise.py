@@ -1676,7 +1676,7 @@ def comparison_coverage(plan,*,single_version_view=False,include_markdown=True,i
                 if scope.get('side')=='target'
                 and scope.get('operation_name')==plan.operation.get('atom_scene_operation')
                 and scope.get('test_case_name')==plan.operation.get('test_scene_name')
-                and scope.get('application_name') in (None,plan.operation.get('app_name')))
+                and scope.get('application_name') in (None,plan.operation.get('app_name'),*plan.operation.get('app_aliases',())))
             sources=[plan.sources[source_id] for source_id in plan.sources
                 if source_id in source_ids and plan.sources[source_id].get('side')=='target']
         else:

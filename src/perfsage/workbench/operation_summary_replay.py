@@ -9,6 +9,7 @@ from uuid import uuid4
 from ..report_recovery import atomic_json, staged_binary
 from ..vnext.contracts import stable_id
 from ..vnext.result_store import ResultReader
+from ..vnext.summary_publication import empty_jank_scope
 from .artifacts import _controlled, _project
 from .contracts import WorkbenchError
 
@@ -36,6 +37,8 @@ def saved_operations(store, job):
         has_baseline = layout.get('has_baseline', False)
         section, rows_key = ('operation_comparison', 'rows') if has_baseline else ('trace_frame_analysis', 'groups')
         overview = scope.get('overview') or {}
+        if empty_jank_scope(layout, overview):
+            continue
         for row in (overview.get(section) or {}).get(rows_key, ()):
             evidence = row.get('operation_evidence') or {}
             if not evidence.get('summary_html') and not evidence.get('operation_summary', {}).get('overview'):

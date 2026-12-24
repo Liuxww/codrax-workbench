@@ -29,6 +29,17 @@ def sample(decision='no_correspondence'):
     return dict(overview=dict(operation_comparison=dict(rows=[operation])),frame=dict(items=[card]))
 
 
+def test_raw_and_displayed_package_share_only_their_own_frame_review():
+    from perfsage.vnext.summary_frame_review import review_index
+    data=sample()
+    op,=data['overview']['operation_comparison']['rows']
+    op.update(app_name='org.example.package',app_aliases=['example.package'])
+    reviews=review_index(data['overview'])
+    assert reviews['target-alias','example.package','case','open'] is reviews['target-alias','org.example.package','case','open']
+    assert ('target-alias','example.package','other','open') not in reviews
+    assert ('target-alias','net.example.package','case','open') not in reviews
+
+
 @pytest.mark.parametrize('decision',['retain','reference_only','insufficient','target_only'])
 def test_skipped_model_review_preserves_all_native_pair_fields(decision):
     data=sample(decision)

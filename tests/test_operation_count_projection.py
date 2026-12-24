@@ -22,6 +22,83 @@ def test_alignment_comm_group_preserves_sources_and_collisions():
     records=[records[0],row('b','baseline','Open',app='net.'+tail)]
     result=projection.operation_comparison(records,1,1,alignment=[lane])
     assert len(result['rows'])==2 and not any('operation_alignment' in x for x in result['rows'])
+    assert not projection.application_aliases(result)
+
+
+def test_short_application_resolution_is_local_and_collision_keeps_raw_observations():
+    short='example.package'
+    records=[row(str(i),'target',name,app=short,case=case)
+             for i,(case,name) in enumerate([('Case','Open'),('Other','Open'),('Case','Scroll')])]
+    keys=[('org.'+short,'Case','Open'),('net.'+short,'Other','Open')]
+    comparison=projection.operation_comparison(records,3,0,application_keys=keys)
+    aliases=projection.application_aliases(comparison)
+    assert [projection.operation_key(r,aliases)[0] for r in records]==['org.'+short,'net.'+short,short]
+    keys.append(('net.'+short,'Case','Open'))
+    comparison=projection.operation_comparison(records,3,0,application_keys=keys)
+    aliases=projection.application_aliases(comparison)
+    assert projection.operation_key(records[0],aliases)==(short,'Case','Open')
+    assert comparison['count_comparison_available'] and len(comparison['rows'])==3
+
+
+@pytest.mark.parametrize('platform',['guest','aosp','harmony'])
+def test_resolved_operation_owns_screen_summary_and_selected_frames(tmp_path,platform):
+    import json
+    from types import SimpleNamespace
+    from perfsage.vnext import operation_agent_summary as ops
+    from perfsage.vnext.frame_card_report import SavedFrameCards
+    from perfsage.vnext.frame_problem_index import version_problem_groups
+    from perfsage.vnext.operation_validity import attach_screen
+    from perfsage.vnext.single_version_summary import SingleVersionFacts
+    from perfsage.vnext.summary_statistics import SavedStatistics
+    from perfsage.vnext.trace_frame_analysis import frame_groups
+    from test_operation_agent_summary import setup
+
+    context,result=setup(tmp_path,[0])
+    records=result['findings'].rows
+    short='example.package';full='org.'+short
+    for frame in records:
+        frame['scope'].update(application=short,report_platform=platform)
+        frame['frame_card'].update(app_name=short,test_scene_name='Case',atom_scene_operation='Op0')
+        frame['frame_card']['target']['analysis_results']=[dict(root_cause_id='gc_pause',root_cause='GC')]
+    lane=dict(app_name=full,test_scene_name='Case',atom_scene_operation='Op0',
+              execution_id=1,operation_ordinal=2,platform=platform,
+              target=dict(source_id='source-target',thread_id=1,start_ns=0,end_ns=600,frames=1,stages=[],
+                          application=full,before_first_ns=0,after_last_ns=100,missing=[]))
+    overview=result['overview']
+    comparison=overview['operation_comparison']=projection.operation_comparison(records,1,1,alignment=[lane])
+    # A saved projection must be sufficient to recover the same dispatch identity.
+    comparison=overview['operation_comparison']=json.loads(json.dumps(comparison))
+    profile=dict(app_name=short,test_scene_name='Case',atom_scene_operation='Op0',start_ns=0,end_ns=600)
+    alert=dict(target=dict(profile,source_id='source-target'),baseline=dict(profile,source_id='source-baseline'))
+    attach_screen(comparison,[alert],records)
+    operation,=comparison['rows']
+    assert operation['app_name']==full and operation['execution_alerts']==[alert]
+    assert alert['frame_refs']==['target-0'] and alert['target']['app_name']==short
+    selected=ops.select(overview,statistics_only=True)
+    identity=selected[0]['operation_id']
+    facts=SingleVersionFacts(result,lambda:None)
+    paths=ops._prepare(context,result,selected,lambda:None,single_facts=facts)
+    header,*frames=map(json.loads,paths[identity][0].read_text('utf8').splitlines())
+    assert [(f['application'],f['operation_id']) for f in frames]==[(full,identity)]*2
+    stats=SavedStatistics();stats.set_baseline_scope(header['operation'])
+    for frame in frames:stats.add(frame)
+    assert stats.baseline_coverage()==dict(expected_frames=1,observed_frames=1,missing_root_frames=0,complete=True)
+    incomplete=SavedStatistics();incomplete.set_baseline_scope(header['operation'])
+    for frame in frames:
+        if frame['side']=='target':incomplete.add(frame)
+    assert not incomplete.baseline_coverage()['complete']
+    cards=SavedFrameCards(SimpleNamespace(finding_at=records.__getitem__),positions=range(len(records)),
+                          aliases=projection.application_aliases(comparison))
+    assert [card['app_name'] for card in cards]==[full,full]
+    key=(full,'Case','Op0')
+    assert set(facts.operations)=={key}
+    group,=frame_groups(result,operation_keys={key})
+    assert group['operation_id']==identity and group['target_ids']==['target-0']
+    assert group['target_frames']['target-0']['report_scope']['app_name']==full
+    index=dict(groups=[],issues=[],gaps=dict(unassigned=['target-0']))
+    directory=version_problem_groups(index,{'target-0':records[0]},comparison)
+    assert directory['operations']=={identity:dict(unassigned=1)}
+    assert records[0]['scope']['application']==records[0]['frame_card']['app_name']==short
 
 
 def test_native_operation_counts_union_sides_dedup_and_sort(monkeypatch):

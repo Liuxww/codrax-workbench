@@ -7,15 +7,16 @@ from perfsage import native_unit
 from .execution_control import check_cancelled
 from .platform_scope import source_platform
 from .contracts import stable_id
-from .operation_count_projection import operation_key
+from .operation_count_projection import application_aliases, operation_key
 
 
-def version_problem_groups(index, rows):
+def version_problem_groups(index, rows, comparison=None):
     """Join native memberships to this report partition before discarding the row index."""
+    aliases = application_aliases(comparison)
     owners = {}
     def owner(identity):
         if identity not in owners:
-            owners[identity] = stable_id('operation', operation_key(rows[identity]))
+            owners[identity] = stable_id('operation', operation_key(rows[identity], aliases))
         return owners[identity]
 
     # Keep the complete member sets in frame_problem_index only. Never group

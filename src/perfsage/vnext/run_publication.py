@@ -294,14 +294,21 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
     from .frame_card_report import PlatformFindings
     from .operation_agent_summary import add_summaries
     from .single_version_summary import eligible as single_version, selected_operation_keys, finalize_version
-    from .summary_publication import SummaryPublication
+    from .summary_publication import SummaryPublication,empty_jank_scope
     from .trace_frame_analysis import eligible as ordinary_trace,frame_groups
     reports=dict(result['platform_reports'])
     config=context.manifest['config']
-    with SummaryPublication(context,result,rows,cancelled,total=len(reports)) as publication:
-        publication.state['unit']='platforms'
-        for index,(key,meta) in enumerate(tuple(reports.items())):
+    scheduled=[key for key,meta in reports.items()
+               if not empty_jank_scope(result['report_layout'],meta['overview'])]
+    publication=SummaryPublication(context,result,rows,cancelled,total=len(scheduled))
+    if not scheduled:
+        return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),
+            finding_reader=publication.finding_reader,cancelled=cancelled)
+    publication.state['unit']='platforms'
+    with publication:
+        for index,key in enumerate(scheduled):
             check_cancelled(cancelled)
+            meta=reports[key]
             selected_context=replace(context,report_platform=key)
             scoped={**result,**meta,'findings':PlatformFindings(rows,key)}
             del scoped['platform_reports']
@@ -333,18 +340,20 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
             publication.state.pop('frame_progress',None)
         result=persist_analysis(context,ValidatedAnalysis(result=dict(result,platform_reports=reports),groups=[]),
             finding_reader=publication.finding_reader,cancelled=cancelled)
-        publication.state.update(finished=len(reports),report_available=True)
+        publication.state.update(finished=len(scheduled),report_available=True)
         publication.published()
         return result
 
 
 def resume_frame_investigation(context,result,rows,*,cancelled):
+    from .summary_publication import SummaryPublication,empty_jank_scope
     if result.get('platform_reports'):
         return _publish_platform_reports(context,result,rows,cancelled,resume=True)
+    if empty_jank_scope(result.get('report_layout') or {},result['overview']):
+        return publish_trace(context,result,[],cancelled=cancelled,summarize_version=False)
     from .operation_agent_summary import COMPARISON_SUMMARY_STAGES, add_summaries
     from .single_version_summary import eligible as single_version, selected_operation_keys
     from .summary_framewise import ARCHITECTURE
-    from .summary_publication import SummaryPublication
     from .trace_frame_analysis import frame_groups
     operations=result['overview'].get('operation_comparison') or {}
     aligned=(context.config.get('summary_architecture')==ARCHITECTURE
@@ -374,18 +383,18 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
     from .frame_card_records import SCHEMA
     if result.get('frame_card_schema')==SCHEMA:
         from .frame_card_report import CardRecords
+        from .summary_publication import SummaryPublication,empty_jank_scope
         rows=result['findings']
         direct_reader=PublishedCardRows(rows) if isinstance(rows,CardRecords) else lambda:iter(rows)
         try:
             if summarize_version and result.get('platform_reports'):
                 return _publish_platform_reports(context,result,rows,cancelled)
-            if summarize_version:
+            if summarize_version and not empty_jank_scope(result.get('report_layout') or {},result.get('overview') or {}):
                 from .operation_agent_summary import add_summaries,select
                 from .single_version_summary import (
                     SCHEMA as SINGLE_VERSION_SCHEMA, eligible as single_version, selected_operation_keys, finalize_version)
                 if single_version(context.manifest,result):
                     from perfsage.output_branding import report_path
-                    from .summary_publication import SummaryPublication
                     from .trace_frame_analysis import frame_groups
                     config=context.manifest['config']
                     selected=selected_operation_keys(result['overview'],config)
@@ -416,7 +425,6 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                     if context.manifest.get('config',{}).get('analysis_intensity','medium')!='high':
                         return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=direct_reader,cancelled=cancelled)
                     groups=frame_groups(result,lambda:check_cancelled(cancelled))
-                    from .summary_publication import SummaryPublication
                     publication=SummaryPublication(context,result,rows,cancelled,total=sum(len(g['target_ids']) for g in groups))
                     publication.state['unit']='frames'
                     with publication:
@@ -428,7 +436,6 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                 from .version_summary import _eligible
                 if _eligible(context.manifest,result) and context.manifest.get('config',{}).get('analysis_intensity')!='low':
                     from .summary_framewise import ARCHITECTURE
-                    from .summary_publication import SummaryPublication
                     framewise=context.manifest.get('config',{}).get('summary_architecture')==ARCHITECTURE and result.get('kind')!='fence-gap'
                     total=len(select(result.get('overview') or {},
                         has_baseline=(result.get('report_layout') or {}).get('has_baseline') is not False,

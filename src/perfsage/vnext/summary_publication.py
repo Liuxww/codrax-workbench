@@ -43,6 +43,13 @@ def published_frame_input(run, *, preview=False):
     return None
 
 
+def empty_jank_scope(layout,overview):
+    """Detected frames and execution rows can exist even when neither side has jank."""
+    counts=overview.get('version_comparison') or {}
+    return (layout.get('metric_kind')=='jank' and counts.get('target_frame_count')==0
+            and (layout.get('has_baseline') is False or counts.get('baseline_frame_count')==0))
+
+
 def _summary_requested(manifest,capture_case_receipt):
     config=manifest.get('config') or {}
     from .version_summary import _version_scope
@@ -56,6 +63,7 @@ def _summary_requested(manifest,capture_case_receipt):
 def summary_publication_pending(manifest,result,marker,*,capture_case_receipt=False):
     """Whether saved native success still lacks its required summary receipt."""
     if not _summary_requested(manifest,capture_case_receipt):return False
+    if empty_jank_scope(result.get('report_layout') or {},result.get('overview') or {}):return False
     from .version_summary import _eligible
     from .trace_frame_analysis import eligible as ordinary_trace
     from .single_version_summary import eligible as single_version
@@ -104,6 +112,7 @@ def version_summary_retryable(manifest,result,*,replay=False):
     if (not _summary_requested(manifest,False) or result.get('status')!='succeeded'
             or result.get('frame_card_schema')!=SCHEMA or not _eligible(manifest,result)):return False
     overview=result.get('overview') or {};version=overview.get('agent_version_summary') or {}
+    if empty_jank_scope(result.get('report_layout') or {},overview):return False
     retry_pending=(version.get('status')=='pending' and version.get('generation_in_progress') is True
         and version.get('generation_mode')=='version_summary_retry')
     from .summary_agent import OPERATION_ROLLUP_POLICY
@@ -202,7 +211,7 @@ def _version_summary_retry_receipt(run,manifest,result,directories,*,replay=Fals
     if result is None:
         reader=_version_retry_reader(run)
         if reader is None:return None
-        result=reader.read(('kind','frame_card_schema','overview','run_id','status','analysis_fingerprint'))
+        result=reader.read(('kind','frame_card_schema','report_layout','overview','run_id','status','analysis_fingerprint'))
     if result.get('run_id')!=run.name or not version_summary_retryable(manifest,result,replay=replay):return None
     from .contracts import stable_id
     from .summary_investigation_json import rank_investigations

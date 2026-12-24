@@ -3804,7 +3804,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         ${typeof feedbackLoad!=='undefined' && feedbackLoad && i.frame_key ? `<button type="button" class="pager-btn" data-feedback-card="${index}">反馈此帧</button>` : ''}
       </div>
       <div class="frame-body">
-        ${i.execution_check&&i.execution_check.status!=='执行证据不足，仅对比已对齐阶段'
+        ${i.execution_check&&!['执行证据不足，仅对比已对齐阶段','执行观测差异'].includes(i.execution_check.status)
           ?`<details><summary>执行核对 · ${esc(i.execution_check.status)}。原始匹配仅表示帧对应关系。</summary>${esc(i.execution_check.detail)}</details>`:''}
         ${i.matching_review&&i.matching_review.review_origin!=='native_saved'?`<p class="muted">匹配复核：${esc(({retain:'保留原匹配',reference_only:'保留原匹配',no_correspondence:'无对应帧',insufficient:'匹配未确认',target_only:'单版本'})[i.matching_review.decision]||'未确认')}。${esc(i.matching_review.reason||'')}${i.difference_investigation?.status==='matching_review_withdrawn'?' 原匹配的双帧差异结论已撤下，保留单帧原生事实。':''}</p>`:''}
         ${verified?.reason?`<p class="muted">${esc(verified.reason)}</p>`:''}

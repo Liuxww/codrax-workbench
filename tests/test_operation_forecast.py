@@ -35,6 +35,22 @@ def test_draft_limit_grows_with_distinct_operations(operations,limit):
     assert forecast.draft_limit(operations)==limit
 
 
+def test_forecast_keeps_only_own_layer_names_from_zero_jank_batches(tmp_path):
+    session=forecast.OperationForecast(context_for(tmp_path),None,None)
+    batches=[dict(cases=[case],sources=[dict(side=side)]) for case,side in
+             [('case','target'),('case','baseline'),('x','target'),('y','target'),('z','target')]]
+    assert session.start(batches,{})
+    scope=dict(report_platform='guest',application='example.package',test_case_name='case',operation_name='open')
+    row=dict(side='target',count=3,metric_kind='jank',observation_id='id',source_id='s',scope=scope)
+    session.completed(0,dict(reusable=True),session.project(dict(findings=[row])))
+    lanes=[dict(test_scene_name='case',atom_scene_operation='open',platform=p,app_name=app)
+           for p,app in [('guest','org.example.package'),('harmony','net.example.package')]]
+    session.completed(1,dict(reusable=True),session.project(dict(findings=[],operation_alignment=lanes)))
+    leader,=session.leaders['guest']
+    assert (leader['app_name'],leader['target_count'],leader['baseline_count'])==('org.example.package',3,0)
+    assert 'harmony' not in session.leaders
+
+
 def test_large_population_allows_late_entrants_without_admitting_everyone(tmp_path):
     # Keep the executor deterministic. Every submitted draft has actually run.
     class CompletedPool:
