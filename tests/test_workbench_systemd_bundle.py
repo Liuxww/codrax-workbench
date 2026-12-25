@@ -60,6 +60,12 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
         assert all(hashlib.sha256(archive.read(name)).hexdigest()==digest
                    for name,digest in receipt['files_sha256'].items())
         extracted=tmp_path/'extracted';archive.extractall(extracted)
+    from perfsage.workbench.ui_assets import workbench_version
+    assert receipt['workbench_build']['workbench_date_source']=='build'
+    assert workbench_version(extracted,building=True)==receipt['workbench_build']
+    if (root/'.git').exists():
+        assert receipt['workbench_build']['workbench_revision']==subprocess.check_output(
+            ['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
     help_text=subprocess.check_output([sys.executable,'-I','-B','update.py','--help'],cwd=extracted,text=True)
     assert '--enable-auto' in help_text and '--auto' in help_text
     # A real bundle must be snapshot-compatible, without rebuilding an ad hoc

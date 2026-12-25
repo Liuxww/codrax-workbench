@@ -664,11 +664,11 @@ async function main() {
   context.crypto={getRandomValues:require('node:crypto').webcrypto.getRandomValues.bind(require('node:crypto').webcrypto)};
   const generated=run('randomId()');assert.match(generated,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.notEqual(generated,run('randomId()'));
-  const versions={workbench:'0.1.0',codrax_agent:[{version:'0.1.20261224',revision:'0123456789ab'},{version:'dev',revision:'abcdef123456'},null]};
+  const versions={workbench:'0.1.20261225',workbench_revision:'fedcba9876543210',workbench_date_source:'build',codrax_agent:[{version:'0.1.20261224',revision:'0123456789ab'},{version:'dev',revision:'abcdef123456'},null]};
   route=async path=>({body:path==='/workspace'?{id:'p',allowed_actions:['analyze']}:path==='/capabilities'?{versions}:{items:[]}});
   await run("enter({user:{id:'u',username:'synthetic'},csrf:'csrf'})");
-  assert.equal(get('workbench-version').textContent,'v0.1.0 · old-rele');
-  assert.match(get('workbench-version').title,/old-release/);
+  assert.equal(get('workbench-version').textContent,'v0.1.20261225 · fedcba98');
+  assert.match(get('workbench-version').title,/构建日期.*UTC.*\nGit 提交 fedcba9876543210/);
   const [releaseAgent,devAgent,unknownAgent]=get('agent-version').children;
   assert.equal(releaseAgent.textContent,'0.1.20261224');
   assert.equal(releaseAgent.children[0].textContent.trim(),'Git 01234567');
@@ -676,7 +676,16 @@ async function main() {
   assert.equal(devAgent.textContent,'开发版');
   assert.equal(devAgent.children[0].textContent.trim(),'Git abcdef12');
   assert.equal(unknownAgent.textContent,'未知');
-  if(process.argv[3]==='--versions') return;
+  if(process.argv[3]==='--versions') {
+    versions.workbench_dirty=true;
+    await run("enter({user:{id:'u',username:'synthetic'},csrf:'csrf'})");
+    assert.equal(get('workbench-version').textContent,'v0.1.20261225 · fedcba98-dirty');
+    versions.workbench_dirty=false;
+    versions.workbench_revision=null;
+    await run("enter({user:{id:'u',username:'synthetic'},csrf:'csrf'})");
+    assert.equal(get('workbench-version').textContent,'v0.1.20261225 · Git 未知');
+    return;
+  }
   const previousDatasetRoute=route;
   const newestDatasets=Array.from({length:20},(_,i)=>({id:'recent-'+i,project_id:'p',status:'ready',created:100+i,name:'Recent '+i}));
   run("state.datasets=[{id:'older-version',project_id:'p',source_type:'version',status:'ready',auxiliary_preparation_required:true,download_on_analysis:true,created:1,name:'Prepared version'}];state.datasetPage=0");

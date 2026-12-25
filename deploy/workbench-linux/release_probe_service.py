@@ -844,6 +844,9 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
         app=create_app(scratch,hosts=('testserver',),origins=('http://testserver',),version_source=provider,assistant_model=model)
         with TestClient(app) as client:
             service=ServiceProbe(app,client,config,agent_calls,summary_model=model,summary_calls=calls)
+            response=client.get('/api/workbench/v1/capabilities')
+            response.raise_for_status()
+            versions=response.json()['versions']
             inputs={}
             def trace_case(name,count,paired=False):
                 if not inputs:
@@ -1019,3 +1022,4 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 return dict(evidence,analysis_intensity=level)
             for level in ('low','medium','high'):
                 run('agent_'+level,lambda level=level:intensity_case(level))
+            return {key:versions[key] for key in ('workbench','workbench_revision','workbench_dirty','workbench_date_source')}

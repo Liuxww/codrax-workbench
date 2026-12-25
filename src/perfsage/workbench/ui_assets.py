@@ -1,6 +1,52 @@
 """Freeze a coherent UI and identify the installed workbench release at startup."""
+from datetime import datetime, timezone
 import hashlib
+import json
 from pathlib import Path
+import re
+import subprocess
+
+
+def workbench_version(root, *, building=False):
+    """Capture a build once. A source checkout has only a commit date."""
+    identity = root / 'interpreter.json'
+    if not building and identity.is_file():
+        return json.loads(identity.read_text(encoding='utf-8'))['workbench_build']
+
+    date = datetime.now(timezone.utc) if building else None
+    origin = 'build'
+    revision = None
+    dirty = False
+    receipt = root / 'release.json'
+    if (root / '.git').exists():
+        git = ['git', '--no-optional-locks', '-C', str(root)]
+        try:
+            commit = subprocess.check_output([*git, 'log', '-1', '--format=%H %ct'],
+                                             stderr=subprocess.PIPE, timeout=5)
+            dirty = bool(subprocess.check_output([*git, 'status', '--porcelain', '--untracked-files=normal',
+                         '--', 'src', 'native', 'templates', 'static', 'deploy/workbench-linux', 'pyproject.toml',
+                         'docs', 'scripts/build_workbench_linux_bundle.py'], stderr=subprocess.PIPE, timeout=5))
+        except (OSError, subprocess.SubprocessError):
+            # Git may be unavailable to the service account.
+            pass
+        else:
+            revision, timestamp = commit.decode('ascii').split()
+            if not building:
+                date = datetime.fromtimestamp(int(timestamp), timezone.utc)
+                origin = 'commit'
+    elif receipt.is_file():
+        data = json.loads(receipt.read_text(encoding='utf-8'))
+        if data.get('schema') == 'perfsage-linux-http-bundle/1' and 'workbench_build' in data:
+            return data['workbench_build']
+        revision = data.get('git_revision')
+        if not isinstance(revision, str) or not re.fullmatch('[0-9a-fA-F]{7,40}', revision):
+            revision = None
+        dirty = bool(data.get('local_change_count') or data.get('local_overlay'))
+        if not building and revision:
+            date = datetime.fromtimestamp(receipt.stat().st_mtime, timezone.utc)
+            origin = 'receipt'
+    return dict(workbench='0.1.' + date.strftime('%Y%m%d') if date else 'dev',
+                workbench_revision=revision, workbench_dirty=dirty, workbench_date_source=origin)
 
 
 def load_ui():

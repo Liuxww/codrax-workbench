@@ -4,6 +4,7 @@ import ast
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import zipfile
 
 
@@ -11,6 +12,8 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def build(wheel,output):
+    version=runpy.run_path(str(ROOT/'src/perfsage/workbench/ui_assets.py'))['workbench_version']
+    workbench_build=version(ROOT,building=True)
     wheel=Path(wheel) if wheel else None
     directory=ROOT/'deploy'/'workbench-linux'
     timer_units=('perfsage-update@.service','perfsage-update@.timer')
@@ -62,6 +65,7 @@ def build(wheel,output):
         files[relative]=(ROOT/relative).read_bytes()
     hashes={name:hashlib.sha256(data).hexdigest() for name,data in files.items()}
     files['release.json']=(json.dumps(dict(schema='perfsage-linux-http-bundle/1',
+        workbench_build=workbench_build,
         protocol='http',ip_selection='deployment-time RFC1918 IPv4',
         linux_runtime_verification='pending',files_sha256=hashes),indent=2)+'\n').encode()
     files['SHA256SUMS']=''.join(hashlib.sha256(data).hexdigest()+'  '+name+'\n' for name,data in sorted(files.items())).encode()

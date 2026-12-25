@@ -10,6 +10,49 @@ import update
 from source_deployment_fixture import source_project,service_unit,native_candidate,runtime_command
 
 
+def test_workbench_build_follows_git_and_stays_with_sealed_release(tmp_path):
+    from datetime import datetime, timezone
+    from perfsage.workbench.ui_assets import workbench_version
+    project, *_ = installation(tmp_path)
+    for stage in ('first','second'):
+        (tmp_path/stage).mkdir()
+    def git(*args):
+        return subprocess.check_output(['git','-C',str(project),*args],text=True).strip()
+    git('init','-q')
+    git('add','src','native','static','templates','deploy','docs','pyproject.toml')
+    git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','first')
+    day=datetime.now(timezone.utc).strftime('%Y%m%d')
+    old,_=release.prepare_release(project,tmp_path/'first',commands([]))
+    expected=dict(workbench='0.1.'+day,workbench_revision=git('rev-parse','HEAD'),
+                  workbench_dirty=False,workbench_date_source='build')
+    assert workbench_version(old)==expected
+    web=project/'src/perfsage/workbench/web'
+    web.mkdir()
+    (web/'app.js').write_text('// new UI')
+    assert workbench_version(project)['workbench_dirty']
+    git('add','src')
+    git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','second')
+    new,_=release.prepare_release(project,tmp_path/'second',commands([]),online_anchor=old)
+    assert workbench_version(new)==dict(expected,workbench_revision=git('rev-parse','HEAD'))
+    assert workbench_version(old)==expected
+    assert workbench_version(new)!=expected
+
+
+def test_release_rejects_wrong_workbench_version(tmp_path):
+    project, *_ = installation(tmp_path)
+    (tmp_path/'wrong').mkdir()
+    run=commands([])
+    def wrong_version(args,env):
+        run(args,env)
+        if any(str(value).endswith('release_probe.py') for value in args):
+            receipt=Path(args[-1])/'acceptance.json'
+            data=json.loads(receipt.read_text())
+            data['workbench_build']['workbench_revision']='b'*40
+            receipt.write_text(json.dumps(data))
+    with pytest.raises(ValueError,match='workbench version mismatch'):
+        release.prepare_release(project,tmp_path/'wrong',wrong_version)
+
+
 def test_update_overrides_stale_model_environment_for_service_and_children(tmp_path):
     import shlex
     project,venv,workspace,unit=installation(tmp_path)

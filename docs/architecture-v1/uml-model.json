@@ -23,6 +23,7 @@
     "WorkbenchOnlineRelease": {
       "kind": "orchestration",
       "members": [
+        "workbench_version: capture UTC build date and Git revision, seal in interpreter.json, compare authenticated capabilities with the build during acceptance",
         "publish_online: locked Web trial, verify UI and runtime identity, atomically commit selection",
         "supervise: one Linux dispatcher and ComputePool retain ownership across Web replacements",
         "Web handoff: candidate signals ready after create_app, starts lifespan only after previous Web exits",

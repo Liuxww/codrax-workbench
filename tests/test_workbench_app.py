@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from perfsage.workbench.app import create_app
@@ -334,11 +335,13 @@ def test_upload_type_mismatch_rejected_without_creating_data_or_job(service,name
 
 def test_versions_follow_default_cli_once_per_executable(service, tmp_path, monkeypatch):
     import subprocess
-    from perfsage import __version__
+    from perfsage.workbench import ui_assets
     from perfsage.workbench.default_codrax import connect_defaults
     app, client, *_ = service
     route = '/api/workbench/v1/capabilities'
-    assert client.get(route).json()['versions'] == {'workbench': __version__, 'codrax_agent': []}
+    build = ui_assets.workbench_version(Path(ui_assets.__file__).resolve().parents[3])
+    assert client.get(route).json()['versions'] == {**build, 'codrax_agent': []}
+    monkeypatch.setattr(ui_assets, 'workbench_version', lambda root: build)
     paths = [tmp_path / name for name in ('first', 'second', 'slow', 'other')]
     for path in paths:
         path.touch()
@@ -359,7 +362,7 @@ def test_versions_follow_default_cli_once_per_executable(service, tmp_path, monk
     restarted.cookies.update(client.cookies)
     for _ in range(2):
         assert restarted.get(route).json()['versions'] == {
-            'workbench': __version__, 'codrax_agent': [
+            **build, 'codrax_agent': [
                 {'version': '0.1.20261224-dirty', 'revision': 'abc123456789-dirty'},
                 {'version': 'dev', 'revision': None}, None]}
     assert probes == list(map(str, paths))

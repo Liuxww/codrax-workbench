@@ -487,8 +487,11 @@ async function enter(session) {
   const [workspace,capabilities] = await readBatch([request('/workspace',{method:'POST',body:{}}),request('/capabilities')]); state.projects = [workspace];
   const versions = capabilities.versions;
   if (versions) {
-    $('workbench-version').textContent = `v${versions.workbench} · ${pageRelease.slice(0,8)}`;
-    $('workbench-version').title = `工作台发布标识 ${pageRelease}`;
+    const revision = versions.workbench_revision;
+    const label = versions.workbench === 'dev' ? '开发版' : `v${versions.workbench}`;
+    const dateSource = {build:'构建日期',commit:'源码提交日期',receipt:'本地回执日期'}[versions.workbench_date_source];
+    $('workbench-version').textContent = `${label} · ${revision ? revision.slice(0,8) : 'Git 未知'}${versions.workbench_dirty ? '-dirty' : ''}`;
+    $('workbench-version').title = `${label}${versions.workbench === 'dev' ? '' : '（'+dateSource+'，UTC）'}\nGit 提交 ${revision || '未知'}${versions.workbench_dirty ? '（包含本地修改）' : ''}`;
     const agents = versions.codrax_agent.map(agent => {
       if (!agent) return node('span', '未知');
       const {version, revision} = agent;

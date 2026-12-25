@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import sys
 
@@ -30,7 +31,7 @@ base=Path(sys._base_executable).resolve()
 from perfsage.workbench.ui_assets import load_ui
 Path(sys.argv[1]).write_text(json.dumps(dict(version=sys.version,base=str(base),
     base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),packages=sorted(packages),ui_release=load_ui()[0],
-    runtime_release=root.parent.name)),encoding='utf8')
+    workbench_build=json.loads(sys.argv[3]),runtime_release=root.parent.name)),encoding='utf8')
 '''
 DEPENDENCY_LOCK='''import subprocess,sys
 from pathlib import Path
@@ -158,14 +159,14 @@ def deployment_lock(project):
             else:fcntl.flock(stream.fileno(),fcntl.LOCK_UN)
 
 
-def seal(root,python,env,runner):
+def seal(root,python,env,runner,*,workbench_build=None):
     root=Path(root).resolve()
     # A final EnvironmentFile takes precedence over both Environment= and the
     # private model.env. Include it in the immutable release inventory.
     (root/'native-runtime.env').write_text(''.join(
         key+'="'+value.replace('\\','\\\\').replace('"','\\"')+'"\n'
         for key,value in native_environment(root).items()),encoding='utf8')
-    runner([python,'-c',IDENTITY,root/'interpreter.json',root/'venv'],env)
+    runner([python,'-c',IDENTITY,root/'interpreter.json',root/'venv',json.dumps(workbench_build)],env)
     value=dict(schema='codrax-source-release/1',root=str(root),files=inventory(root))
     (root/'release.json').write_text(json.dumps(value,sort_keys=True,indent=2),encoding='utf8')
     # root-owned release files are readable, never writable by the service.
@@ -262,6 +263,10 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
         raise ValueError('runtime/releases must remain inside this installation, without directory links')
     release.parent.mkdir(parents=True,exist_ok=True)
     release.parent.chmod(0o755) # root's restrictive umask must not hide releases from the service.
+    # Read Git from the source checkout before snapshotting. The immutable
+    # generation and the service account need neither Git nor the checkout.
+    version=runpy.run_path(str(Path(__file__).resolve().parents[2]/'src/perfsage/workbench/ui_assets.py'))['workbench_version']
+    workbench_build=version(project,building=True)
     snapshot(project,release)
     retire_sources(release,stage)
     dispatcher_checks=[]
@@ -298,7 +303,7 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
     runner([python,'-m','compileall','-q',release/'src/perfsage'],env)
     from online_update import config_digest
     (release/'deployment.sha256').write_text(config_digest(project/'runtime'))
-    seal(release,python,env,runner)
+    seal(release,python,env,runner,workbench_build=workbench_build)
     # Run as the actual service account. Config/data remain outside the release.
     scratch=project/'runtime/data/tmp'/(stage.name+'-acceptance')
     if scratch.parent.is_symlink():raise ValueError('Service temporary directory must not be a link: '+str(scratch.parent))
@@ -319,6 +324,8 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
     runner([*service,python,release/'deploy/workbench-linux/release_probe.py',scratch],env)
     accepted=json.loads((scratch/'acceptance.json').read_text(encoding='utf8'))
     verify_probe_coverage(accepted)
+    if accepted.get('workbench_build')!=workbench_build:
+        raise ValueError(f"workbench version mismatch: expected {workbench_build}, got {accepted.get('workbench_build')}")
     library=release/'build/libperfsage_vnext.so'
     if (accepted.get('status')!='passed' or accepted.get('source')!=str(release) or
             accepted.get('python')!=str(python) or accepted.get('native')!=str(library) or

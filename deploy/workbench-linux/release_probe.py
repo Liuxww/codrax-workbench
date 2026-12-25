@@ -191,7 +191,7 @@ def _probe(scratch):
     report=dict(schema='codrax-release-acceptance/2',status='running',source=str(root),python=sys.executable,
                 native=str(library),implementation=native_unit.implementation_identity(),scenarios=[])
     def run(name,action):return run_check(report,scratch,name,action)
-    probe_service_scenarios(scratch/'s',config,raw,run,agent_calls)
+    report['workbench_build']=probe_service_scenarios(scratch/'s',config,raw,run,agent_calls)
     # Real claim/cancel/explicit resume, with the public run identity preserved.
     def cancel_resume():
         pending=tasks.submit_trace_task(scratch/'resume','resume',[str(trace)],configuration=config)

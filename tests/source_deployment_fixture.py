@@ -55,13 +55,14 @@ def runtime_command(args,env):
         python=Path(values[-1])/'bin/python';python.parent.mkdir(parents=True);python.write_text('synthetic')
     if '-c' in values and 'importlib.metadata' in values[values.index('-c')+1]:
         base=Path(sys._base_executable).resolve()
-        Path(values[-2]).write_text(json.dumps(dict(version=sys.version,base=str(base),
+        Path(values[-3]).write_text(json.dumps(dict(version=sys.version,base=str(base),
             base_sha256=hashlib.sha256(base.read_bytes()).hexdigest(),packages=[],ui_release='synthetic',
-            runtime_release=Path(values[-1]).parent.name)))
+            workbench_build=json.loads(values[-1]),runtime_release=Path(values[-2]).parent.name)))
     if any(value.endswith('/release_probe.py') or value.endswith('\\release_probe.py') for value in values):
         from release_probe import REQUIRED_SCENARIOS
         probe=next(Path(value) for value in values if value.endswith('release_probe.py'))
         root=probe.parents[2];library=root/'build/libperfsage_vnext.so'
         (Path(values[-1])/'acceptance.json').write_text(json.dumps(dict(status='passed',source=str(root),
+            workbench_build=json.loads((root/'interpreter.json').read_text())['workbench_build'],
             schema='codrax-release-acceptance/2',scenarios=[dict(name=name,status='passed') for name in REQUIRED_SCENARIOS],
             python=str(root/'venv/bin/python'),native=str(library),implementation={'artifact_sha256':hashlib.sha256(library.read_bytes()).hexdigest()})))

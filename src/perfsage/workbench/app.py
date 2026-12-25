@@ -99,12 +99,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     app=FastAPI(title='codrax API',docs_url='/docs',redoc_url=None,openapi_url='/openapi.json',lifespan=lifespan)
     from .report_snapshots import SnapshotReads
     app.add_middleware(SnapshotReads)
-    from .ui_assets import load_ui
-    from .. import __version__
+    from .ui_assets import load_ui, workbench_version
     from .default_codrax import agent_versions
     release, index_html, ui_assets = load_ui()
-    versions = {'workbench': __version__, 'codrax_agent': agent_versions(store)}
     runtime_root=Path(__file__).resolve().parents[3]
+    versions = {**workbench_version(runtime_root), 'codrax_agent': agent_versions(store)}
     runtime_release=runtime_root.name if (runtime_root/'release.json').is_file() else None
     update_admission=sys.platform=='linux' and runtime_release is not None
     if update_admission:

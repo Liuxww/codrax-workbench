@@ -13893,6 +13893,14 @@ frame_duration_features 对鸿蒙有效上报记录 matching_start_ns、matching
 
 ## Linux 在线更新契约
 
+工作台侧栏的版本格式为 `v0.1.YYYYMMDD · <Git 前 8 位>`。源码包构建时记录 UTC 日期和
+工作台 Git 提交，直接从 Git 安装时在生成候选版本时记录。候选将这组信息封存到
+`interpreter.json` 的 `workbench_build`。服务通过已登录的 `/capabilities` 在 `versions`
+返回 `workbench`、`workbench_revision`、`workbench_dirty` 和 `workbench_date_source`。
+探针回读这四项，结果与构建时记录不符则拒绝发布。未提交修改显示 `-dirty`，没有 Git 证据
+时显示未知。未经构建的源码直接运行时标明提交日期，旧本地部署仅有回执时标明回执日期。
+资源哈希仍负责页面缓存和切换检查。Python 包版本、分析缓存及三平台分析行为保持不变。
+
 候选 Web 在旧 Web 继续服务时构造应用，通过进程间套接字通知调度进程。旧 Web 退出后，调度进程才允许候选启动 HTTP 生命周期，避免两个消费者同时处理请求。旧版本健康期间预热上限为 180 秒，首次探测不到健康旧版本后按 60 秒检查新版本。预热失败或试运行撤销时保留旧服务。
 
 固定版本的 Linux systemd 服务由主进程持有唯一 Scheduler、ComputePool 和恢复责任。Web 子进程只处理 HTTP 和原有请求队列，撤销意图落库后通过 SIGUSR1 唤醒调度器。更新器使用部署锁串行发布，试运行文件的独占锁只在更新进程存活时有效。Web 的 UI 和运行版本均通过检查后，原子替换已确认选择。Worker 在 begin_attempt 事务中记录 jobs.projection.worker_release，恢复沿用原解释器、源码与原生库。缺失版本转 recovery_required。鸿蒙、卓易通和安卓共用该调度路径，采集、证据归属和根因规则不变。
