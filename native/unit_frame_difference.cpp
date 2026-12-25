@@ -1,5 +1,6 @@
 #include "unit_frame_difference.h"
 
+#include "conclusion_impact.h"
 #include "interval_sets.h"
 #include "function_load_identity.h"
 #include "unit_grouping.h"
@@ -180,6 +181,8 @@ void attribute_difference(Value& result,const Value& target,const Value& baselin
     const Value a=whole_window(left),z=whole_window(right);
     const auto duration=[](const Value& p){return number(p,"end_ns")-number(p,"start_ns");};
     const I wall=duration(a)-duration(z);
+    const I minimum=perfsage::conclusion_impact_threshold(number(a,"start_ns"),number(a,"end_ns"));
+    result["minimum_difference_ns"]=minimum;
     const bool split=left.size()==3&&right.size()==3;
     Value out=Object{{"schema","frame-delta-attribution/2"},{"wall_delta_ns",wall},
         {"target_ns",duration(a)},{"baseline_ns",duration(z)},{"target_tid",f(t,"tid")},{"baseline_tid",f(b,"tid")},
@@ -268,13 +271,14 @@ void attribute_difference(Value& result,const Value& target,const Value& baselin
                 if(increase==best){winner=nullptr;continue;}
                 winner=&row;witness=&other;best=increase;
             }
-            if(winner) {
+            // Impact is capped by the state increase, even when the function grew more.
+            if(winner&&std::min(best,peak)>=minimum) {
                 const I current=number(*winner,amount),base=number(*witness,amount);
                 Value c=cause(Value(),cpu?"running":"sleep",mechanism,current,base,peak);
                 c["measurement_basis"]=amount;
                 c["baseline_absence_policy"]="bilateral_measurement_required";
-                c["conclusion_impact_policy"]="dominant-main-phase/1";
-                c["impact_threshold_ns"]=threshold;
+                c["conclusion_impact_policy"]="dominant-main-phase/2";
+                c["impact_threshold_ns"]=std::max(threshold,minimum);
                 c["reason"]="主增量所在阶段双侧同名观测实测";
                 if(cpu) {
                     c["function"]=f(*winner,key);
@@ -292,12 +296,15 @@ void attribute_difference(Value& result,const Value& target,const Value& baselin
                 c["baseline_start_ns"]=f(*witness,"start_ns");
                 c["baseline_end_ns"]=f(*witness,"end_ns");
                 const auto signature=grouping::concrete_signature(c);
-                if(!signature.null())c["signature_key"]=signature;
-                grouping::project_cause_display(c);
-                c["root_cause"]=f(f(c,"root_cause_display"),"title");
-                c["rank"]=1;out["matched_rank"]=1;
-                result["status"]=positive_cells==1&&best==peak?"explained":"partial";
-                result["causes"].push(std::move(c));
+                // A mechanism alone is a category. Require its concrete function or lock caller.
+                if(rows(signature).size()>=2) {
+                    c["signature_key"]=signature;
+                    grouping::project_cause_display(c);
+                    c["root_cause"]=f(f(c,"root_cause_display"),"title");
+                    c["rank"]=1;out["matched_rank"]=1;
+                    result["status"]=positive_cells==1&&best==peak?"explained":"partial";
+                    result["causes"].push(std::move(c));
+                }
             }
         }
     }

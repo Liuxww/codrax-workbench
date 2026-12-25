@@ -1812,8 +1812,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
     }
     for(const [group,total] of Object.entries(data.totals_us)){
       if(group==='trace_truncated'){
+        const evidence='帧证据不完整。'+cut.evidence;
         rows.push({...cut,levels:[cut.root_cause],attribution_group:group,impact_us:total,
-          details:cut.evidence,traceBinding:{part:'missing'}});
+          evidence,details:evidence,traceBinding:{part:'missing'}});
         continue;
       }
       let parts=Object.entries(data.breakdown_us[group]||{}).filter(([,time])=>time);
@@ -2547,7 +2548,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
   function displayedFrameRows(item,fullLedger=false,singleRows=null){
     const difference=framePairAttribution(item);
     if(fullLedger&&difference?.status==='new_frame')return frameAttributionRows(item.target,false,true);
-    if(difference?.status==='new_frame')return (singleRows?.every(row=>!stateOnlyDifference(row))?singleRows:frameAttributionRows(item.target,false,false,true))?.map(row=>({
+    if(difference?.status==='new_frame')return (singleRows?.every(row=>!stateOnlyDifference(row))
+      ?singleRows:frameAttributionRows(item.target,false,false,true))?.map(row=>({
       comparison_tables:[{title:'未匹配基线，按零记账',rows:[{name:row.root_cause,metric:'影响时长',unit:'ms',
         target:row.impact_us/1000,baseline:0,delta:row.impact_us/1000}]}],
       ...differenceRow(row,true),amount:'+'+row.amount,evidence:row.evidence.replace(/^影响时长 /,'影响时长 +')
@@ -3293,6 +3295,17 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       <section class="frame-analysis-column" aria-label="基线帧分析">${targetFrameAnalysis(item.baseline,"基线帧根因",[])||'<div class="analysis-result-group"><div class="analysis-result-group-title">基线帧根因</div><p class="muted">未提供该基线帧的分析结论。</p></div>'}</section>
     </div>`;
   }
+  function legacyDifferenceRows(item){
+    const duration=item.target?.frame_duration_ms;
+    if(!(duration>0))return [];
+    const thresholdNs=Math.ceil(duration*1000/20)*1000;
+    return (item.difference_results||[]).flatMap(row=>{
+      const levels=row.levels??row.root_cause.split('·');
+      if(row.state_supplement||levels.length<2||!(row.impact_duration_ns>=thresholdNs))return [];
+      return [differenceRow({...row,levels},row.baseline_contribution_ns===0)];
+    });
+  }
+
   function frameDifferenceAnalysis(i){
     const investigation=i.difference_investigation||{};
     const {status,explained_ns,unexplained_ns}=investigation;
@@ -3318,10 +3331,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       return analysisResultList(rows,title+scope,i.key_evidence||[],true);
     }
     if(status==='baseline_jank_not_compared'||difference?.status==='incompatible_frame_scope')return '';
-    const results=i.conclusion_mode==='difference'?i.difference_results?.filter(row=>!row.state_supplement).map(row=>
-      row.contribution_delta_ns>0
-        ?differenceRow({...row,levels:[row.root_cause]},row.baseline_contribution_ns===0):row):[];
     const current=i.target?.frame_duration_ms,base=i.baseline?.frame_duration_ms;
+    const results=i.conclusion_mode==='difference'?legacyDifferenceRows(i):[];
     const signed=ms=>(ms>0?'+':'')+ms.toFixed(3)+' ms';
     const attr=investigation.attribution;
     if(attr?.schema==='frame-delta-attribution/2'||attr?.schema==='frame-delta-attribution/1'){
@@ -4411,7 +4422,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const problems=(item?.target?.problem_causes||[]).map(x=>x.label).filter(Boolean);
     if(item?.baseline_match?.matched){
       if(item.difference_investigation?.attribution)return [getFrameFirstConclusion(item)];
-      return [...new Set([...(item.difference_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
+      return [...new Set([...legacyDifferenceRows(item).slice(0,3).map(x=>x.root_cause),...problems])];
     }
     return [...new Set([...(item?.target?.analysis_results||[]).slice(0,3).map(x=>x.root_cause).filter(Boolean),...problems])];
   }
@@ -4503,7 +4514,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }
     const displayed=displayedFrameRows(item);
     const results=displayed||(item?.baseline_match?.matched
-      ? (item?.difference_results||[])
+      ? legacyDifferenceRows(item)
       : (item?.target?.analysis_results||[]));
 
     const schedulerNames=[

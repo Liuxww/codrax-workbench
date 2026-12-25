@@ -192,6 +192,43 @@ def test_raw_exclusive_delta_can_account_for_whole_window_without_confirmed_call
     assert result['attribution']['primary']['phase'] == 'whole_frame'
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('name,increase_us,wall_us,admitted', [
+    ('layout', 2999, 3000, False),
+    ('layout', 3000, 3000, True),
+    ('layout', 4000, 2999, False),
+    ('[timestamp:abc]', 3000, 3000, False),
+])
+def test_native_difference_requires_concrete_cause_and_target_five_percent(
+        tmp_path, platform, name, increase_us, wall_us, admitted):
+    result, finding = pair(tmp_path,
+        dict(platform=platform, duration=.060, work=[(1.005, 1.015 + increase_us / 1e6, name)]),
+        dict(platform=platform, duration=.060 - wall_us / 1e6, work=[(1.005, 1.015, name)]))
+    investigation = finding['comparison']['investigation']
+    attribution = investigation['attribution']
+    assert attribution['wall_delta_ns'] == wall_us * 1000
+    frame, = adapt(result)['frame']['items']
+    if not admitted:
+        assert investigation['causes'] == []
+        assert investigation['status'] == 'unexplained'
+        assert 'matched_rank' not in attribution
+        assert not frame['difference_results']
+        observation, = investigation['local_observations']
+        assert observation['causal_claim'] is False
+        assert observation['impact_admission'] == 'not_admitted'
+    else:
+        cause, = investigation['causes']
+        assert cause['impact_threshold_ns'] == cause['impact_duration_ns'] == 3_000_000
+        assert cause['signature_key'] == ['function_load', 'layout']
+        assert attribution['matched_rank'] == 1
+        assert len(frame['difference_results']) == 1
+    assert investigation['minimum_difference_ns'] == 3_000_000
+    from perfsage.vnext.version_summary import _frame
+    summary = _frame(dict(finding, frame_card=frame))
+    assert bool(summary['difference_results']) == admitted
+    assert summary['difference_investigation']['status'] == investigation['status']
+
+
 def test_bilateral_dominant_but_partial_work_is_the_only_admitted_cause(tmp_path):
     result, finding = pair(tmp_path,
         dict(duration=.08, work=[(1.005, 1.045, 'layout')]),

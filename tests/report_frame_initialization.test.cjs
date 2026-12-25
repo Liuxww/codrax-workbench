@@ -212,7 +212,10 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
   const savedCauses=[{root_cause:'Primary CPU',evidence:'Primary evidence'},
     {root_cause:'Secondary IO',evidence:'Secondary evidence'}];
   item.target={...item.target,analysis_results:savedCauses,problem_causes:[{label:'Other problem'}]};
-  item.conclusion_mode='difference';item.difference_results=savedCauses;
+  // Keep both differences visible on a 40 ms frame (two levels and >= 2 ms impact).
+  item.conclusion_mode='difference';item.difference_results=savedCauses.map(row=>({
+    ...row,levels:['Rendering',row.root_cause],impact_duration_ns:3000000
+  }));
   search('frSearch','Secondary');assert.equal(nodes.get('frameResultCount').textContent,1);
   firstOnly.checked=true;firstOnly.listeners.change();
   assert.equal(nodes.get('frameResultCount').textContent,0);

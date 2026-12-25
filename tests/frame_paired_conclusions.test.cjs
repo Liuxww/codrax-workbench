@@ -25,6 +25,12 @@ vm.runInContext(source.slice(source.indexOf('  function targetFrameAnalysis('),s
   const mixed=ctx.targetFrameAnalysis(cards.get('c').target,'单帧根因',[]);
   assert.equal((mixed.match(/class="analysis-result-root"/g)||[]).length,1);
   assert.match(mixed,/原因待确认[\s\S]*9\.501 ms.*低于.*0\.499 ms/);
+  const cut=card(14,[2100,2000,1900,1800,1700]).target;
+  Object.assign(cut.frame_attribution,{totals_us:{load:9500,trace_truncated:500},breakdown_us:{load:{main:9500},trace_truncated:{before:500}},
+    trace_truncation:{root_cause_id:'trace_truncated',root_cause:'Trace 截断',evidence:'帧头缺失 0.500 ms。'}});
+  const truncated=ctx.targetFrameAnalysis(cut,'单帧根因',[]);
+  assert.match(truncated,/Trace 截断[\s\S]*证据不完整/);
+  assert.doesNotMatch(truncated,/原因待确认/);
 }
 // A change that ranks sixth on one card counts only on the other card where it is visible.
 {
