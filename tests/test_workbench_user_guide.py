@@ -138,18 +138,22 @@ def test_guide_navigation_targets_existing_headings():
     ids = set(re.findall(r'id="([^"]+)"', html))
     assert set(links) <= ids
     nav = html.split('<nav aria-label="手册目录">')[1].split('</nav>')[0]
-    examples, reference = nav.split('<p>功能参考</p>')
-    assert '<p>视频示例</p>' in examples and '#step-' not in reference
+    assert '视频示例' not in nav and '功能参考' not in nav
+    assert not re.search(r'<a [^>]+>\d+ ', nav)
     groups = re.findall(r'<details name="guide-category"><summary>([^<]+)</summary>(.*?)</details>', nav, re.S)
     sections = re.findall(r'<section aria-label="([^"]+)">(.*?)</section>', html, re.S)
     assert [name for name, _ in groups] == [name for name, _ in sections]
     assert re.findall(r'href="#([^"]+)"', nav) == re.findall(r'<h2 id="([^"]+)">', html)
     for (_, menu), (_, section) in zip(groups, sections):
         assert re.findall(r'<a href="#([^"]+)">([^<]+)</a>', menu) == re.findall(r'<h2 id="([^"]+)">([^<]+)</h2>', section)
-    assert '14 校验帧匹配结果' in dict(groups)['操作回放与帧匹配']
+    menus = dict(groups)
+    assert '校验帧匹配结果' in menus['操作回放与帧匹配']
     assert {'report-help', 'tools', 'differences', 'retention', 'account-help', 'admin'} <= ids
-    assert '24 使用 Excel 指定分析时间窗' in dict(groups)['数据准备与任务创建']
-    assert '#step-24' not in dict(groups)['对话与技能']
-    assert '应用丢帧数量对比' in dict(sections)['应用统计与操作统计']
-    assert '操作丢帧数量对比' in dict(sections)['应用统计与操作统计']
+    assert re.findall(r'href="#([^"]+)"', menus['创建分析任务']) == [
+        'step-6', 'compare', 'options', 'step-24', 'windows', 'schedule']
+    assert 'href="#direct"' in menus['数据接入'] and 'href="#resume"' in menus['数据接入']
+    assert 'href="#commands"' in menus['对话与技能'] and '#step-24' not in menus['对话与技能']
+    assert 'href="#report-help"' in menus['报告分享与问题反馈']
+    assert '应用丢帧数量对比' in dict(sections)['应用与操作统计']
+    assert '操作丢帧数量对比' in dict(sections)['应用与操作统计']
     assert '问题清单' not in html and '主要问题' not in html

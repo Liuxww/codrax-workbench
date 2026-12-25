@@ -15,8 +15,6 @@ header{position:sticky;top:0;z-index:2;background:white;border-bottom:1px solid 
 aside{position:sticky;top:86px;align-self:start;border-right:1px solid var(--line);padding-right:14px}
 .directory>summary{display:none}
 nav{max-height:calc(100vh - 100px);overflow:auto;padding:0 3px 16px}
-nav p{color:var(--muted);font-size:12px;margin:6px 10px;letter-spacing:2px}
-nav details+p{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
 summary{cursor:pointer;list-style:none;font-size:14px;font-weight:650;padding:7px 10px;border-radius:7px}
 summary::-webkit-details-marker{display:none}
 summary::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}

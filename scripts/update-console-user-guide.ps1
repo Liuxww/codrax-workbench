@@ -15,14 +15,8 @@ $guideStart = $guideTemplate.IndexOf('<main>') + '<main>'.Length
 $guideEnd = $guideTemplate.LastIndexOf('<div class="watermark">')
 if ($guideStart -lt 6 -or $guideEnd -lt $guideStart) { throw 'Invalid guide HTML template' }
 $guideOutput = $guideTemplate.Substring(0, $guideStart) + $guideBody + $guideTemplate.Substring($guideEnd)
-$guideType = ''
 $guideGroups = foreach ($group in [regex]::Matches($guideBody, '<section aria-label="([^"]+)">([\s\S]*?)</section>')) {
     $section = $group.Groups[2].Value
-    $type = if ($section.Contains('<video ')) { '视频示例' } else { '功能参考' }
-    if ($type -ne $guideType) {
-        '<p>' + $type + '</p>'
-        $guideType = $type
-    }
     '<details name="guide-category"><summary>' + $group.Groups[1].Value + '</summary>'
     foreach ($heading in [regex]::Matches($section, '<h2 id="([^"]+)">([^<]+)</h2>')) {
         '<a href="#' + $heading.Groups[1].Value + '">' + $heading.Groups[2].Value + '</a>'

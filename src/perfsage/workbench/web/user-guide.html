@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="guide-source-sha256" content="d002d7504ff1bccaccd69c07865bd2ffbff3d665bae5a2d27021a136abe01e6c">
+<meta name="guide-source-sha256" content="42c6c7ec117f7ea1841512ff43c3a6e3a5384e72cf8aa0b1476f3eb560f6fc3e">
 <title>codrax workbench 使用手册</title>
 <link rel="icon" href="/web/codrax.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guide/manual.css">
@@ -15,70 +15,64 @@
 <a href="/" target="_blank" rel="noopener">打开工作台 ↗</a>
 </div></header>
 <div class="guide-layout" id="top">
-<aside><details class="directory" open><summary>操作目录<span></span></summary><nav aria-label="手册目录"><p>视频示例</p>
-<details name="guide-category"><summary>快速上手</summary>
-<a href="#step-1">01 注册与登录</a>
-<a href="#step-2">02 上传并分析 Trace</a>
-<a href="#step-3">03 查找与下载报告</a>
+<aside><details class="directory" open><summary>操作目录<span></span></summary><nav aria-label="手册目录"><details name="guide-category"><summary>快速上手</summary>
+<a href="#step-1">注册与登录</a>
+<a href="#step-2">上传并分析 Trace</a>
+<a href="#step-3">查找与下载报告</a>
 </details>
-<details name="guide-category"><summary>数据准备与任务创建</summary>
-<a href="#step-4">04 准备共享目录数据</a>
-<a href="#step-5">05 按版本获取数据</a>
-<a href="#step-6">06 创建分析任务</a>
-<a href="#step-24">24 使用 Excel 指定分析时间窗</a>
+<details name="guide-category"><summary>数据接入</summary>
+<a href="#sources">上传 Trace 或 ZIP</a>
+<a href="#resume">大文件断点续传</a>
+<a href="#direct">通过下载链接接入</a>
+<a href="#step-4">准备共享目录数据</a>
+<a href="#step-5">按版本获取数据</a>
 </details>
-<details name="guide-category"><summary>应用统计与操作统计</summary>
-<a href="#step-7">07 从应用统计找丢帧增量</a>
-<a href="#step-8">08 从操作统计定位到帧</a>
-</details>
-<details name="guide-category"><summary>异常帧定位与取证</summary>
-<a href="#step-9">09 筛选和定位异常帧</a>
-<a href="#step-10">10 对照单帧和 Trace 证据</a>
-</details>
-<details name="guide-category"><summary>证据整理与分享</summary>
-<a href="#step-11">11 传递单条根因</a>
-<a href="#step-12">12 生成问题证据单</a>
-</details>
-<details name="guide-category"><summary>操作回放与帧匹配</summary>
-<a href="#step-13">13 回放用户操作</a>
-<a href="#step-14">14 校验帧匹配结果</a>
-</details>
-<details name="guide-category"><summary>报告追问与问题反馈</summary>
-<a href="#step-15">15 在报告里对指定帧提问</a>
-<a href="#step-16">16 提交帧问题并跟踪处理</a>
-</details>
-<details name="guide-category"><summary>应用启动分析</summary>
-<a href="#step-17">17 创建应用启动分析任务</a>
-<a href="#step-18">18 阅读启动报告并定位耗时</a>
-</details>
-<details name="guide-category"><summary>单版本与对比结果复核</summary>
-<a href="#step-19">19 分析单版本丢帧报告</a>
-<a href="#step-20">20 判断执行次数差异的影响</a>
-<a href="#step-21">21 切换基线候选帧并复核</a>
-</details>
-<details name="guide-category"><summary>对话与技能</summary>
-<a href="#step-22">22 通过对话提交分析</a>
-<a href="#step-23">23 创建并使用个人技能</a>
-</details>
-<p>功能参考</p>
-<details name="guide-category"><summary>对比分析与对话指令</summary>
-<a href="#report-help">在线报告里的助手和反馈</a>
-<a href="#tools">技能库与插件</a>
+<details name="guide-category"><summary>创建分析任务</summary>
+<a href="#step-6">选择数据并提交任务</a>
 <a href="#compare">对比两份 Trace</a>
-<a href="#chat">用一句话发起分析</a>
-<a href="#commands">常用对话指令</a>
-</details>
-<details name="guide-category"><summary>数据接入与分析配置</summary>
-<a href="#sources">接入文件、目录和版本</a>
 <a href="#options">平台和分析选项</a>
-<a href="#windows">Excel 时间窗</a>
+<a href="#step-24">使用 Excel 指定分析时间窗</a>
+<a href="#windows">填写 Excel 时间窗模板</a>
 <a href="#schedule">预约执行</a>
 </details>
-<details name="guide-category"><summary>任务管理与历史报告</summary>
+<details name="guide-category"><summary>应用与操作统计</summary>
+<a href="#step-19">分析单版本丢帧报告</a>
+<a href="#step-7">从应用统计找丢帧增量</a>
+<a href="#step-8">从操作统计定位到帧</a>
+<a href="#step-20">判断执行次数差异的影响</a>
 <a href="#differences">读懂应用与操作差异</a>
+<a href="#statistics">使用统计图表</a>
+</details>
+<details name="guide-category"><summary>帧分析与取证</summary>
+<a href="#step-9">筛选和定位异常帧</a>
+<a href="#step-10">对照单帧和 Trace 证据</a>
+</details>
+<details name="guide-category"><summary>操作回放与帧匹配</summary>
+<a href="#step-13">回放用户操作</a>
+<a href="#step-14">校验帧匹配结果</a>
+<a href="#step-21">切换基线候选帧并复核</a>
+</details>
+<details name="guide-category"><summary>应用启动分析</summary>
+<a href="#step-17">创建应用启动分析任务</a>
+<a href="#step-18">阅读启动报告并定位耗时</a>
+</details>
+<details name="guide-category"><summary>报告分享与问题反馈</summary>
+<a href="#step-11">传递单条根因</a>
+<a href="#step-12">生成问题证据单</a>
+<a href="#step-15">在报告里对指定帧提问</a>
+<a href="#step-16">提交帧问题并跟踪处理</a>
+<a href="#report-help">在线报告里的助手和反馈</a>
+</details>
+<details name="guide-category"><summary>对话与技能</summary>
+<a href="#step-22">通过对话提交分析</a>
+<a href="#chat">按场景编写分析指令</a>
+<a href="#commands">常用对话指令</a>
+<a href="#step-23">创建并使用个人技能</a>
+<a href="#tools">技能库与插件</a>
+</details>
+<details name="guide-category"><summary>任务与数据管理</summary>
 <a href="#progress">任务状态与报告分享</a>
 <a href="#recovery">取消、恢复和重新分析</a>
-<a href="#statistics">使用统计图表</a>
 <a href="#history">管理会话和历史结果</a>
 <a href="#retention">管理数据和清理豁免</a>
 </details>
@@ -93,9 +87,9 @@
 </details></nav></details></aside>
 <main><h1 id="codrax-workbench">codrax workbench 使用手册</h1>
 <p>第一次使用，跟着“快速上手”完成登录、分析和查看报告。已有数据可直接<a href="#step-6">创建分析任务</a>，拿到丢帧对比报告后从<a href="#step-7">应用统计</a>和<a href="#step-8">操作统计</a>开始。</p>
-<p>展开目录中的分类选择示例。第 1 至 14 节配有普通话讲解，第 15 至 24 节为无声演示。跟随鼠标旁的文字提示操作。点标题旁的 <strong>复制链接</strong>，对方无需登录就能直接查看该示例。</p>
+<p>按目录找到要做的事，跟着图文步骤操作。看到“播放演示”时，也可以跟随视频中的鼠标提示操作。点标题旁的 <strong>复制链接</strong>，对方无需登录即可查看这一节。</p>
 <section aria-label="快速上手">
-<h2 id="step-1">01 注册与登录</h2>
+<h2 id="step-1">注册与登录</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1000" height="724" poster="guide/login.png" src="guide/login.mp4" aria-label="注册个人账号、登录及切换默认账号"><a href="guide/login.mp4">打开登录演示</a></video>
@@ -110,7 +104,7 @@
 <blockquote>
 <p>默认账号由多人共用。若提示“默认账号不可用”，请注册或使用个人账号。要切换账号，点左下角的账号名，选择“退出登录”。</p>
 </blockquote>
-<h2 id="step-2">02 上传并分析 Trace</h2>
+<h2 id="step-2">上传并分析 Trace</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1160" height="740" poster="guide/analysis.png" src="guide/analysis.mp4" aria-label="从上传本地 Trace 到提交丢帧分析"><a href="guide/analysis.mp4">打开分析演示</a></video>
@@ -125,7 +119,7 @@
 <blockquote>
 <p>已有准备好的数据，可以跳过上传。列表没更新时点“刷新”。看到“测试用例为必选”时，先点“选择用例”并确认至少一个用例，再提交。</p>
 </blockquote>
-<h2 id="step-3">03 查找与下载报告</h2>
+<h2 id="step-3">查找与下载报告</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1380" height="800" poster="guide/reports.png" src="guide/reports.mp4" aria-label="按文件名和任务状态查找报告入口"><a href="guide/reports.mp4">打开报告演示</a></video>
@@ -137,7 +131,8 @@
 <li><strong>查看或保存</strong>点“详情”核对设置。报告发布后，点“在线查看”阅读，或点“下载”保存 HTML。</li>
 </ol>
 </div>
-<p>拿到丢帧对比报告后，按问题选择阅读路线。演示使用示例数据，实际进度以“任务管理”为准。分享权限见<a href="#progress">任务状态与报告分享</a>。</p>
+<h3 id="section">接下来做什么</h3>
+<p>按问题选择阅读路线。演示使用教学数据，实际进度以“任务管理”为准。分享权限见<a href="#progress">任务状态与报告分享</a>。</p>
 <table>
 <thead>
 <tr>
@@ -185,8 +180,25 @@
 </tbody>
 </table>
 </section>
-<section aria-label="数据准备与任务创建">
-<h2 id="step-4">04 准备共享目录数据</h2>
+<section aria-label="数据接入">
+<h2 id="sources">上传 Trace 或 ZIP</h2>
+<p>从左侧进入“数据接入”。如果文件已准备好，直接在“新建分析”里按名称、文件名或编号筛选。</p>
+<p>本地文件选“上传文件”。已有<a href="#direct">下载链接</a>、<a href="#step-4">共享目录</a>或<a href="#step-5">版本数据</a>时，可以直接选择对应的接入方式。</p>
+<p>选择 Trace 原始文件或 ZIP，类型选“Trace / ZIP”，点“上传并准备”。大文件上传中断时，可以<a href="#resume">继续上传</a>。</p>
+<figure><a href="guide/upload.png" target="_blank" rel="noopener"><img src="guide/upload.png" width="780" height="462" alt="上传 Trace 或单独提交 Excel 时间窗表，注意核对类型" loading="lazy"></a><figcaption>上传 Trace 或单独提交 Excel 时间窗表，注意核对类型 · 点击图片放大</figcaption></figure>
+<p>多个 Trace 可以打包为 ZIP 上传。不要使用 RAR、7z、加密 ZIP 或嵌套 ZIP。Excel 时间窗表单独上传，不放入 Trace ZIP。文件数量和大小限制以页面提示为准。</p>
+<h2 id="resume">大文件断点续传</h2>
+<p>大于 8 MiB 的文件使用并发分块上传。断网或刷新后，点“查看未完成上传”，按文件名和已确认块数找到记录。重新选择原文件，点“上传并准备”，系统核对后补传缺块。上传完成后到“任务管理”确认数据准备状态。</p>
+<p>确定不再上传时，在未完成记录旁点“取消并清理”，释放预留空间。要停止已经创建的分析任务，请到<a href="#recovery">任务管理</a>单独取消。</p>
+<h2 id="direct">通过下载链接接入</h2>
+<ol>
+<li>进入“数据接入”，接入方式选“下载链接”。粘贴服务机器可访问的 HTTP 或 HTTPS 直链，每行一条，不要重复。支持原始 Trace 或 ZIP。</li>
+<li>链接末段是有效文件名时可留空“文件名”。如果只有一条链接且末段是 <code>download?id=1</code> 一类的接口名，补填真实文件名和扩展名，例如 <code>launch.ftrace</code>。多条链接不能共用一个补填文件名。</li>
+<li>点“下载并准备”，到“任务管理”查看进度。准备完成后在“新建分析”中按文件名筛选。</li>
+</ol>
+<figure><a href="guide/direct.png" target="_blank" rel="noopener"><img src="guide/direct.png" width="780" height="388" alt="下载链接表单，每行一条可直接下载的文件地址" loading="lazy"></a><figcaption>多条直链分别指向 Trace 和 ZIP · 使用时请换成实际地址</figcaption></figure>
+<p>需要登录的网页、跳转地址和带账号密码的链接不可用。浏览器能访问但服务下载失败时，先核对服务机器能否直接取得文件。</p>
+<h2 id="step-4">准备共享目录数据</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1220" height="840" poster="guide/shared.png" src="guide/shared.mp4" aria-label="选择共享目录，下载并填写 Excel 筛选清单，校验后准备数据并核对命中数"><a href="guide/shared.mp4">打开共享目录演示</a></video>
@@ -203,7 +215,15 @@
 <p>已经知道路径时，可以直接填写来源根下的相对路径。不要填盘符、开头的斜杠或 <code>..</code>。保留 <code>.</code> 会准备整个来源根，提交前请核对范围。</p>
 </blockquote>
 <figure><a href="guide/shared-ready.png" target="_blank" rel="noopener"><img src="guide/shared-ready.png" width="850" height="227" alt="共享目录 music_01/hitrace 标有 Excel筛选，清单 2 项，命中 2，未找到 0，跳过 1 份 Trace" loading="lazy"></a><figcaption>在“新建分析”里找到“Excel筛选”。清单上的两个文件均已命中，目录中另 1 份 Trace 未列入清单，已跳过 · 点击图片放大</figcaption></figure>
-<h2 id="step-5">05 按版本获取数据</h2>
+<h3 id="trace">只准备共享目录中的部分 Trace</h3>
+<figure><a href="guide/directory-form.png" target="_blank" rel="noopener"><img src="guide/directory-form.png" width="780" height="480" alt="浏览结果中的选择按钮、根内相对路径和 Trace 筛选清单入口" loading="lazy"></a><figcaption>“打开”进入子目录，“选择”把对应路径填入上方输入框 · 点击图片放大</figcaption></figure>
+<ol>
+<li>只需要一份 Trace 时，浏览到该文件，点它旁边的“选择”。</li>
+<li>需要多个指定文件时，点“Trace 筛选清单（可选）→ 下载 Excel 模板”。在“Trace清单”工作表保留 A1 的“Trace文件名”，从 A2 开始粘贴 OSS 结果中的路径列，每行一条。也可以直接填带扩展名的文件名。</li>
+<li>选择清单，点“校验并使用清单”，再点“后台准备”。清单按最后一级文件名匹配，区分大小写。重复项自动去重，未找到的文件会跳过。</li>
+</ol>
+<p>例如，粘贴 <code>oss://demo/music_01/hitrace/scroll.ftrace</code> 和填写 <code>scroll.ftrace</code> 的匹配结果相同。工作台在你选定的共享目录中查找文件，不会从 OSS 下载。准备完成后，在“新建分析”核对命中数和未找到的文件数。分析不会删除共享目录的原始文件。</p>
+<h2 id="step-5">按版本获取数据</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1220" height="840" poster="guide/version.png" src="guide/version.mp4" aria-label="取消并重新勾选仅获取卡顿数据，比较同一版本的 Trace 数量，创建并选用版本数据"><a href="guide/version.mp4">打开版本数据演示</a></video>
@@ -219,7 +239,35 @@
 <p>登记时无需下载全部 Trace，运行分析时才会获取原始文件。做版本对比时，<a href="#version-groups">分别创建目标和基线数据</a>，再在同一任务中指定两侧角色。</p>
 </blockquote>
 <figure><a href="guide/version-chosen.png" target="_blank" rel="noopener"><img src="guide/version-chosen.png" width="850" height="207" alt="新建分析中已勾选 build-20261014，包含 6 份 Trace" loading="lazy"></a><figcaption>示例保留了“仅获取卡顿数据”，因此在“新建分析”中看到的是 6 份 Trace · 点击图片放大</figcaption></figure>
-<h2 id="step-6">06 创建分析任务</h2>
+<h3 id="version-groups">两组数据和两个版本怎么选</h3>
+<figure><a href="guide/version-form.png" target="_blank" rel="noopener"><img src="guide/version-form.png" width="780" height="338" alt="数据组 1 已选示例手机和 build-20261014，数据组 2 留空" loading="lazy"></a><figcaption>按产品和版本搜索后，记得在下拉框里选中对应项。单组测试可留空“数据组 2” · 点击图片放大</figcaption></figure>
+<table>
+<thead>
+<tr>
+<th>要做的事</th>
+<th>在“按版本获取”里怎么选</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>分析一个版本</td>
+<td>只填“数据组 1”，创建一份数据</td>
+</tr>
+<tr>
+<td>合并同一次测试的两组数据</td>
+<td>填好“数据组 1”和“数据组 2”，一起点一次“创建所选版本数据”</td>
+</tr>
+<tr>
+<td>对比新旧版本</td>
+<td>先创建一份目标数据，再单独创建一份基线数据。到“新建分析”同时勾选两份，分别指定“目标”和“基线”</td>
+</tr>
+</tbody>
+</table>
+<p>“数据组 2”不会自动作为基线。即使新旧版本各有两组数据，也要按版本分别创建，再放到同一个任务里对比，不要拆成四个独立分析任务。</p>
+<p>已下载的版本文件可保留复用。确认不再需要时，再点“放弃并清理”。清理会删除下载的原始文件，保留报告和历史记录。</p>
+</section>
+<section aria-label="创建分析任务">
+<h2 id="step-6">选择数据并提交任务</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1220" height="840" poster="guide/create.png" src="guide/create.mp4" aria-label="从已准备的数据创建分析任务，设置目标和基线、选择共同用例、配置丢帧分析并提交"><a href="guide/create.mp4">打开创建分析任务演示</a></video>
@@ -262,7 +310,124 @@
 <blockquote>
 <p>视频中标有“可选”的步骤可按需操作。做版本对比时，可在“分析思路”里写明想核对的问题。任务完成后，按<a href="#step-3">查找与下载报告</a>查看结果。</p>
 </blockquote>
-<h2 id="step-24">24 使用 Excel 指定分析时间窗</h2>
+<h2 id="compare">对比两份 Trace</h2>
+<p>想知道新版本是否变慢，先准备同一操作的两份 Trace，再从“任务管理”进入“新建分析”。</p>
+<ol>
+<li>先勾选待排查的新版本 <code>target.ftrace</code>，右侧选“目标”。</li>
+<li>再勾选用于比较的旧版本 <code>base.ftrace</code>，右侧选“基线”。即使勾选顺序不同，也可以手动调整角色。</li>
+<li>有用例时，选择两侧共有的用例。若没有共同用例，请核对两份数据是否来自同一测试。</li>
+<li>核对<a href="#options">平台和识别方式</a>，在同一个任务里提交两份数据。</li>
+</ol>
+<figure><a href="guide/compare.png" target="_blank" rel="noopener"><img src="guide/compare.png" width="790" height="277" alt="两行都要勾选，右侧分别为“目标”和“基线”" loading="lazy"></a><figcaption>两行都要勾选，右侧分别为“目标”和“基线” · 点击图片放大</figcaption></figure>
+<p>跨平台丢帧对比时，按实际方向选“目标卓易通 · 基线安卓”或“目标安卓 · 基线卓易通”。阅读结果时先看平台和匹配状态。仅供参考的帧不能当作确认匹配，卓易通缺少宿主或客体证据时也不能用另一侧推断。</p>
+<h2 id="options">平台和分析选项</h2>
+<h3 id="section-1">按采集来源选分析范围</h3>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>提交与复核</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>安卓应用滑动卡顿</td>
+<td>选择“安卓应用”。要找超过 50 ms 的帧，可按<a href="#step-22">对话示例</a>选择帧耗时。回到目标应用和执行轮次，核对帧号、主线程及绘制调用。</td>
+</tr>
+<tr>
+<td>鸿蒙原生应用启动慢</td>
+<td>选择“鸿蒙应用”和“应用启动分析”。按<a href="#step-18">启动报告示例</a>查看首帧终点，桌面点击未关联时，保留报告给出的起点，不把应用内耗时写成点击到送显耗时。</td>
+</tr>
+<tr>
+<td>卓易通应用和安卓对比</td>
+<td>卓易通是新版本时选“目标卓易通 · 基线安卓”，反向测试选相反方向。核对两侧应用、操作、输入事件和帧阶段，分别检查宿主与客体的线程和事件。缺少一侧记录或时间无法对齐时，标注缺口，保留可见侧的结论。</td>
+</tr>
+</tbody>
+</table>
+<p>同批包含鸿蒙原生和卓易通应用时可选自动识别。阅读报告时先确认所在平台，再比较同一操作。已确认配对的帧可核查增量；仅可参考的候选用于寻找线索；缺少对应阶段时无法判断是否新增。</p>
+<h3 id="section-2">选择平台和分析类型</h3>
+<table>
+<thead>
+<tr>
+<th>选项</th>
+<th>如何选择</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>安卓应用</td>
+<td>分析安卓或 AOSP 应用</td>
+</tr>
+<tr>
+<td>鸿蒙应用</td>
+<td>分析鸿蒙原生应用</td>
+</tr>
+<tr>
+<td>卓易通应用</td>
+<td>分析卓易通中运行的应用</td>
+</tr>
+<tr>
+<td>自动识别应用平台</td>
+<td>同一任务分析鸿蒙原生和卓易通应用，报告按平台标注应用结果。缺少宿主证据时保留待核实状态</td>
+</tr>
+<tr>
+<td>目标卓易通 · 基线安卓</td>
+<td>丢帧对比时，目标来自卓易通、基线来自安卓</td>
+</tr>
+<tr>
+<td>目标安卓 · 基线卓易通</td>
+<td>丢帧对比时，目标来自安卓、基线来自卓易通</td>
+</tr>
+<tr>
+<td>丢帧分析</td>
+<td>调查卡顿、丢帧问题</td>
+</tr>
+<tr>
+<td>应用启动分析</td>
+<td>调查应用启动的耗时和根因</td>
+</tr>
+</tbody>
+</table>
+<p>跨平台选项当前仅用于丢帧对比，需要同时选择目标和基线。普通应用启动对比也需要选择两侧数据，但不使用上述跨平台选项。</p>
+<h3 id="section-3">选择故障识别方式</h3>
+<p>没有提供时间窗的丢帧分析，可以选择：</p>
+<table>
+<thead>
+<tr>
+<th>方式</th>
+<th>适合怎样的请求</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>帧耗时</td>
+<td>找出耗时超过设置阈值的帧</td>
+</tr>
+<tr>
+<td>雷达</td>
+<td>按平台的丢帧事件或卡顿规则分析</td>
+</tr>
+<tr>
+<td>Fence</td>
+<td>调查送显相关的丢帧问题</td>
+</tr>
+<tr>
+<td>帧间隔</td>
+<td>调查相邻绘帧之间的较大间隔</td>
+</tr>
+</tbody>
+</table>
+<p>选择帧耗时时，可拖动阈值滑条，或直接在数值框输入毫秒值。默认 33.3 ms，最小 33.3 ms；超过滑条范围时直接输入，数值输入没有上限。</p>
+<p>选择帧间隔时，填写帧间隔阈值（相邻两帧起始时间差），默认约 16.7 ms，最小 1 ms。时间窗丢帧分析（Excel 时间窗，或对话中给出起止秒数）填写 <strong>Fence 间隔阈值</strong>：相邻两个 Fence 结束时间差超过该值算故障，默认 33.3 ms（60 Hz 下两个刷新周期），最小 1 ms。</p>
+<p>雷达模式下，安卓和卓易通按记录的丢帧数判断，留空沿用配置。填写 <code>6</code> 表示严格大于 6 帧。鸿蒙按固定时长规则判断，帧数输入框不可用。不同方式的丢帧数量不能直接混用。</p>
+<p>应用启动分析无需选择故障识别方式。提供 Excel 时间窗时按表内窗口分析，未提供时自动识别启动。</p>
+<h3 id="section-4">分析思路和强度</h3>
+<ul>
+<li><strong>低</strong>只做预分析统计。<strong>中</strong>调查重点操作，是默认选择。<strong>高</strong>调查全部劣化操作，通常需要更长时间。</li>
+<li>只分析一个应用时，在“分析思路”首行填 <code>应用：名称或包名</code>。</li>
+<li>整份 Trace 的丢帧分析选择用例或添加基线后，可用中、高强度写明调查重点，例如“比较首滑前后主线程等待时间”。不要填写凭据。</li>
+</ul>
+<h2 id="step-24">使用 Excel 指定分析时间窗</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1280" height="810" poster="guide/sheet.png" src="guide/sheet.mp4" aria-label="使用 Excel 指定分析时间窗，无配音，画面有操作提示"><a href="guide/sheet.mp4">打开演示：使用 Excel 指定分析时间窗</a></video>
@@ -277,9 +442,84 @@
 <blockquote>
 <p>示例用文件名引用已接入的唯一一份 Trace。若出现同名文件，请改用可访问的完整路径或直链。<a href="#windows">查看七列填写规则</a>。</p>
 </blockquote>
+<h2 id="windows">填写 Excel 时间窗模板</h2>
+<ol>
+<li>进入“数据接入 → 上传文件”。</li>
+<li>点击“下载 Excel 时间窗模板”。</li>
+<li>在第一张工作表填写真实数据，每行一个窗口。</li>
+<li>保存为 xlsx 文件。第二张工作表仅用于查看说明。</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>列</th>
+<th>填什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Trace文件</td>
+<td>对应 Trace 的路径、下载链接，或可唯一匹配已选数据的文件名</td>
+</tr>
+<tr>
+<td>应用名</td>
+<td>被分析应用的名称，建议使用准确包名</td>
+</tr>
+<tr>
+<td>开始时间(ms)</td>
+<td>Trace 中的窗口开始时间，单位毫秒</td>
+</tr>
+<tr>
+<td>结束时间(ms)</td>
+<td>Trace 中的窗口结束时间，必须大于开始时间</td>
+</tr>
+<tr>
+<td>用例名</td>
+<td>可选，用于报告展示</td>
+</tr>
+<tr>
+<td>操作名</td>
+<td>可选，用于报告展示</td>
+</tr>
+<tr>
+<td>url</td>
+<td>可选，供报告“打开 Trace”使用的 HTTP 或 HTTPS 查看链接</td>
+</tr>
+</tbody>
+</table>
+<p><strong>开始和结束时间填写 Trace 内毫秒，不是北京时间。</strong> 例如 Trace 显示 157.5 秒，填写 157500。不要填写日期或 Unix 时间戳。</p>
+<p>“Trace文件”用于定位分析输入，“url”用于在报告中打开 Trace。填写服务器路径时，必须是分析服务能读取的路径，不能使用仅存在于个人电脑上的文件路径。</p>
+<h3 id="section-5">上传并提交</h3>
+<ol>
+<li>回到“数据接入 → 上传文件”，选择填写好的 Excel。</li>
+<li>类型选“Excel 时间窗”，点“上传并准备”。准备完成后点“新建分析”，选择窗口表。</li>
+<li>表中引用已接入 Trace 时，同时勾选对应的 Trace 数据。</li>
+<li>选择平台，并选择“丢帧分析”或“应用启动分析”。</li>
+<li>核对配置后提交。</li>
+</ol>
+<p>同一 Trace 可以填写多行，不同 Trace 也可以放在一张表中。引用同名文件发生歧义时，改用明确路径。</p>
+<p>只有一份明确 Trace 时，也可直接在对话中说“分析这个 Trace 的 157.5s 到 159.2s 丢帧问题”。多份 Trace、多组时间窗建议使用 Excel。</p>
+<h2 id="schedule">预约执行</h2>
+<p>在对话里附上 Trace，明确时间和分析要求，例如“明天上午 9 点分析这份 Trace 的安卓丢帧，使用帧耗时，阈值 50 毫秒”。自然语言预约按北京时间解释。核对对话或表单显示的预约时间，提交后到“任务管理”确认。</p>
+<p>预约是一次性任务。需要改时间时，取消原预约并重新创建。到期后仍需等待可用资源，不保证准点开始；服务停止时无法执行。</p>
 </section>
-<section aria-label="应用统计与操作统计">
-<h2 id="step-7">07 从应用统计找丢帧增量</h2>
+<section aria-label="应用与操作统计">
+<h2 id="step-19">分析单版本丢帧报告</h2>
+<div class="lesson">
+<figure class="demo">
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/single.png" src="guide/single.mp4" aria-label="分析单版本丢帧报告，无配音，画面有操作提示"><a href="guide/single.mp4">打开演示：分析单版本丢帧报告</a></video>
+<figcaption><span>操作演示</span><div>从 36 个丢帧中找出音乐列表的重复布局</div></figcaption>
+</figure>
+<ol>
+<li><strong>找应用</strong>在总览看本次统计范围。示例共 36 个丢帧，“应用分布”中音乐占 12 帧。</li>
+<li><strong>找操作</strong>“根因分布”中列表重复布局排在首位。到“操作丢帧数量”核对音乐列表的快速滑动，再查具体帧。</li>
+<li><strong>核对首因</strong>进入“帧分析”，搜索“列表重复布局”，勾选“只看首因”。打开帧卡查看函数调用及其耗时。</li>
+</ol>
+</div>
+<blockquote>
+<p>根因计次和应用丢帧数来自不同统计，两项数量相同也要逐帧核对。报告提供“丢帧页面分布”时，可按页面缩小排查范围。没有基线时，无法判断问题是否新增。</p>
+</blockquote>
+<h2 id="step-7">从应用统计找丢帧增量</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1320" height="864" poster="guide/reading.png" src="guide/reading.mp4" aria-label="从应用统计查到音乐多丢的 6 帧来自快速滑动"><a href="guide/reading.mp4">打开中文配音演示</a></video>
@@ -292,9 +532,9 @@
 </ol>
 </div>
 <blockquote>
-<p>第 7 至 14 节使用同一组教学示例，覆盖 5 个应用、30 条执行记录。两版执行次数不同时，先核对共同执行的范围和同次差值。丢帧总数增加，仍需结合具体帧判断哪里出现了新增丢帧。</p>
+<p>应用统计、操作统计、单帧取证、证据分享和操作回放使用同一组教学数据，覆盖 5 个应用、30 条执行记录。两版执行次数不同时，先核对共同执行的范围和同次差值。丢帧总数增加，仍需结合具体帧判断哪里出现了新增丢帧。</p>
 </blockquote>
-<h2 id="step-8">08 从操作统计定位到帧</h2>
+<h2 id="step-8">从操作统计定位到帧</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1320" height="864" poster="guide/operation.png" src="guide/operation.mp4" aria-label="从快速滑动的操作统计查到目标帧 3101 和基线帧 2101"><a href="guide/operation.mp4">打开操作统计演示</a></video>
@@ -309,9 +549,108 @@
 <blockquote>
 <p>执行 ID 标识一次测试，帧号标识具体帧。对照执行顺序能帮你发现漏做或多做的步骤。某一行没有分析入口时，仍可按应用、用例和操作到<a href="#step-9">帧分析</a>查找。</p>
 </blockquote>
+<h2 id="step-20">判断执行次数差异的影响</h2>
+<div class="lesson">
+<figure class="demo">
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/coverage.png" src="guide/coverage.mp4" aria-label="判断执行次数差异的影响，无配音，画面有操作提示"><a href="guide/coverage.mp4">打开演示：判断执行次数差异的影响</a></video>
+<figcaption><span>操作演示</span><div>目标多丢 6 帧，为什么同次操作只多 2 帧？</div></figcaption>
+</figure>
+<ol>
+<li><strong>看原始差值</strong>在“操作丢帧数量对比”中，快速滑动的目标为 12 帧，基线为 6 帧。</li>
+<li><strong>核对执行</strong>在“用例操作序列”选“音乐列表滑动”，逐页查看。前两轮两侧都有快速滑动，第三轮只有目标执行 103。</li>
+<li><strong>看同次差值</strong>额外执行贡献了 4 帧。只比较共同执行，差值为 +2 帧。再逐帧核查这部分差异。</li>
+</ol>
+</div>
+<blockquote>
+<p>这里换用执行次数不等的样本。另有 1 帧可能受阈值波动影响，不能直接再减去 1 帧。“无同执行对照”表示缺少可比轮次，不能把原始差值直接归为性能变化。</p>
+</blockquote>
+<h2 id="differences">读懂应用与操作差异</h2>
+<h3 id="section-6">先确认比较了哪些执行</h3>
+<p>在应用表点“查看分析”，按用例和操作核对原始差值、共同执行、同次差值和排除帧数。原始差值是目标丢帧数减基线丢帧数。同次差值只看可对照的执行。遇到正负方向不同的两列时，先看<a href="#step-20">执行次数示例</a>，再看帧耗时。</p>
+<p>应用总结中若提供已对账的帧数，按基线状态分别读。比如目标丢了 12 帧，下面四类合计为 12 帧时，可以逐类找证据。</p>
+<table>
+<thead>
+<tr>
+<th>基线状态</th>
+<th>例子</th>
+<th>可以得出的结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>正常</td>
+<td>4 帧</td>
+<td>确认操作和阶段对应后，这 4 处是目标侧新增丢帧。</td>
+</tr>
+<tr>
+<td>也丢帧</td>
+<td>5 帧</td>
+<td>两侧都丢帧。要判断是否变慢，还需看帧时长和调用差异。</td>
+</tr>
+<tr>
+<td>未匹配</td>
+<td>2 帧</td>
+<td>没找到可确认的对应帧，先查<a href="#step-21">候选帧</a>和原始 Trace。</td>
+</tr>
+<tr>
+<td>排除或状态未知</td>
+<td>1 帧</td>
+<td>回到执行明细查原因，不计为已确认新增。</td>
+</tr>
+</tbody>
+</table>
+<p>这张表从目标丢帧出发，不包含所有只在基线丢帧的情况。因此不能用“基线正常”的 4 帧代替两个版本丢帧总数的净差值。</p>
+<h3 id="section-7">从操作小结回到证据</h3>
+<ol>
+<li>在操作表点“查看分析”，展开“执行对照明细”，核对执行 ID、对应轮次和缺失步骤。“用例操作序列”还能按执行 ID 或原始采集筛选。</li>
+<li>看“预分析根因统计”了解重复出现的原因，再看“差异统计”核对帧对、耗时增量和已解释部分。统计频次不能直接解释某一帧多出的时间。</li>
+<li>若有“只看补充分析”，点开后选择“查看补充分析”。若只提供“查看绘制分布”，先对照绘制密度、操作阶段和异常时段，再定位帧号。点“返回全部操作”解除筛选。</li>
+<li>在“帧分析”勾选“只看 Codrax 分析”，打开有调查结果的帧，核对调查区间、版本侧和证据。计数为 0 时取消筛选看预分析结果。从操作小结跳入帧卡后，可用“返回操作小结”回到原处。</li>
+</ol>
+<h3 id="section-8">为什么没有分析结论</h3>
+<table>
+<thead>
+<tr>
+<th>看到的提示</th>
+<th>下一步</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>未生成分析、未纳入总结范围</td>
+<td>先看已保存的统计、帧卡和绘制分布。需要深查时，选定具体操作或帧<a href="#step-15">继续提问</a>。</td>
+</tr>
+<tr>
+<td>差值未增加、无丢帧，未触发</td>
+<td>查看触发条件。总数没有增加时，仍可按帧时长差值找局部变慢的帧。</td>
+</tr>
+<tr>
+<td>仅统计已分析范围、数量不可用</td>
+<td>在任务详情核对两侧输入、未覆盖的用例和失败原因。不要将缺失项填成零。</td>
+</tr>
+<tr>
+<td>结论生成中、部分完成、未形成可靠归纳</td>
+<td>先看已有证据，核对调查覆盖。仍在生成时稍后刷新，不要重复提交。</td>
+</tr>
+<tr>
+<td>可能受阈值波动影响</td>
+<td>回查阈值附近的记录，并核对两侧识别方式。该数字是估计值，不能从同次差值里直接扣除。</td>
+</tr>
+</tbody>
+</table>
+<h2 id="statistics">使用统计图表</h2>
+<ol>
+<li>打开要统计的任务，或在对话消息中明确任务 ID。</li>
+<li>发送“按应用统计丢帧数量”或“按主要根因统计影响时长”。</li>
+<li>查看系统返回的图表和表格。</li>
+<li>点击图中的类别筛选表格，点击表头调整排序。</li>
+<li>需要保存时，使用“导出筛选 CSV”或“导出全量 Excel”。</li>
+</ol>
+<p>系统自动选择合适的图表，不需要自己选择柱状图或饼图。重新打开会话后，使用“加载图表与表格”恢复展示。</p>
+<p>统计针对已发布的分析记录，不代表 Trace 的全部帧。当前统计入口不用于启动统计或任意 CPU、内存曲线查询。</p>
 </section>
-<section aria-label="异常帧定位与取证">
-<h2 id="step-9">09 筛选和定位异常帧</h2>
+<section aria-label="帧分析与取证">
+<h2 id="step-9">筛选和定位异常帧</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1320" height="864" poster="guide/filters.png" src="guide/filters.mp4" aria-label="从 36 个目标帧筛到 6 个耗时增量较大的帧，再定位到 3101"><a href="guide/filters.mp4">打开筛选和定位异常帧演示</a></video>
@@ -326,7 +665,7 @@
 <blockquote>
 <p>查绝对耗时选“当前帧时长”，查版本增量选“帧时长差值”。要按结论查找，可输入根因关键词并勾选“只看首因”。“只看 Trace 证据图”可筛出带图的帧。</p>
 </blockquote>
-<h2 id="step-10">10 对照单帧和 Trace 证据</h2>
+<h2 id="step-10">对照单帧和 Trace 证据</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1320" height="864" poster="guide/evidence.png" src="guide/evidence.mp4" aria-label="核对 68 ms 和 22 ms 两帧的调用次数，分清已解释和待查的差值"><a href="guide/evidence.mp4">打开对照单帧和 Trace 证据演示</a></video>
@@ -342,41 +681,8 @@
 <p>红色虚线框标出帧时长差，不能直接当作某个函数的影响区间。对匹配有疑问时，可从帧卡片打开同一操作下目标和基线的全部 Trace，逐份人工校验。仅供参考或未匹配的帧不能用来确认同一帧的劣化。</p>
 </blockquote>
 </section>
-<section aria-label="证据整理与分享">
-<h2 id="step-11">11 传递单条根因</h2>
-<div class="lesson">
-<figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/issues.png" src="guide/issues.mp4" aria-label="从帧卡核对重复布局的影响范围并复制问题描述"><a href="guide/issues.mp4">打开传递单条根因演示</a></video>
-<figcaption><span>操作演示</span>从帧卡核对重复布局的影响范围并复制问题描述</figcaption>
-</figure>
-<ol>
-<li><strong>选中一条根因</strong>在目标帧 3101 的帧卡上，找到“列表重复布局”，点这条根因旁的“传递问题”。</li>
-<li><strong>核对影响范围</strong>“影响范围”显示 1 个操作、12 帧。点“展开明细”，确认这 12 帧都在音乐的快速滑动操作中。</li>
-<li><strong>分享文字</strong>点“复制问题描述”，把这条根因和影响范围发给负责排查的同事。</li>
-</ol>
-</div>
-<blockquote>
-<p>这里的 12 帧是目标版中出现同类问题的帧数。要同时分享整帧的多条根因和双侧时间轴，见<a href="#step-12">生成问题证据单</a>。</p>
-</blockquote>
-<h2 id="step-12">12 生成问题证据单</h2>
-<div class="lesson">
-<figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/transfer.png" src="guide/transfer.mp4" aria-label="在双侧时间轴上放大调用片段，保存可转发的证据图片"><a href="guide/transfer.mp4">打开生成问题证据单演示</a></video>
-<figcaption><span>操作演示</span>在双侧时间轴上放大调用片段，保存可转发的证据图片</figcaption>
-</figure>
-<ol>
-<li><strong>选择传递范围</strong>在帧卡片上点“传递整帧”。只讨论某一条根因时，点该条旁的“传递问题”。</li>
-<li><strong>说明问题</strong>点“编辑说明”，填写标题，按需补充说明。保留“双侧对照”，再点一次“编辑说明”收起输入框。</li>
-<li><strong>标出关注点</strong>在“Trace 证据”中对照两侧时间轴，需要看细节时可勾选“放大轨道”。在目标侧点第二次 <code>layoutList</code> 选中该片段。点“取消片段”恢复完整视图。</li>
-<li><strong>保存证据</strong>核对帧号、差值和选中范围，点“下载 PNG”或“复制图片”。在本地报告中还可点“导出独立证据单”，将生成的 HTML 文件发给同事。</li>
-</ol>
-</div>
-<blockquote>
-<p>“复制本机链接”适合自己重新定位。给同事发送图片或独立证据单前，先检查说明和 Trace 链接中的信息。分享在线报告前，确认对方有查看权限。</p>
-</blockquote>
-</section>
 <section aria-label="操作回放与帧匹配">
-<h2 id="step-13">13 回放用户操作</h2>
+<h2 id="step-13">回放用户操作</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1320" height="864" poster="guide/replay.png" src="guide/replay.mp4" aria-label="并排慢放快速滑动，点击时间轴上的红色标记检查丢帧点"><a href="guide/replay.mp4">打开回放用户操作演示</a></video>
@@ -391,7 +697,7 @@
 <blockquote>
 <p>回放使用 Trace 事件还原操作，页面和手势为示意。并排播放方便比较操作过程。要判断两帧是否对应，请回到帧卡片，<a href="#step-14">校验帧匹配结果</a>。回放内容取决于采集到的触点、页面和绘制事件。</p>
 </blockquote>
-<h2 id="step-14">14 校验帧匹配结果</h2>
+<h2 id="step-14">校验帧匹配结果</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1320" height="864" poster="guide/matching.png" src="guide/matching.mp4" aria-label="校验帧匹配结果，核对目标帧 ID、基线帧 ID、点击事件和调用栈"><a href="guide/matching.mp4">打开校验帧匹配结果演示</a></video>
@@ -409,41 +715,24 @@
 <blockquote>
 <p>没有匹配到基线帧时，不能把它当作“基线未丢帧”。如果阶段对应不确定、两段不可对比或仅有参考帧，先分别看两侧证据，暂不判断是否新增。</p>
 </blockquote>
-</section>
-<section aria-label="报告追问与问题反馈">
-<h2 id="step-15">15 在报告里对指定帧提问</h2>
+<h2 id="step-21">切换基线候选帧并复核</h2>
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1440" height="900" poster="guide/askframe.png" src="guide/askframe.mp4" aria-label="在报告里对指定帧提问，无配音，画面有操作提示"><a href="guide/askframe.mp4">打开演示：在报告里对指定帧提问</a></video>
-<figcaption><span>操作演示</span><div>两帧相差 46 ms，布局能解释多少？</div></figcaption>
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/candidates.png" src="guide/candidates.mp4" aria-label="切换基线候选帧并复核，无配音，画面有操作提示"><a href="guide/candidates.mp4">打开演示：切换基线候选帧并复核</a></video>
+<figcaption><span>操作演示</span><div>预览 2102，再回到原选基线帧 2101</div></figcaption>
 </figure>
 <ol>
-<li><strong>选中帧</strong>登录后打开在线报告，在“帧分析”找到目标帧 3101，点“对此帧提问”。</li>
-<li><strong>核对范围</strong>看右下角助手的帧标签，确认应用、操作和帧号。输入“比基线多出的 46 毫秒，布局能解释多少？”</li>
-<li><strong>核对回答</strong>目标侧两次布局共 34 ms，基线一次 12 ms。布局多出 22 ms，剩余 24 ms 仍待查。</li>
+<li><strong>固定目标</strong>在目标帧 3101 的帧卡，先记下基线区域显示的原选帧 2101。</li>
+<li><strong>查看候选</strong>有多个候选时，点“候选 2102”。核对候选窗口时长、帧状态和可用证据，留意缺失的调度数据。</li>
+<li><strong>回到原选</strong>点“原选 2101”，核对操作分段、点击位置和调用路径，详见<a href="#step-14">校验帧匹配结果</a>。</li>
 </ol>
 </div>
 <blockquote>
-<p>示例回答按第 10 节的数据编写。继续查时可问“请回查两帧的原始 Trace，列出剩余区间的调用和等待证据”。点帧标签回到报告对话，点“收起”可让出阅读空间。</p>
-</blockquote>
-<h2 id="step-16">16 提交帧问题并跟踪处理</h2>
-<div class="lesson">
-<figure class="demo">
-<video controls playsinline preload="none" width="1440" height="900" poster="guide/feedback.png" src="guide/feedback.mp4" aria-label="提交帧问题并跟踪处理，无配音，画面有操作提示"><a href="guide/feedback.mp4">打开演示：提交帧问题并跟踪处理</a></video>
-<figcaption><span>操作演示</span><div>从目标帧 3101 提交反馈，回到原帧复查</div></figcaption>
-</figure>
-<ol>
-<li><strong>选择入口</strong>在线报告顶部的“反馈报告问题”针对整份报告。要附上当前帧，在帧卡点“反馈此帧问题”。</li>
-<li><strong>写清差异</strong>填写本人姓名或工号，选择“根因分析”。写明已核对的数据和需要复查的部分，点“提交反馈”。</li>
-<li><strong>跟踪进度</strong>打开“问题管理”，按状态、类型或关键词查找。点“定位原帧”复查，有处理权限时可更新状态和说明。</li>
-</ol>
-</div>
-<blockquote>
-<p>第 11 节的“传递问题”用于复制证据。需要保留提交人、处理状态和记录时，请用反馈入口。报告已更新时原帧可能无法定位，复查前先核对任务和报告版本。</p>
+<p>切换候选只改变当前预览，原匹配结论和 Trace 链接上的“匹配帧”标记保持不变。候选相似度用于辅助判断，不能单凭分数确认两帧对应。</p>
 </blockquote>
 </section>
 <section aria-label="应用启动分析">
-<h2 id="step-17">17 创建应用启动分析任务</h2>
+<h2 id="step-17">创建应用启动分析任务</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1280" height="810" poster="guide/starttask.png" src="guide/starttask.mp4" aria-label="创建应用启动分析任务，无配音，画面有操作提示"><a href="guide/starttask.mp4">打开演示：创建应用启动分析任务</a></video>
@@ -458,7 +747,7 @@
 <blockquote>
 <p>若中、高强度提示缺少可用执行器，请联系维护人员核对分析配置。低强度只做预分析，需要深入调查时应使用已配置的相应强度。</p>
 </blockquote>
-<h2 id="step-18">18 阅读启动报告并定位耗时</h2>
+<h2 id="step-18">阅读启动报告并定位耗时</h2>
 <div class="lesson">
 <figure class="demo">
 <video controls playsinline preload="none" width="1320" height="864" poster="guide/startread.png" src="guide/startread.mp4" aria-label="阅读启动报告并定位耗时，无配音，画面有操作提示"><a href="guide/startread.mp4">打开演示：阅读启动报告并定位耗时</a></video>
@@ -474,86 +763,68 @@
 <p>本节另用鸿蒙教学样本。比较两个版本前，先核对应用、启动类型、起点和终点。首帧绘制完成与首帧送显是不同事件。某侧缺少对应事件时，只比较两侧都能确认的阶段。</p>
 </blockquote>
 </section>
-<section aria-label="单版本与对比结果复核">
-<h2 id="step-19">19 分析单版本丢帧报告</h2>
+<section aria-label="报告分享与问题反馈">
+<h2 id="step-11">传递单条根因</h2>
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/single.png" src="guide/single.mp4" aria-label="分析单版本丢帧报告，无配音，画面有操作提示"><a href="guide/single.mp4">打开演示：分析单版本丢帧报告</a></video>
-<figcaption><span>操作演示</span><div>从 36 个丢帧中找出音乐列表的重复布局</div></figcaption>
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/issues.png" src="guide/issues.mp4" aria-label="从帧卡核对重复布局的影响范围并复制问题描述"><a href="guide/issues.mp4">打开传递单条根因演示</a></video>
+<figcaption><span>操作演示</span>从帧卡核对重复布局的影响范围并复制问题描述</figcaption>
 </figure>
 <ol>
-<li><strong>找应用</strong>在总览看本次统计范围。示例共 36 个丢帧，“应用分布”中音乐占 12 帧。</li>
-<li><strong>找操作</strong>“根因分布”中列表重复布局排在首位。到“操作丢帧数量”核对音乐列表的快速滑动，再查具体帧。</li>
-<li><strong>核对首因</strong>进入“帧分析”，搜索“列表重复布局”，勾选“只看首因”。打开帧卡查看函数调用及其耗时。</li>
+<li><strong>选中一条根因</strong>在目标帧 3101 的帧卡上，找到“列表重复布局”，点这条根因旁的“传递问题”。</li>
+<li><strong>核对影响范围</strong>“影响范围”显示 1 个操作、12 帧。点“展开明细”，确认这 12 帧都在音乐的快速滑动操作中。</li>
+<li><strong>分享文字</strong>点“复制问题描述”，把这条根因和影响范围发给负责排查的同事。</li>
 </ol>
 </div>
 <blockquote>
-<p>根因计次和应用丢帧数来自不同统计，两项数量相同也要逐帧核对。报告提供“丢帧页面分布”时，可按页面缩小排查范围。没有基线时，无法判断问题是否新增。</p>
+<p>这里的 12 帧是目标版中出现同类问题的帧数。要同时分享整帧的多条根因和双侧时间轴，见<a href="#step-12">生成问题证据单</a>。</p>
 </blockquote>
-<h2 id="step-20">20 判断执行次数差异的影响</h2>
+<h2 id="step-12">生成问题证据单</h2>
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/coverage.png" src="guide/coverage.mp4" aria-label="判断执行次数差异的影响，无配音，画面有操作提示"><a href="guide/coverage.mp4">打开演示：判断执行次数差异的影响</a></video>
-<figcaption><span>操作演示</span><div>目标多丢 6 帧，为什么同次操作只多 2 帧？</div></figcaption>
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/transfer.png" src="guide/transfer.mp4" aria-label="在双侧时间轴上放大调用片段，保存可转发的证据图片"><a href="guide/transfer.mp4">打开生成问题证据单演示</a></video>
+<figcaption><span>操作演示</span>在双侧时间轴上放大调用片段，保存可转发的证据图片</figcaption>
 </figure>
 <ol>
-<li><strong>看原始差值</strong>在“操作丢帧数量对比”中，快速滑动的目标为 12 帧，基线为 6 帧。</li>
-<li><strong>核对执行</strong>在“用例操作序列”选“音乐列表滑动”，逐页查看。前两轮两侧都有快速滑动，第三轮只有目标执行 103。</li>
-<li><strong>看同次差值</strong>额外执行贡献了 4 帧。只比较共同执行，差值为 +2 帧。再逐帧核查这部分差异。</li>
+<li><strong>选择传递范围</strong>在帧卡片上点“传递整帧”。只讨论某一条根因时，点该条旁的“传递问题”。</li>
+<li><strong>说明问题</strong>点“编辑说明”，填写标题，按需补充说明。保留“双侧对照”，再点一次“编辑说明”收起输入框。</li>
+<li><strong>标出关注点</strong>在“Trace 证据”中对照两侧时间轴，需要看细节时可勾选“放大轨道”。在目标侧点第二次 <code>layoutList</code> 选中该片段。点“取消片段”恢复完整视图。</li>
+<li><strong>保存证据</strong>核对帧号、差值和选中范围，点“下载 PNG”或“复制图片”。在本地报告中还可点“导出独立证据单”，将生成的 HTML 文件发给同事。</li>
 </ol>
 </div>
 <blockquote>
-<p>这里换用执行次数不等的样本。另有 1 帧可能受阈值波动影响，不能直接再减去 1 帧。“无同执行对照”表示缺少可比轮次，不能把原始差值直接归为性能变化。</p>
+<p>“复制本机链接”适合自己重新定位。给同事发送图片或独立证据单前，先检查说明和 Trace 链接中的信息。分享在线报告前，确认对方有查看权限。</p>
 </blockquote>
-<h2 id="step-21">21 切换基线候选帧并复核</h2>
+<h2 id="step-15">在报告里对指定帧提问</h2>
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/candidates.png" src="guide/candidates.mp4" aria-label="切换基线候选帧并复核，无配音，画面有操作提示"><a href="guide/candidates.mp4">打开演示：切换基线候选帧并复核</a></video>
-<figcaption><span>操作演示</span><div>预览 2102，再回到原选基线帧 2101</div></figcaption>
+<video controls playsinline preload="none" width="1440" height="900" poster="guide/askframe.png" src="guide/askframe.mp4" aria-label="在报告里对指定帧提问，无配音，画面有操作提示"><a href="guide/askframe.mp4">打开演示：在报告里对指定帧提问</a></video>
+<figcaption><span>操作演示</span><div>两帧相差 46 ms，布局能解释多少？</div></figcaption>
 </figure>
 <ol>
-<li><strong>固定目标</strong>在目标帧 3101 的帧卡，先记下基线区域显示的原选帧 2101。</li>
-<li><strong>查看候选</strong>有多个候选时，点“候选 2102”。核对候选窗口时长、帧状态和可用证据，留意缺失的调度数据。</li>
-<li><strong>回到原选</strong>点“原选 2101”，按第 14 节的方法核对操作分段、点击位置和调用路径。</li>
+<li><strong>选中帧</strong>登录后打开在线报告，在“帧分析”找到目标帧 3101，点“对此帧提问”。</li>
+<li><strong>核对范围</strong>看右下角助手的帧标签，确认应用、操作和帧号。输入“比基线多出的 46 毫秒，布局能解释多少？”</li>
+<li><strong>核对回答</strong>目标侧两次布局共 34 ms，基线一次 12 ms。布局多出 22 ms，剩余 24 ms 仍待查。</li>
 </ol>
 </div>
 <blockquote>
-<p>切换候选只改变当前预览，原匹配结论和 Trace 链接上的“匹配帧”标记保持不变。候选相似度用于辅助判断，不能单凭分数确认两帧对应。</p>
+<p>示例回答依据<a href="#step-10">单帧和 Trace 证据</a>中的教学数据编写。继续查时可问“请回查两帧的原始 Trace，列出剩余区间的调用和等待证据”。点帧标签回到报告对话，点“收起”可让出阅读空间。</p>
 </blockquote>
-</section>
-<section aria-label="对话与技能">
-<h2 id="step-22">22 通过对话提交分析</h2>
+<h2 id="step-16">提交帧问题并跟踪处理</h2>
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1280" height="810" poster="guide/chatdemo.png" src="guide/chatdemo.mp4" aria-label="通过对话提交分析，无配音，画面有操作提示"><a href="guide/chatdemo.mp4">打开演示：通过对话提交分析</a></video>
-<figcaption><span>操作演示</span><div>附上 scroll.ftrace，用一句话设置 50 ms 阈值</div></figcaption>
+<video controls playsinline preload="none" width="1440" height="900" poster="guide/feedback.png" src="guide/feedback.mp4" aria-label="提交帧问题并跟踪处理，无配音，画面有操作提示"><a href="guide/feedback.mp4">打开演示：提交帧问题并跟踪处理</a></video>
+<figcaption><span>操作演示</span><div>从目标帧 3101 提交反馈，回到原帧复查</div></figcaption>
 </figure>
 <ol>
-<li><strong>添加附件</strong>进入“对话”，点回形针选择 scroll.ftrace。</li>
-<li><strong>写明要求</strong>发送“分析这个 Trace 的安卓丢帧问题，使用帧耗时，阈值 50 毫秒。”</li>
-<li><strong>核对任务</strong>本例打开确认表单。核对平台、帧耗时和 50 ms 阈值后提交，在对话的任务卡查看进度。</li>
+<li><strong>选择入口</strong>在线报告顶部的“反馈报告问题”针对整份报告。要附上当前帧，在帧卡点“反馈此帧问题”。</li>
+<li><strong>写清差异</strong>填写本人姓名或工号，选择“根因分析”。写明已核对的数据和需要复查的部分，点“提交反馈”。</li>
+<li><strong>跟踪进度</strong>打开“问题管理”，按状态、类型或关键词查找。点“定位原帧”复查，有处理权限时可更新状态和说明。</li>
 </ol>
 </div>
 <blockquote>
-<p>若直接出现任务卡，无需重发。要调整未提交的草案，可先关闭表单，在同一对话中说“把阈值改成 60 毫秒”，再核对新表单。刷新页面会清除未提交的草案。</p>
+<p><a href="#step-11">传递单条根因</a>中的“传递问题”用于复制证据。需要保留提交人、处理状态和记录时，请用反馈入口。报告已更新时原帧可能无法定位，复查前先核对任务和报告版本。</p>
 </blockquote>
-<h2 id="step-23">23 创建并使用个人技能</h2>
-<div class="lesson">
-<figure class="demo">
-<video controls playsinline preload="none" width="1280" height="810" poster="guide/personal.png" src="guide/personal.mp4" aria-label="创建并使用个人技能，无配音，画面有操作提示"><a href="guide/personal.mp4">打开演示：创建并使用个人技能</a></video>
-<figcaption><span>操作演示</span><div>把帧差复核方法保存为下一轮可用的技能</div></figcaption>
-</figure>
-<ol>
-<li><strong>新建技能</strong>进入“插件 → 技能”，点“添加技能”，填写名称“帧差复核”。</li>
-<li><strong>写下方法</strong>在正文中写“先核对目标帧和基线帧是否匹配，再列出耗时增量、证据和待查部分。”点“添加到我的技能”。</li>
-<li><strong>用于本轮</strong>点“在对话中启用”。输入问题后，核对“本轮技能”标签再发送。点标签可以移除本轮选择。</li>
-</ol>
-</div>
-<blockquote>
-<p>也可以从<a href="#tools">技能库与插件</a>选择模板或让 Skill Creator 起草。使用技能时仍需指定报告或任务，便于助手找到要核对的证据。</p>
-</blockquote>
-</section>
-<section aria-label="对比分析与对话指令">
 <h2 id="report-help">在线报告里的助手和反馈</h2>
 <p><strong>先选提问范围。</strong> 在在线报告右下角展开“Codrax 助手”。看整份报告时，确认标签为“当前报告”；如果显示“关联当前报告”，先点击它。询问具体帧时，用帧卡上的“对此帧提问”，避免只报一个可能重复的帧号。</p>
 <table>
@@ -581,47 +852,43 @@
 <p>对话中出现“工具调用”或“调查日志”时，可以展开核对调查范围。若原始 Trace 已清理或没有相关点位，先区分报告中已保存的证据和无法回查的部分。需要换帧时在另一张帧卡重新提问，换回整份报告时点当前帧标签。<a href="#step-15">观看帧追问</a>。</p>
 <p><strong>跟踪反馈。</strong> 登录后到“问题管理”，按提交人、帧号或描述搜索，搭配状态和类型筛选。报告级反馈可以“查看报告”，帧级反馈可以“定位原帧”。具备处理权限的用户展开“处理问题”，选择“待处理”“处理中”“已解决”或“已关闭”，填写处理说明后点“保存处理结果”。如果原来的筛选条件让记录消失，换成新状态再查。<a href="#step-16">观看完整流程</a>。</p>
 <p>免登录链接可以阅读报告。需要提问、回查证据或提交反馈时，请登录有相应权限的账号，使用在线报告。下载的独立 HTML 不提供工作台会话。</p>
-<h2 id="tools">技能库与插件</h2>
-<h3 id="section">复用、起草和修改技能</h3>
+</section>
+<section aria-label="对话与技能">
+<h2 id="step-22">通过对话提交分析</h2>
+<div class="lesson">
+<figure class="demo">
+<video controls playsinline preload="none" width="1280" height="810" poster="guide/chatdemo.png" src="guide/chatdemo.mp4" aria-label="通过对话提交分析，无配音，画面有操作提示"><a href="guide/chatdemo.mp4">打开演示：通过对话提交分析</a></video>
+<figcaption><span>操作演示</span><div>附上 scroll.ftrace，用一句话设置 50 ms 阈值</div></figcaption>
+</figure>
 <ol>
-<li>从左侧“插件”进入“技能”。用“系统”筛选模板，按需要搜索单帧、对比或复核方法。点“添加”，检查名称和正文后保存为个人技能。</li>
-<li>要从头起草，点“添加技能”，在 Skill Creator 的“用途或修改要求”中写明输入、核对步骤和期望的回答。例如“检查一对卡顿帧，先确认能否比较，再按函数列出增量和证据缺口”。点“起草技能”，按提示补充信息，核对正文后再保存。也可<a href="#step-23">直接手写正文</a>。</li>
-<li>选“个人”打开已保存的技能。修改后先点“保存修改”，再点“在对话中启用”。发送后，下一轮想继续使用需再次选择。要永久移除个人技能，在编辑框点“删除”并确认。</li>
+<li><strong>添加附件</strong>进入“对话”，点回形针选择 scroll.ftrace。</li>
+<li><strong>写明要求</strong>发送“分析这个 Trace 的安卓丢帧问题，使用帧耗时，阈值 50 毫秒。”</li>
+<li><strong>核对任务</strong>本例打开确认表单。核对平台、帧耗时和 50 ms 阈值后提交，在对话的任务卡查看进度。</li>
 </ol>
-<h3 id="section-1">为当前账号启用插件</h3>
-<p>在左侧“插件”中切到同名的“插件”页签。搜索名称，点“添加插件”选择可用项，或点列表中的“启用”查看用途并确认。回到列表核对“已启用”。不再需要时点“管理 → 停用”。</p>
-<figure><a href="guide/plug.png" target="_blank" rel="noopener"><img src="guide/plug.png" width="1010" height="188" alt="工作台插件列表，一项可启用，一项已启用" loading="lazy"></a><figcaption>示例配置 · 可选插件和访问范围由部署决定</figcaption></figure>
-<p>技能告诉助手按什么方法核查，插件提供获准使用的工具。启用文件系统插件后仍只能访问配置允许的目录。鸿蒙性能分析插件适用于授权的鸿蒙 Trace，不能据此推断安卓或卓易通客体也有相同点位。若显示“部署未启用”，请联系维护人员核对配置。</p>
-<h2 id="compare">对比两份 Trace</h2>
-<p>想知道新版本是否变慢，先准备同一操作的两份 Trace，再从“任务管理”进入“新建分析”。</p>
-<ol>
-<li>先勾选待排查的新版本 <code>target.ftrace</code>，右侧选“目标”。</li>
-<li>再勾选用于比较的旧版本 <code>base.ftrace</code>，右侧选“基线”。即使勾选顺序不同，也可以手动调整角色。</li>
-<li>有用例时，选择两侧共有的用例。若没有共同用例，请核对两份数据是否来自同一测试。</li>
-<li>核对<a href="#options">平台和识别方式</a>，在同一个任务里提交两份数据。</li>
-</ol>
-<figure><a href="guide/compare.png" target="_blank" rel="noopener"><img src="guide/compare.png" width="790" height="277" alt="两行都要勾选，右侧分别为“目标”和“基线”" loading="lazy"></a><figcaption>两行都要勾选，右侧分别为“目标”和“基线” · 点击图片放大</figcaption></figure>
-<p>跨平台丢帧对比时，按实际方向选“目标卓易通 · 基线安卓”或“目标安卓 · 基线卓易通”。阅读结果时先看平台和匹配状态。仅供参考的帧不能当作确认匹配，卓易通缺少宿主或客体证据时也不能用另一侧推断。</p>
-<h2 id="chat">用一句话发起分析</h2>
+</div>
+<blockquote>
+<p>若直接出现任务卡，无需重发。要调整未提交的草案，可先关闭表单，在同一对话中说“把阈值改成 60 毫秒”，再核对新表单。刷新页面会清除未提交的草案。</p>
+</blockquote>
+<h2 id="chat">按场景编写分析指令</h2>
 <p>登录后进入“对话”，点输入框左下角的回形针添加附件。等附件准备好，再描述问题，按 Enter 发送。Shift+Enter 可以换行。</p>
 <figure><a href="guide/chat.png" target="_blank" rel="noopener"><img src="guide/chat.png" width="752" height="121" alt="左下角添加附件，右下角发送消息" loading="lazy"></a><figcaption>左下角添加附件，右下角发送消息 · 点击图片放大</figcaption></figure>
 <p>数据和分析要求明确时，工作台可能直接提交。若打开分析表单，核对已选数据并补齐选项。看到分析任务卡片后，可以在对话中跟进进度。示例里的名称、版本和目录请换成自己的数据。</p>
-<h3 id="section-2">附件 · 找出丢帧原因</h3>
+<h3 id="section-9">附件 · 找出丢帧原因</h3>
 <p>添加一份 Trace，然后发送：</p>
 <pre><code class="language-text">分析这个 Trace 的安卓丢帧问题，使用帧耗时，阈值 50 毫秒。
 </code></pre>
 <p>在鸿蒙上按雷达规则分析时，可以这样说。</p>
 <pre><code class="language-text">分析这个 Trace 的鸿蒙丢帧问题，使用雷达。
 </code></pre>
-<h3 id="section-3">附件 · 调查应用启动</h3>
+<h3 id="section-10">附件 · 调查应用启动</h3>
 <pre><code class="language-text">分析这个 Trace 的鸿蒙应用启动问题。
 </code></pre>
 <p>提交后按应用启动分析处理。没有提供时间窗时，使用自动启动识别。</p>
-<h3 id="section-4">附件 · 缩小到一个时间窗</h3>
+<h3 id="section-11">附件 · 缩小到一个时间窗</h3>
 <pre><code class="language-text">分析这个 Trace 从 12 秒到 18 秒的安卓丢帧问题。
 </code></pre>
 <p>这里的秒数是 Trace 时间轴上的时间，会带入 12000–18000 ms。Excel 模板也使用 Trace 内的毫秒值。</p>
-<h3 id="section-5">两份附件 · 对比目标和基线</h3>
+<h3 id="section-12">两份附件 · 对比目标和基线</h3>
 <p>先添加两份 Trace，再发送：</p>
 <pre><code class="language-text">对比这两份 Trace 的安卓丢帧问题。
 </code></pre>
@@ -629,7 +896,7 @@
 <pre><code class="language-text">对比这两份 Trace 的卓易通与安卓丢帧问题。
 </code></pre>
 <p>平台会采用目标卓易通、基线安卓。对话会展示实际目标和基线；多个附件的用途不明确时会继续询问。</p>
-<h3 id="trace">共享目录 · 分析一批 Trace</h3>
+<h3 id="trace-1">共享目录 · 分析一批 Trace</h3>
 <p>假设已经登记的来源名称为“测试共享”，其下有 <code>music_01/hitrace</code> 目录：</p>
 <pre><code class="language-text">分析 测试共享 目录 music_01/hitrace 中的鸿蒙丢帧问题，使用雷达。
 </code></pre>
@@ -637,14 +904,14 @@
 <pre><code class="language-text">分析 测试共享 目录 music_01/hitrace 中的鸿蒙应用启动问题。
 </code></pre>
 <p>来源名称和相对路径必须真实存在；自然语言不会自动挂载未登记的网络目录。</p>
-<h3 id="section-6">版本数据 · 指定产品和构建</h3>
+<h3 id="section-13">版本数据 · 指定产品和构建</h3>
 <pre><code class="language-text">分析 产品：示例手机 版本：build-20261014 的鸿蒙丢帧问题，使用雷达。
 </code></pre>
 <p>系统查询产品和版本，并引导你核对数据及分析选项。明确产品有助于区分同名版本。调查启动时，可以发送：</p>
 <pre><code class="language-text">分析 产品：示例手机 版本：build-20261014 的鸿蒙应用启动问题。
 </code></pre>
 <p>版本对比请先通过“数据接入 → 按版本获取”分别准备目标和基线，再在同一分析任务中选择两侧数据。不要把同时指定多个版本理解为已经自动完成对比。</p>
-<h3 id="section-7">请求没有触发时</h3>
+<h3 id="section-14">请求没有触发时</h3>
 <p>检查附件是否准备完成、共享来源是否已登记、版本是否能唯一匹配。也可以直接进入“任务管理 → 新建分析”手动提交。尚未在对话中提供的数据，不要仅用“刚才那份”“最新版本”等模糊说法指代。</p>
 <h2 id="commands">常用对话指令</h2>
 <p>已登记的共享路径或明确的版本号也可以直接发到对话中。路径含空格时，用引号包住。需要指定平台、用例、时间窗或分析强度时，把要求写在同一条消息里。密码只填在专用表单中。</p>
@@ -762,7 +1029,7 @@
 <blockquote>
 <p>取消、重跑、归档、删除都可能改变任务或数据。发送前先核对操作对象。只想了解步骤时，可以问“如何取消任务？”。</p>
 </blockquote>
-<h3 id="section-8">分析共享目录</h3>
+<h3 id="section-15">分析共享目录</h3>
 <p>在对话中输入如下消息，将示例替换为自己的共享来源和目录：</p>
 <pre><code class="language-text">分析 1.0.0.1\global\trace\设备目录\测试目录 中的卓易通丢帧问题，使用雷达
 </code></pre>
@@ -774,310 +1041,40 @@
 或“1.0.0.2服务器的…”。IPv4别名只来自已登记名称；多个来源名称含同一个IP时，
 须使用完整来源名称。名称本身已以“服务器”结尾时，不需要重复写两次“服务器”。</p>
 <p>共享来源必须已经登记。提示“未匹配到已登记的数据来源”时，改用“数据接入 → 共享目录”选择已有来源，或联系维护人员登记。</p>
-<h3 id="section-9">分析指定版本</h3>
+<h3 id="section-16">分析指定版本</h3>
 <p>可以发送“分析 XXX 版本的鸿蒙丢帧问题”，将 XXX 替换为准确版本名；来源匹配后，按对话提示核对分析设置。版本登记和辅助数据准备期间不下载全部 Trace，原始数据仍在分析时按既有流程获取。</p>
 <p>提示多个产品存在同名版本时，补充产品名称，或在<a href="#step-5">按版本获取</a>中先选产品再选版本。</p>
+<h2 id="step-23">创建并使用个人技能</h2>
+<div class="lesson">
+<figure class="demo">
+<video controls playsinline preload="none" width="1280" height="810" poster="guide/personal.png" src="guide/personal.mp4" aria-label="创建并使用个人技能，无配音，画面有操作提示"><a href="guide/personal.mp4">打开演示：创建并使用个人技能</a></video>
+<figcaption><span>操作演示</span><div>把帧差复核方法保存为下一轮可用的技能</div></figcaption>
+</figure>
+<ol>
+<li><strong>新建技能</strong>进入“插件 → 技能”，点“添加技能”，填写名称“帧差复核”。</li>
+<li><strong>写下方法</strong>在正文中写“先核对目标帧和基线帧是否匹配，再列出耗时增量、证据和待查部分。”点“添加到我的技能”。</li>
+<li><strong>用于本轮</strong>点“在对话中启用”。输入问题后，核对“本轮技能”标签再发送。点标签可以移除本轮选择。</li>
+</ol>
+</div>
+<blockquote>
+<p>也可以从<a href="#tools">技能库与插件</a>选择模板或让 Skill Creator 起草。使用技能时仍需指定报告或任务，便于助手找到要核对的证据。</p>
+</blockquote>
+<h2 id="tools">技能库与插件</h2>
+<h3 id="section-17">复用、起草和修改技能</h3>
+<ol>
+<li>从左侧“插件”进入“技能”。用“系统”筛选模板，按需要搜索单帧、对比或复核方法。点“添加”，检查名称和正文后保存为个人技能。</li>
+<li>要从头起草，点“添加技能”，在 Skill Creator 的“用途或修改要求”中写明输入、核对步骤和期望的回答。例如“检查一对卡顿帧，先确认能否比较，再按函数列出增量和证据缺口”。点“起草技能”，按提示补充信息，核对正文后再保存。也可<a href="#step-23">直接手写正文</a>。</li>
+<li>选“个人”打开已保存的技能。修改后先点“保存修改”，再点“在对话中启用”。发送后，下一轮想继续使用需再次选择。要永久移除个人技能，在编辑框点“删除”并确认。</li>
+</ol>
+<h3 id="section-18">为当前账号启用插件</h3>
+<p>在左侧“插件”中切到同名的“插件”页签。搜索名称，点“添加插件”选择可用项，或点列表中的“启用”查看用途并确认。回到列表核对“已启用”。不再需要时点“管理 → 停用”。</p>
+<figure><a href="guide/plug.png" target="_blank" rel="noopener"><img src="guide/plug.png" width="1010" height="188" alt="工作台插件列表，一项可启用，一项已启用" loading="lazy"></a><figcaption>示例配置 · 可选插件和访问范围由部署决定</figcaption></figure>
+<p>技能告诉助手按什么方法核查，插件提供获准使用的工具。启用文件系统插件后仍只能访问配置允许的目录。鸿蒙性能分析插件适用于授权的鸿蒙 Trace，不能据此推断安卓或卓易通客体也有相同点位。若显示“部署未启用”，请联系维护人员核对配置。</p>
 </section>
-<section aria-label="数据接入与分析配置">
-<h2 id="sources">接入文件、目录和版本</h2>
-<p>从左侧进入“数据接入”。如果文件已准备好，直接在“新建分析”里按名称、文件名或编号筛选。</p>
-<h3 id="section-10">上传文件</h3>
-<p>选择 Trace 原始文件或 ZIP，类型选“Trace / ZIP”，点“上传并准备”。大文件上传中断时，重新选择原文件可补传缺块。“查看未完成上传”可检查未完成的记录。</p>
-<figure><a href="guide/upload.png" target="_blank" rel="noopener"><img src="guide/upload.png" width="780" height="462" alt="上传 Trace 或单独提交 Excel 时间窗表，注意核对类型" loading="lazy"></a><figcaption>上传 Trace 或单独提交 Excel 时间窗表，注意核对类型 · 点击图片放大</figcaption></figure>
-<p>多个 Trace 可以打包为 ZIP 上传。不要使用 RAR、7z、加密 ZIP 或嵌套 ZIP。Excel 时间窗表单独上传，不放入 Trace ZIP。文件数量和大小限制以页面提示为准。</p>
-<h3 id="section-11">大文件断点续传</h3>
-<p>大于 8 MiB 的文件使用并发分块上传。断网或刷新后，点“查看未完成上传”，按文件名和已确认块数找到记录。重新选择原文件，点“上传并准备”，系统核对后补传缺块。上传完成后到“任务管理”确认数据准备状态。</p>
-<p>确定不再上传时，在未完成记录旁点“取消并清理”，释放预留空间。要停止已经创建的分析任务，请到<a href="#recovery">任务管理</a>单独取消。</p>
-<h3 id="section-12">通过下载链接接入</h3>
-<ol>
-<li>进入“数据接入”，接入方式选“下载链接”。粘贴服务机器可访问的 HTTP 或 HTTPS 直链，每行一条，不要重复。支持原始 Trace 或 ZIP。</li>
-<li>链接末段是有效文件名时可留空“文件名”。如果只有一条链接且末段是 <code>download?id=1</code> 一类的接口名，补填真实文件名和扩展名，例如 <code>launch.ftrace</code>。多条链接不能共用一个补填文件名。</li>
-<li>点“下载并准备”，到“任务管理”查看进度。准备完成后在“新建分析”中按文件名筛选。</li>
-</ol>
-<figure><a href="guide/direct.png" target="_blank" rel="noopener"><img src="guide/direct.png" width="780" height="388" alt="下载链接表单，每行一条可直接下载的文件地址" loading="lazy"></a><figcaption>多条直链分别指向 Trace 和 ZIP · 使用时请换成实际地址</figcaption></figure>
-<p>需要登录的网页、跳转地址和带账号密码的链接不可用。浏览器能访问但服务下载失败时，先核对服务机器能否直接取得文件。</p>
-<h3 id="trace-1">只准备共享目录中的部分 Trace</h3>
-<figure><a href="guide/directory-form.png" target="_blank" rel="noopener"><img src="guide/directory-form.png" width="780" height="480" alt="浏览结果中的选择按钮、根内相对路径和 Trace 筛选清单入口" loading="lazy"></a><figcaption>“打开”进入子目录，“选择”把对应路径填入上方输入框 · 点击图片放大</figcaption></figure>
-<ol>
-<li>按<a href="#step-4">共享目录演示</a>选好目录。只需要一份 Trace 时，浏览到该文件，点它旁边的“选择”。</li>
-<li>需要多个指定文件时，点“Trace 筛选清单（可选）→ 下载 Excel 模板”。在“Trace清单”工作表保留 A1 的“Trace文件名”，从 A2 开始粘贴 OSS 结果中的路径列，每行一条。也可以直接填带扩展名的文件名。</li>
-<li>选择清单，点“校验并使用清单”，再点“后台准备”。清单按最后一级文件名匹配，区分大小写。重复项自动去重，未找到的文件会跳过。</li>
-</ol>
-<p>例如，粘贴 <code>oss://demo/music_01/hitrace/scroll.ftrace</code> 和填写 <code>scroll.ftrace</code> 的匹配结果相同。工作台在你选定的共享目录中查找文件，不会从 OSS 下载。准备完成后，在“新建分析”核对命中数和未找到的文件数。分析不会删除共享目录的原始文件。</p>
-<h3 id="version-groups">两组数据和两个版本怎么选</h3>
-<figure><a href="guide/version-form.png" target="_blank" rel="noopener"><img src="guide/version-form.png" width="780" height="338" alt="数据组 1 已选示例手机和 build-20261014，数据组 2 留空" loading="lazy"></a><figcaption>按产品和版本搜索后，记得在下拉框里选中对应项。单组测试可留空“数据组 2” · 点击图片放大</figcaption></figure>
-<table>
-<thead>
-<tr>
-<th>要做的事</th>
-<th>在“按版本获取”里怎么选</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>分析一个版本</td>
-<td>只填“数据组 1”，创建一份数据</td>
-</tr>
-<tr>
-<td>合并同一次测试的两组数据</td>
-<td>填好“数据组 1”和“数据组 2”，一起点一次“创建所选版本数据”</td>
-</tr>
-<tr>
-<td>对比新旧版本</td>
-<td>先创建一份目标数据，再单独创建一份基线数据。到“新建分析”同时勾选两份，分别指定“目标”和“基线”</td>
-</tr>
-</tbody>
-</table>
-<p>“数据组 2”不会自动作为基线。即使新旧版本各有两组数据，也要按版本分别创建，再放到同一个任务里对比，不要拆成四个独立分析任务。</p>
-<p>已下载的版本文件可保留复用。确认不再需要时，再点“放弃并清理”。清理会删除下载的原始文件，保留报告和历史记录。</p>
-<h2 id="options">平台和分析选项</h2>
-<h3 id="section-13">按采集来源选分析范围</h3>
-<table>
-<thead>
-<tr>
-<th>场景</th>
-<th>提交与复核</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>安卓应用滑动卡顿</td>
-<td>选择“安卓应用”。要找超过 50 ms 的帧，可按<a href="#step-22">对话示例</a>选择帧耗时。回到目标应用和执行轮次，核对帧号、主线程及绘制调用。</td>
-</tr>
-<tr>
-<td>鸿蒙原生应用启动慢</td>
-<td>选择“鸿蒙应用”和“应用启动分析”。按<a href="#step-18">启动报告示例</a>查看首帧终点，桌面点击未关联时，保留报告给出的起点，不把应用内耗时写成点击到送显耗时。</td>
-</tr>
-<tr>
-<td>卓易通应用和安卓对比</td>
-<td>卓易通是新版本时选“目标卓易通 · 基线安卓”，反向测试选相反方向。核对两侧应用、操作、输入事件和帧阶段，分别检查宿主与客体的线程和事件。缺少一侧记录或时间无法对齐时，标注缺口，保留可见侧的结论。</td>
-</tr>
-</tbody>
-</table>
-<p>同批包含鸿蒙原生和卓易通应用时可选自动识别。阅读报告时先确认所在平台，再比较同一操作。已确认配对的帧可核查增量；仅可参考的候选用于寻找线索；缺少对应阶段时无法判断是否新增。</p>
-<h3 id="section-14">选择平台和分析类型</h3>
-<table>
-<thead>
-<tr>
-<th>选项</th>
-<th>如何选择</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>安卓应用</td>
-<td>分析安卓或 AOSP 应用</td>
-</tr>
-<tr>
-<td>鸿蒙应用</td>
-<td>分析鸿蒙原生应用</td>
-</tr>
-<tr>
-<td>卓易通应用</td>
-<td>分析卓易通中运行的应用</td>
-</tr>
-<tr>
-<td>自动识别应用平台</td>
-<td>同一任务分析鸿蒙原生和卓易通应用，报告按平台标注应用结果。缺少宿主证据时保留待核实状态</td>
-</tr>
-<tr>
-<td>目标卓易通 · 基线安卓</td>
-<td>丢帧对比时，目标来自卓易通、基线来自安卓</td>
-</tr>
-<tr>
-<td>目标安卓 · 基线卓易通</td>
-<td>丢帧对比时，目标来自安卓、基线来自卓易通</td>
-</tr>
-<tr>
-<td>丢帧分析</td>
-<td>调查卡顿、丢帧问题</td>
-</tr>
-<tr>
-<td>应用启动分析</td>
-<td>调查应用启动的耗时和根因</td>
-</tr>
-</tbody>
-</table>
-<p>跨平台选项当前仅用于丢帧对比，需要同时选择目标和基线。普通应用启动对比也需要选择两侧数据，但不使用上述跨平台选项。</p>
-<h3 id="section-15">选择故障识别方式</h3>
-<p>没有提供时间窗的丢帧分析，可以选择：</p>
-<table>
-<thead>
-<tr>
-<th>方式</th>
-<th>适合怎样的请求</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>帧耗时</td>
-<td>找出耗时超过设置阈值的帧</td>
-</tr>
-<tr>
-<td>雷达</td>
-<td>按平台的丢帧事件或卡顿规则分析</td>
-</tr>
-<tr>
-<td>Fence</td>
-<td>调查送显相关的丢帧问题</td>
-</tr>
-<tr>
-<td>帧间隔</td>
-<td>调查相邻绘帧之间的较大间隔</td>
-</tr>
-</tbody>
-</table>
-<p>选择帧耗时时，可拖动阈值滑条，或直接在数值框输入毫秒值。默认 33.3 ms，最小 33.3 ms；超过滑条范围时直接输入，数值输入没有上限。</p>
-<p>选择帧间隔时，填写帧间隔阈值（相邻两帧起始时间差），默认约 16.7 ms，最小 1 ms。时间窗丢帧分析（Excel 时间窗，或对话中给出起止秒数）填写 <strong>Fence 间隔阈值</strong>：相邻两个 Fence 结束时间差超过该值算故障，默认 33.3 ms（60 Hz 下两个刷新周期），最小 1 ms。</p>
-<p>雷达模式下，安卓和卓易通按记录的丢帧数判断，留空沿用配置。填写 <code>6</code> 表示严格大于 6 帧。鸿蒙按固定时长规则判断，帧数输入框不可用。不同方式的丢帧数量不能直接混用。</p>
-<p>应用启动分析无需选择故障识别方式。提供 Excel 时间窗时按表内窗口分析，未提供时自动识别启动。</p>
-<h3 id="section-16">分析思路和强度</h3>
-<ul>
-<li><strong>低</strong>只做预分析统计。<strong>中</strong>调查重点操作，是默认选择。<strong>高</strong>调查全部劣化操作，通常需要更长时间。</li>
-<li>只分析一个应用时，在“分析思路”首行填 <code>应用：名称或包名</code>。</li>
-<li>整份 Trace 的丢帧分析选择用例或添加基线后，可用中、高强度写明调查重点，例如“比较首滑前后主线程等待时间”。不要填写凭据。</li>
-</ul>
-<h2 id="windows">Excel 时间窗</h2>
-<p><a href="#step-24">观看创建任务时如何指定 Excel 时间窗</a></p>
-<h3 id="section-17">下载和填写模板</h3>
-<ol>
-<li>进入“数据接入 → 上传文件”。</li>
-<li>点击“下载 Excel 时间窗模板”。</li>
-<li>在第一张工作表填写真实数据，每行一个窗口。</li>
-<li>保存为 xlsx 文件。第二张工作表仅用于查看说明。</li>
-</ol>
-<table>
-<thead>
-<tr>
-<th>列</th>
-<th>填什么</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Trace文件</td>
-<td>对应 Trace 的路径、下载链接，或可唯一匹配已选数据的文件名</td>
-</tr>
-<tr>
-<td>应用名</td>
-<td>被分析应用的名称，建议使用准确包名</td>
-</tr>
-<tr>
-<td>开始时间(ms)</td>
-<td>Trace 中的窗口开始时间，单位毫秒</td>
-</tr>
-<tr>
-<td>结束时间(ms)</td>
-<td>Trace 中的窗口结束时间，必须大于开始时间</td>
-</tr>
-<tr>
-<td>用例名</td>
-<td>可选，用于报告展示</td>
-</tr>
-<tr>
-<td>操作名</td>
-<td>可选，用于报告展示</td>
-</tr>
-<tr>
-<td>url</td>
-<td>可选，供报告“打开 Trace”使用的 HTTP 或 HTTPS 查看链接</td>
-</tr>
-</tbody>
-</table>
-<p><strong>开始和结束时间填写 Trace 内毫秒，不是北京时间。</strong> 例如 Trace 显示 157.5 秒，填写 157500。不要填写日期或 Unix 时间戳。</p>
-<p>“Trace文件”用于定位分析输入，“url”用于在报告中打开 Trace。填写服务器路径时，必须是分析服务能读取的路径，不能使用仅存在于个人电脑上的文件路径。</p>
-<h3 id="section-18">上传并提交</h3>
-<ol>
-<li>回到“数据接入 → 上传文件”，选择填写好的 Excel。</li>
-<li>类型选“Excel 时间窗”，点“上传并准备”。准备完成后点“新建分析”，选择窗口表。</li>
-<li>表中引用已接入 Trace 时，同时勾选对应的 Trace 数据。</li>
-<li>选择平台，并选择“丢帧分析”或“应用启动分析”。</li>
-<li>核对配置后提交。</li>
-</ol>
-<p>同一 Trace 可以填写多行，不同 Trace 也可以放在一张表中。引用同名文件发生歧义时，改用明确路径。</p>
-<p>只有一份明确 Trace 时，也可直接在对话中说“分析这个 Trace 的 157.5s 到 159.2s 丢帧问题”。多份 Trace、多组时间窗建议使用 Excel。</p>
-<h2 id="schedule">预约执行</h2>
-<p>在对话里附上 Trace，明确时间和分析要求，例如“明天上午 9 点分析这份 Trace 的安卓丢帧，使用帧耗时，阈值 50 毫秒”。自然语言预约按北京时间解释。核对对话或表单显示的预约时间，提交后到“任务管理”确认。</p>
-<p>预约是一次性任务。需要改时间时，取消原预约并重新创建。到期后仍需等待可用资源，不保证准点开始；服务停止时无法执行。</p>
-</section>
-<section aria-label="任务管理与历史报告">
-<h2 id="differences">读懂应用与操作差异</h2>
-<h3 id="section-19">先确认比较了哪些执行</h3>
-<p>在应用表点“查看分析”，按用例和操作核对原始差值、共同执行、同次差值和排除帧数。原始差值是目标丢帧数减基线丢帧数。同次差值只看可对照的执行。遇到正负方向不同的两列时，先看<a href="#step-20">执行次数示例</a>，再看帧耗时。</p>
-<p>应用总结中若提供已对账的帧数，按基线状态分别读。比如目标丢了 12 帧，下面四类合计为 12 帧时，可以逐类找证据。</p>
-<table>
-<thead>
-<tr>
-<th>基线状态</th>
-<th>例子</th>
-<th>可以得出的结论</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>正常</td>
-<td>4 帧</td>
-<td>确认操作和阶段对应后，这 4 处是目标侧新增丢帧。</td>
-</tr>
-<tr>
-<td>也丢帧</td>
-<td>5 帧</td>
-<td>两侧都丢帧。要判断是否变慢，还需看帧时长和调用差异。</td>
-</tr>
-<tr>
-<td>未匹配</td>
-<td>2 帧</td>
-<td>没找到可确认的对应帧，先查<a href="#step-21">候选帧</a>和原始 Trace。</td>
-</tr>
-<tr>
-<td>排除或状态未知</td>
-<td>1 帧</td>
-<td>回到执行明细查原因，不计为已确认新增。</td>
-</tr>
-</tbody>
-</table>
-<p>这张表从目标丢帧出发，不包含所有只在基线丢帧的情况。因此不能用“基线正常”的 4 帧代替两个版本丢帧总数的净差值。</p>
-<h3 id="section-20">从操作小结回到证据</h3>
-<ol>
-<li>在操作表点“查看分析”，展开“执行对照明细”，核对执行 ID、对应轮次和缺失步骤。“用例操作序列”还能按执行 ID 或原始采集筛选。</li>
-<li>看“预分析根因统计”了解重复出现的原因，再看“差异统计”核对帧对、耗时增量和已解释部分。统计频次不能直接解释某一帧多出的时间。</li>
-<li>若有“只看补充分析”，点开后选择“查看补充分析”。若只提供“查看绘制分布”，先对照绘制密度、操作阶段和异常时段，再定位帧号。点“返回全部操作”解除筛选。</li>
-<li>在“帧分析”勾选“只看 Codrax 分析”，打开有调查结果的帧，核对调查区间、版本侧和证据。计数为 0 时取消筛选看预分析结果。从操作小结跳入帧卡后，可用“返回操作小结”回到原处。</li>
-</ol>
-<h3 id="section-21">为什么没有分析结论</h3>
-<table>
-<thead>
-<tr>
-<th>看到的提示</th>
-<th>下一步</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>未生成分析、未纳入总结范围</td>
-<td>先看已保存的统计、帧卡和绘制分布。需要深查时，选定具体操作或帧<a href="#step-15">继续提问</a>。</td>
-</tr>
-<tr>
-<td>差值未增加、无丢帧，未触发</td>
-<td>查看触发条件。总数没有增加时，仍可按帧时长差值找局部变慢的帧。</td>
-</tr>
-<tr>
-<td>仅统计已分析范围、数量不可用</td>
-<td>在任务详情核对两侧输入、未覆盖的用例和失败原因。不要将缺失项填成零。</td>
-</tr>
-<tr>
-<td>结论生成中、部分完成、未形成可靠归纳</td>
-<td>先看已有证据，核对调查覆盖。仍在生成时稍后刷新，不要重复提交。</td>
-</tr>
-<tr>
-<td>可能受阈值波动影响</td>
-<td>回查阈值附近的记录，并核对两侧识别方式。该数字是估计值，不能从同次差值里直接扣除。</td>
-</tr>
-</tbody>
-</table>
+<section aria-label="任务与数据管理">
 <h2 id="progress">任务状态与报告分享</h2>
 <figure><a href="guide/results.png" target="_blank" rel="noopener"><img src="guide/results.png" width="1060" height="291" alt="同一份文件有两条记录，报告入口在“分析”行右侧" loading="lazy"></a><figcaption>同一份文件有两条记录，报告入口在“分析”行右侧 · 点击图片放大</figcaption></figure>
-<h3 id="section-22">找到任务</h3>
+<h3 id="section-19">找到任务</h3>
 <ol>
 <li>点击左侧“任务管理”。</li>
 <li>在搜索框中输入 Trace 名称、任务 ID 或提交人。</li>
@@ -1085,7 +1082,7 @@
 <li>需要更早的记录时，点击“加载更早记录”。</li>
 </ol>
 <p>列表会自动更新。点击右上方“刷新”只刷新当前页面信息，不需要重新提交任务。</p>
-<h3 id="section-23">查看进度和创建配置</h3>
+<h3 id="section-20">查看进度和创建配置</h3>
 <p>点击任务对应的“详情”，查看当前步骤、阶段进度、创建时的选项和执行记录。点击关闭按钮，或点击详情弹窗外的区域，可以关闭详情。</p>
 <p>执行中的任务显示整体位置“步骤 3/6 · 逐用例/逐帧分析”和与该整体进度对应的一条进度条，进度条只前进不回退；
 下一行“本阶段 · 解析 Trace · 10/20 份 Trace”是该步骤内部的明细，仍只代表当前阶段已处理 10 份，
@@ -1122,13 +1119,13 @@
 </tr>
 </tbody>
 </table>
-<h3 id="section-24">查看和下载报告</h3>
+<h3 id="section-21">查看和下载报告</h3>
 <p>报告发布后，在任务列表中点击“在线查看”，即可在新窗口阅读报告。点击“下载”可保存报告。任务详情中仍可下载已发布的文件。</p>
 <p>任何拿到在线查看或下载链接的人都可以免登录阅读和保存这份 HTML 报告。转发前请确认接收人可以查看报告内容。查看任务详情、查询证据和提交反馈仍需登录并具备相应权限。</p>
 <p>单版本丢帧报告按版本号命名，例如 <code>6.0.0.105.html</code>。对比报告将目标版本放在前面，基线版本放在后面，例如 <code>6.0.0.105vs6.0.0.100.html</code>。缺少版本信息时沿用 <code>codrax-report.html</code>。</p>
 <p>阅读丢帧对比报告时，先从<a href="#step-7">应用统计</a>找增量，再用<a href="#step-8">操作统计</a>定位到具体操作，最后到<a href="#step-9">帧分析</a>核对证据。启动报告中可点击阶段或根因查看相关时序与证据。</p>
 <p>报告的“打开 Trace”需要提供查看链接；未提供链接不影响报告阅读。内部分析 JSON 不提供用户下载。</p>
-<h3 id="section-25">在对话中追问</h3>
+<h3 id="section-22">在对话中追问</h3>
 <p>发送问题时说明是哪个任务，例如：</p>
 <pre><code class="language-text">任务 &lt;任务ID&gt; 的核心性能问题是什么？
 请按应用和操作对比目标版与基线版的丢帧数量。
@@ -1161,23 +1158,13 @@
 </table>
 <p>取消请求提交后需等待任务停止。恢复继续原任务；重新分析创建新任务，保留原记录和报告。</p>
 <p>再次提交相同配置可能返回已有结果或关联正在运行的任务。明确想重跑时使用“重新分析”，不要连续重复提交。</p>
-<h2 id="statistics">使用统计图表</h2>
-<ol>
-<li>打开要统计的任务，或在对话消息中明确任务 ID。</li>
-<li>发送“按应用统计丢帧数量”或“按主要根因统计影响时长”。</li>
-<li>查看系统返回的图表和表格。</li>
-<li>点击图中的类别筛选表格，点击表头调整排序。</li>
-<li>需要保存时，使用“导出筛选 CSV”或“导出全量 Excel”。</li>
-</ol>
-<p>系统自动选择合适的图表，不需要自己选择柱状图或饼图。重新打开会话后，使用“加载图表与表格”恢复展示。</p>
-<p>统计针对已发布的分析记录，不代表 Trace 的全部帧。当前统计入口不用于启动统计或任意 CPU、内存曲线查询。</p>
 <h2 id="history">管理会话和历史结果</h2>
-<h3 id="section-26">管理会话</h3>
+<h3 id="section-23">管理会话</h3>
 <p>点击左侧“新对话”开始新的讨论。在最近会话列表中选择历史会话继续查看，使用搜索框查找会话，勾选“查看已归档”查看归档会话。</p>
 <p>输入消息时，Enter 发送，Shift+Enter 换行。向上浏览消息后，可点击出现的向下箭头跳到最新消息。</p>
 <p>在会话菜单点“置顶”或“重命名”，方便按任务查找。归档后从“查看已归档”找回记录。输入框中用上下方向键可调取之前的消息，发送前请再次核对任务和附件。</p>
 <p>关闭页面、新建对话或退出登录不会代替任务取消操作；停止分析应在任务管理中请求取消。</p>
-<h3 id="section-27">归档和加载报告</h3>
+<h3 id="section-24">归档和加载报告</h3>
 <p>维护人员配置归档功能后，已完成任务的“更多”菜单中会出现相应操作。</p>
 <ol>
 <li>找到需要保留的历史任务。</li>
