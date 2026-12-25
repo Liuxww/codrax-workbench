@@ -698,10 +698,27 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
             frame_scan.add(index,row)
     platforms=meta.get('platform_reports') or {}
     if platforms:
+        from .summary_publication import empty_jank_scope
         ordered=[key for key in ('harmony','guest') if key in platforms]
+        counts={key:platforms[key]['overview']['version_comparison'] for key in ordered}
         for index,key in enumerate(ordered):
             view=dict(key=key,keys=ordered,first=index==0,last=index==len(ordered)-1)
-            yield from _render_scope(reader,{**meta,**platforms[key]},frame_scan.platforms[key],projection,
+            scope=platforms[key]
+            if (meta.get('status','succeeded')=='succeeded' and counts[key].get('count_comparison_available',True)
+                    and empty_jank_scope(meta['report_layout'],scope['overview'])):
+                view['empty']=True
+                view['other']=next((peer for peer,row in counts.items() if peer!=key and
+                    (row.get('target_frame_count') or row.get('baseline_frame_count'))),None)
+                # Keep the saved counts for report readers without projecting empty
+                # operation tables, drawing series or frame evidence into the page.
+                from .report import _render_projected
+                data=dict(report_layout=meta['report_layout'],
+                    overview=dict(version_comparison=counts[key]),
+                    frame=dict(overview=scope['frame_page_overview'],items=[]))
+                yield from _render_projected(projection(data) if projection else data,meta,transform,
+                    scratch_dir=reader.path.parent,gap_collection_status=gap_collection_status,platform_view=view)
+                continue
+            yield from _render_scope(reader,{**meta,**scope},frame_scan.platforms[key],projection,
                 transform,gap_collection_status,view)
     else:
         yield from _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_status,None)

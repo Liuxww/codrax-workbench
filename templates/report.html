@@ -11,6 +11,9 @@
 {% if platform_view %}<style>
 .application-platform-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:7px max(20px,calc((100% - var(--page-width))/2));background:var(--panel-bg);border-bottom:1px solid var(--border)}
 .application-platform-tabs span{color:var(--text-normal);font-size:13px;margin-inline-end:8px}
+.empty-jank-platform{margin:20vh auto;text-align:center;line-height:1.8}
+.empty-jank-platform button{border:0;padding:0;background:none;color:var(--primary);cursor:pointer}
+.empty-jank-platform button:hover{text-decoration:underline}
 @media print{.application-platform-tabs{display:none}}
 </style>{% endif %}
 </head>
@@ -34,15 +37,20 @@
   </nav>
 </header>
 {% if platform_view %}
+{% set platform_names = {'harmony':'鸿蒙','guest':'卓易通'} %}
 <nav class="application-platform-tabs" aria-label="应用平台"><span>应用平台</span>
-  {% for key in platform_view['keys'] %}<button type="button" class="tab" data-app-platform="{{ key }}">{{ {'harmony':'鸿蒙','guest':'卓易通'}[key] }}</button>{% endfor %}
+  {% for key in platform_view['keys'] %}<button type="button" class="tab" data-app-platform="{{ key }}">{{ platform_names[key] }}</button>{% endfor %}
 </nav>
 <!--platform-section-start--><template data-platform-report="{{ platform_view.key }}">
 {% endif %}
 
 <main class="page-container">
+  {% if platform_view and platform_view.empty %}
+  <p class="empty-jank-platform">{{ platform_names[platform_view.key] }}无丢帧数据{% if platform_view.other %}，<button type="button" data-app-platform="{{ platform_view.other }}">请查看{{ platform_names[platform_view.other] }}</button>{% endif %}。</p>
+  {% else %}
   {% if "overview" in pages %}{% include "pages/overview.html" %}{% endif %}
   {% if "frame" in pages %}{% include "pages/frame.html" %}{% endif %}
+  {% endif %}
 </main>
 {% if platform_view %}
 <script type="application/json" data-platform-payload>{{ report_data | tojson }}</script>
@@ -57,6 +65,8 @@ const REPORT_DATA = JSON.parse(selectedSection.content.querySelector('[data-plat
 selectedSection.content.querySelector('[data-platform-payload]').remove();
 selectedSection.replaceWith(selectedSection.content);
 for (const section of platformSections) section.remove();
+const emptyJankPlatform = document.querySelector('.empty-jank-platform');
+if (emptyJankPlatform) document.querySelector('.top-nav .tabs').remove();
 for (const button of document.querySelectorAll('[data-app-platform]')) {
   const active = button.dataset.appPlatform === selectedSection.dataset.platformReport;
   button.classList.toggle('active', active);
@@ -64,7 +74,7 @@ for (const button of document.querySelectorAll('[data-app-platform]')) {
   button.addEventListener('click', () => {
     if (active) return;
     const platform = button.dataset.appPlatform;
-    const page = document.querySelector('[data-page-target].active')?.dataset.pageTarget;
+    const page = document.querySelector('[data-page-target].active')?.dataset.pageTarget || (location.hash === '#frame' ? 'frame' : 'overview');
     const loadId = reportParams.get('load_id');
     if (loadId && window.parent !== window) {
       window.parent.postMessage({type:'perfsage.report-platform',load_id:loadId,platform,page},'*');

@@ -556,6 +556,11 @@ async function main() {
   assert.equal(compact.children.at(-1).tag,'p');
   assert.match(text(compact.children.at(-1)),/补充说明/);
   assert.match(text(context.conversationMessage(frameHeader.replace('整帧','自选区间')+locks)),/自选区间/);
+  const windowEvidence=frameHeader.replace('整帧','自选区间')+'state | n | dur\n--- | --- | ---\nrunnable | 5 | 8 ms\nrunning | 1 | 0.99 ms';
+  const selectedWindow=context.conversationMessage(windowEvidence).children[0];
+  assert.equal(selectedWindow.dataset.rawText,windowEvidence);
+  assert.match(text(selectedWindow),/VSync 12.*TID 13.*自选区间.*缺口未知.*线程状态.*记录数.*时长.*等 CPU.*8 ms.*运行.*0.99 ms/s);
+  assert.doesNotMatch(text(selectedWindow),/报告选帧|Trace 快查|9000000|runnable/);
   const [frameRef,rootRef]=rendered.children.flatMap(x=>x.children).filter(x=>x.className==='chat-ref');
   frameRef.listeners.click();
   assert.equal(frameRef.attrs['aria-expanded'],'true');

@@ -14,6 +14,9 @@ import pytest
 from fastapi.responses import FileResponse
 
 from perfsage.reporting import ReportRenderer
+from perfsage.vnext.frame_card_records import SCHEMA
+from perfsage.vnext.frame_card_report import render_chunks
+from perfsage.vnext.result_store import write_result
 from perfsage.workbench import artifacts
 from perfsage.workbench.storage import Store
 from perfsage.workbench.contracts import WorkbenchError
@@ -140,6 +143,62 @@ def test_mixed_platform_ids_are_local(tmp_path):
         assert json.loads(gzip.decompress(base64.b64decode(blocks[ref])))['which']==key
         with pytest.raises(WorkbenchError,match='not_found'):
             read(view=token(html),part=ref,extra=name,bundle='1')
+
+
+def platform_report(tmp_path,counts,*,has_baseline=True,complete=True,kind='jank'):
+    platforms={}
+    for key,(target,baseline) in counts.items():
+        comparison=dict(target_frame_count=target,baseline_frame_count=baseline,
+            frame_count_delta=target-(baseline or 0),frame_count_delta_ratio=0,
+            count_comparison_available=complete)
+        platforms[key]=dict(detected_frame_count=100,
+            overview=dict(version_comparison=comparison,operation_comparison=dict(status='available',rows=[])),
+            frame_page_overview=dict(target_frame_count=target,matched_frame_count=0,
+                unmatched_frame_count=target,match_ratio=0,unmatched_ratio=0))
+    path=tmp_path/'analysis.json'
+    write_result(path,dict(frame_card_schema=SCHEMA,status='succeeded',
+        report_layout=dict(has_baseline=has_baseline,metric_kind=kind,pages=['overview','frame']),
+        overview=platforms['harmony']['overview'],platform_reports=platforms,findings=[]))
+    return ''.join(render_chunks(path))
+
+
+@pytest.mark.parametrize('empty,other,label,peer,counts',[
+    ('harmony','guest','鸿蒙','卓易通',(1,0)),
+    ('guest','harmony','卓易通','鸿蒙',(0,1))])
+def test_empty_platform_only_offers_switch_in_saved_and_online_views(tmp_path,empty,other,label,peer,counts):
+    html=platform_report(tmp_path,{empty:(0,0),other:counts})
+    path=tmp_path/'report.html'
+    path.write_text(html,encoding='utf-8')
+    store=Store(tmp_path)
+    for key in (empty,other):
+        response=online_view(store,path,request(app_platform=key),artifacts.ONLINE_REPORT_HEADERS)
+        compact=body(response).decode()
+        assert compact.count('<template data-platform-report=')==1
+        for document in (html,compact):
+            section=document.split(f'<template data-platform-report="{key}">')[1]
+            main=section.split('<main class="page-container">')[1].split('</main>')[0]
+            if key==empty:
+                assert re.sub('<[^>]+>','',main).strip()==f'{label}无丢帧数据，请查看{peer}。'
+                assert f'data-app-platform="{other}"' in main
+                payload=json.loads(section.split('data-platform-payload>')[1].split('</script>')[0])
+                assert payload['overview']['version_comparison']['target_frame_count']==0
+                assert 'operation_comparison' not in payload['overview']
+            else:
+                assert 'id="page-overview"' in main and 'id="page-frame"' in main
+
+
+@pytest.mark.parametrize('counts,options,prompts',[
+    ({'harmony':(0,0),'guest':(0,0)},{},2),
+    ({'harmony':(0,0),'guest':(0,None)},{},1),
+    ({'harmony':(0,None)},dict(has_baseline=False),1),
+    ({'harmony':(0,0)},dict(complete=False),0),
+    ({'harmony':(0,None)},{},0),
+    ({'harmony':(0,0)},dict(kind='startup'),0)])
+def test_platform_prompt_requires_confirmed_zero_without_dead_end_link(tmp_path,counts,options,prompts):
+    html=platform_report(tmp_path,counts,**options)
+    assert html.count('<p class="empty-jank-platform">')==prompts
+    assert html.count('id="page-overview"')==len(counts)-prompts
+    assert '请查看卓易通' not in html and '请查看鸿蒙' not in html
 
 
 def test_online_window_pair_is_scoped_to_saved_view(tmp_path):

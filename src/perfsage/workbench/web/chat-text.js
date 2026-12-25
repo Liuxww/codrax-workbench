@@ -39,11 +39,11 @@ function traceChatLines(text) {
       parts.splice(i+1,0,...chunks);
     }
     // Keep the frame reference clickable without showing internal trace coordinates.
-    const start=block.search(/报告选帧 \[\d+\]，Trace 快查实测\n(?:目标 )?VSync \d+ · TID \d+ · 整帧 /);
+    const start=block.search(/报告选帧 \[\d+\]，Trace 快查实测\n(?:目标 )?VSync \d+ · TID \d+ · (?:整帧|自选区间) /);
     if(start<0){output.push(block);continue;}
     if(start)output.push(block.slice(0,start).trimEnd());
     const [label,window,...rows]=block.slice(start).split('\n');
-    const origin=window.match(/^(?:目标 )?VSync (\d+) · TID (\d+) · 整帧 \[(\d+), (\d+)\) ns/);
+    const origin=window.match(/^(?:目标 )?VSync (\d+) · TID (\d+) · (整帧|自选区间) \[\d+, \d+\) ns/);
     if(!origin||window.includes('同窗对端')){
       output.push(block.slice(start));continue;
     }
@@ -56,6 +56,7 @@ function traceChatLines(text) {
     while(!baseline&&parts[i+1]?.startsWith(prefix))views.push(parts[++i].slice(prefix.length).split('\n'));
     const scheduler=views.find(lines=>lines.length===1&&/^运行 [\d.]+ ms，等 CPU /.test(lines[0]));
     output.push('### '+title+' '+label.match(/\[\d+\]/)[0]);
+    if(origin[3]==='自选区间')output.push('TID '+origin[2]+' · 自选区间'+window.slice(origin[0].length));
     if(scheduler){
       const states=scheduler[0].split('，').map(field=>field.match(/^(.+) ([\d.]+ ms)$/));
       if(states.every(Boolean)){

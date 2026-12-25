@@ -356,7 +356,7 @@ def test_frame_chat_workspace_drills_into_selected_card(service,fake_model,monke
     assert 'read_report' in bound and not bound.intersection({'prepare_task','prepare_analysis','inspect_trace','investigate_frame'})
 
 
-@pytest.mark.parametrize('action',['trace_frame_context','query_trace','query_trace_failure','no_dataset','investigate_frame','report_only'])
+@pytest.mark.parametrize('action',['trace_frame_context','query_trace','query_trace_failure','no_dataset','investigate_frame','report_only','cause','details','no_measurement','recheck'])
 def test_frame_followup_binds_original_trace_before_model(service,investigation,fake_model,monkeypatch,action):
     import hashlib
     from perfsage.workbench.report_index import backfill
@@ -375,6 +375,10 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         os.utime(index,ns=(stamp.st_atime_ns,stamp.st_mtime_ns+2_000_000_000))
     install,AI=fake_model
     question='这帧的根因还有哪些调用证据？'
+    answer_mode=action
+    if answer_mode in ('cause','details','no_measurement','recheck'):
+        question='这帧丢帧的原因是什么'+('，列出线程明细' if answer_mode=='details' else '')
+        action='query_trace'
     expected_failure={'query_trace_failure':'选帧数据库查询失败，未打开 Trace',
                       'no_dataset':'报告未关联原始数据集'}.get(action)
     if action=='no_dataset':
@@ -396,16 +400,34 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
     calls=[]
     if action=='report_only':
         question='只看报告，'+question
-    else:
+    elif answer_mode!='no_measurement':
+        if answer_mode=='recheck':
+            calls.append(AI(content='报告判定为布局负载[1]。'))
         calls.append(AI(content='',tool_calls=[dict(id='wrong',name='read_report',
             args=dict(filters=dict(observation_id='observation-elsewhere')))]))
         if action=='investigate_frame':
             args.update(question=question)
         if action=='query_trace':
-            args.update(thread_id=200,sql='SELECT tid FROM threads')
+            args.update(thread_id=123,sql="SELECT name,end_ns-start_ns AS duration_ns FROM slices WHERE name='frame_start'")
         calls.append(AI(content='',tool_calls=[dict(id='trace',name=action,args=args)]))
-    answer='未打开 Trace，仅能核实报告中的布局负载[1]。' if expected_failure else '当前帧的布局负载[1]。'
-    model=install([*calls,AI(content=answer)])
+    answer='当前帧的布局负载[1]。'
+    measured='可见 frame_start 持续 40 ms{{M1}}。仅凭调用时长无法确定 CPU 负载。'
+    if answer_mode=='cause':
+        drafts=[AI(content=answer+'\n{{M1}}\n{{M1}}'),
+                AI(content='可见调用时长不足以确认负载。\n\n| 对象 | 核实结果 |\n|---|---|\n| frame_start | 40 ms{{M1}} |')]
+    elif answer_mode=='details':
+        drafts=[AI(content='帧线程的调用明细如下。\n{{M1}}')]
+    elif answer_mode=='recheck':
+        drafts=[AI(content='报告将这帧归为布局负载[1]。{{M1}}'),AI(content=measured)]
+    elif answer_mode=='query_trace':
+        drafts=[AI(content=measured)]
+    elif answer_mode=='investigate_frame':
+        drafts=[AI(content='需要进一步核实 CPU 频点和等待，具体原因尚无法确认{{M1}}。')]
+    elif answer_mode=='trace_frame_context':
+        drafts=[AI(content='该窗口没有足够的调度记录{{M1}}。')]
+    else:
+        drafts=[AI(content=answer)]
+    model=install([*calls,*drafts])
     bound=[]
     def bind(self,tools,**kwargs):
         bound.append({t.name for t in tools})
@@ -414,16 +436,24 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
     result=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
         message=question,selected_job_id=case['job'],report_frame=dict(revision=sha,section='report',side='target',index=1)))
     assert result.status_code==200,result.text
+    if answer_mode in ('cause','details','query_trace','recheck'):
+        reply=result.json()['reply']
+        assert '40 ms' in reply and 'frame_start' in reply and '布局负载' not in reply
+        assert ('Trace 快查实测' in reply)==(answer_mode=='details')
+        if answer_mode=='cause':assert '| frame_start | 40 ms[' in reply
+        assert '{{M' not in reply and 'query_trace' not in reply
+        assert sum(c['tool']=='query_trace' for c in result.json()['tool_calls'])==1
     assert not bound[0].intersection({'prepare_task','prepare_analysis','inspect_trace','inspect_saved_frame'})
     if calls:
         assert action in bound[0]
-        assert 'query_trace' in bound[0]
+        assert 'query_trace' in bound[0] and 'read_frame_diagnosis' not in bound[0]
         assert [c['tool'] for c in result.json()['tool_calls']].count('read_report')==2
         assert result.json()['tool_calls'][-2]['status']=='failed'
         assert result.json()['tool_calls'][-1]['tool']==action
         assert result.json()['tool_calls'][-1]['status']==('failed' if expected_failure else 'succeeded')
         if expected_failure:
-            assert result.json()['reply']==answer and 'syntax error' not in result.text
+            assert expected_failure in result.json()['reply'] and 'syntax error' not in result.text
+            assert '布局负载' not in result.json()['reply'] and not result.json()['sources']
             from perfsage.workbench.agent_tool_calls import validate_tool_calls
             from perfsage.workbench.contracts import WorkbenchError
             call=validate_tool_calls(result.json()['tool_calls'])[-1]
@@ -432,10 +462,16 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
             for change in (dict(failure='raw SQL'),dict(tool='read_report'),dict(status='succeeded')):
                 with pytest.raises(WorkbenchError):
                     validate_tool_calls([dict(call,**change)])
+    elif answer_mode=='no_measurement':
+        assert '无法独立确认' in result.json()['reply'] and '布局负载' not in result.json()['reply']
+        assert not result.json()['sources'] and 'query_trace' in bound[0]
     else:
         assert not bound[0].intersection({'trace_frame_context','query_trace','investigate_frame','inspect_frame_window'})
     assert case['record'].exists()==(action=='investigate_frame')
-    assert '目标 source-inquiry VSync 500' in result.json()['sources'][0]['text']
+    if answer_mode=='report_only':
+        assert '目标 source-inquiry VSync 500' in result.json()['sources'][0]['text']
+    elif not expected_failure and answer_mode!='no_measurement':
+        assert '"observation_id":"observation-500"' in result.json()['sources'][0]['text']
 
 
 @pytest.mark.parametrize('message,history',[

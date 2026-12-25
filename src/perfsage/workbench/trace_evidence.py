@@ -18,6 +18,7 @@ class TraceEvidence:
         self.lines = {}
         self.quick = {}
         self.quick_refs = {}
+        self.deep_tokens = set()
         self.windows = {}
         self.quantities = {}
         self.candidates = {}
@@ -274,11 +275,13 @@ class TraceEvidence:
         self.record_quantities(ref,[result])
         return self.quick_token(ref,scheduler)
 
-    def quick_token(self, ref, text):
+    def quick_token(self, ref, text, *, deep=False):
         # A call name can contain brackets. Only the server's frame reference is a citation.
         text=re.sub(r'\[(\d+)\]',r'【\1】',text)
-        token=self.measurement(f'报告选帧 [{ref}]，Trace 快查实测\n{text}')
+        label='单帧深入调查' if deep else 'Trace 快查实测'
+        token=self.measurement(f'报告选帧 [{ref}]，{label}\n{text}')
         self.quick_refs[token]=ref
+        if deep:self.deep_tokens.add(token)
         return token
 
     def record_quantities(self, ref, facts):
@@ -439,7 +442,27 @@ class TraceEvidence:
                     varying_fields=varying,contrast_fields=contrasts,grouped_by=fields,measurements=lines,
                     comparisons=comparisons)
 
-    def render(self, text, sources, repair):
+    def inquiry_issue(self,draft,frame_ref):
+        """A saved frame reference locates the sample. Only current measurements support a new finding."""
+        used={m[0] for m in TOKEN.finditer(draft) if self.quick_refs.get(m[0])==frame_ref}
+        if not used:
+            return '引用所选帧本轮实测的 {{M编号}}。选帧编号和报告结论不能代替 Trace 实测。'
+        if (re.search('报告(?:将|把|认为|判定|归因|指出|显示)|根据报告|报告(?:的)?(?:结论|首因|根因)(?:为|是)',draft)
+                or any(re.search(r'\[\d+\]',sentence) and not TOKEN.search(sentence)
+                       for sentence in re.split(r'[。！？\n]',draft))):
+            return '用本轮实测直接解释耗时机制。删除报告结论的转述，查不到的因果环节明确保留未知。'
+        # The quick scheduler tables expose states and wakeups, not priority
+        # ordering or a verified wait-for relation.
+        def asserts_inversion(text):
+            return any('优先级反转' in clause and not re.search(
+                r'不能|无法|不足|未能|未证|未确认|不确定|不代表|不等于|尚无|不支持|待核实|未知',clause)
+                for clause in re.split(r'[。！？；\n]',text))
+        if asserts_inversion(draft) and not any(token in used and token in self.deep_tokens and asserts_inversion(line)
+                                                for line,token in self.lines.items()):
+            return '当前调度和唤醒记录不能证明优先级反转。仅陈述可核实的等待和同窗调度事实，说明缺少的证据。'
+        return ''
+
+    def render(self, text, sources, repair, *, focused_cause=False):
         """Bind selected values to their own measurement, not another cited sample."""
         from ..vnext.operation_summary import _QUANTITY, _matches_quantity, _quantities
         lines = {token:line for line,token in self.lines.items()}
@@ -448,6 +471,11 @@ class TraceEvidence:
         for token in {m[0] for m in TOKEN.finditer(text)} & self.quick_refs.keys():
             text=re.sub(re.escape(token)+r'\s*'+re.escape(lines[token])+r'(?=\n|$)',token,text)
         published = {s['reference']:s['text'] for s in sources}
+        # A standalone receipt displays the measured table. Inline receipts
+        # bind individual statements or table rows without repeating that table.
+        if focused_cause and repair and re.search(r'(?m)^[ \t]*\{\{M\d+\}\}\s+\{\{M\d+\}\}',text):
+            raise WorkbenchError('unsupported_performance_scope',503,message=(
+                '将同一判断的实测合并成一张证据表，每行附对应占位符。保留有用原表时先说明它支持的判断。'))
         # The prefix removed from a frame is an input, not a measured saving.
         skips={self.frame_set_skips[m[0]] for m in TOKEN.finditer(text) if m[0] in self.frame_set_skips}
         def problem(paragraph):
@@ -458,15 +486,21 @@ class TraceEvidence:
             refs = {int(n) for n in re.findall(r'\[(\d+)\]',paragraph)}
             # A quick-view token includes its own frame citation, even if the model
             # did not repeat it. A distribution's endpoints are not single-frame evidence.
-            refs.update(self.quick_refs[t] for t in tokens if t in self.quick_refs)
+            anchors={self.quick_refs[t] for t in tokens if t in self.quick_refs}
             if len(ids)==1:
-                for n in refs:
+                for n in refs | anchors:
                     observed = set(VSYNC.findall(self.quick.get(n) or published.get(n,'')))
                     if observed and not ids.intersection(observed):
                         return f'引用 [{n}] 属于其他帧，不能用于当前窗口。按各帧自己的编号分别说明。'
             if self.rows and re.search(r'\d\s*(?:[-–—~～至到]\s*\d+(?:\.\d+)?\s*(?:ms|毫秒|秒|倍)|倍)',paragraph):
                 return '禁止手写实测范围或由累计值推断单次和倍数。选用 measurements 中对应的 {{M编号}} 原样占位，文字仅解释趋势。'
             if lines or self.quick or self.quantities:
+                # An inline value must come from the selected query, not another
+                # query on the same frame (e.g. whole frame vs. wake window).
+                if focused_cause:
+                    refs.clear()
+                else:
+                    refs.update(anchors)
                 supported = _quantities(' '.join(published.get(n,'')+' '+self.quick.get(n,'')+' '+
                                                   self.windows.get(n,'') for n in refs))
                 for token in tokens:
@@ -480,6 +514,8 @@ class TraceEvidence:
                                   lambda m:'' if float(m[1]) in skips else m[0],paragraph)
                 if any(unit!='帧' and not _matches_quantity(n,unit,supported)
                        for n,unit in _QUANTITY.findall(claims)):
+                    if focused_cause:
+                        return '耗时无法从本句或本行引用核实。仅摘录对应查询的原值和单位，并附该查询的占位符。'
                     return '耗时无法从本段引用核实。实测用返回的 {{M编号}} 代替数字，定性解释逐项引用选帧 [数字]。不要手算或再抄数字。'
 
         verified = []
@@ -489,7 +525,8 @@ class TraceEvidence:
                 if repair:
                     raise WorkbenchError('unsupported_performance_scope',503,message=reason)
                 omitted = True
-                verified.extend(t[0] for t in TOKEN.finditer(block) if t[0] in lines)
+                if not focused_cause:
+                    verified.extend(t[0] for t in TOKEN.finditer(block) if t[0] in lines)
             elif TOKEN.search(block) or re.search(r'\[\d+\]',block):
                 verified.append(block)
         if omitted:
@@ -498,7 +535,7 @@ class TraceEvidence:
             summaries=[lines[t[0]] for t in TOKEN.finditer(text) if t[0] in self.brief_refs]
             if summaries:
                 return '以下为本轮可核实的实测结果。\n\n'+'\n\n'.join(dict.fromkeys(summaries))
-            if not verified:
+            if not verified and not focused_cause:
                 verified = [f'报告选帧 [{ref}]，Trace 快查实测\n{line}' for ref,line in self.quick.items()][:4]
             if not verified:
                 return '当前证据不足，无法核对引用。'
@@ -515,12 +552,14 @@ class TraceEvidence:
                         r'(?:锁竞争|锁|调度|阻塞|等\s*CPU)(?:[或和、及](?:锁竞争|锁|调度|阻塞锁?|等\s*CPU))*'
                         r'(?:问题|影响)?(?=\s*(?:\[|。|！|；|$))',
                         r'\1仅凭这条耗时路径无法排除锁竞争或调度影响',text)
+        if covered or focused_cause:
             def compact_line(line):
+                if focused_cause and TOKEN.fullmatch(line.strip()):return line.strip()
                 cited=False
                 def cite(match):
                     nonlocal cited
                     ref=self.quick_refs.get(match[0])
-                    if ref not in covered:return match[0]
+                    if ref is None or (not focused_cause and ref not in covered):return match[0]
                     cited=True
                     return f'[{ref}]'
                 replaced=TOKEN.sub(cite,line)
@@ -542,5 +581,5 @@ class TraceEvidence:
                 shown.add(token)
             return lines[token].rstrip('。') if text[match.end():match.end()+1] in ('。','，','；','、') else lines[token]
         rendered=TOKEN.sub(expand,text)
-        if covered:rendered=re.sub(r'\n{3,}','\n\n',rendered)
+        if covered or focused_cause:rendered=re.sub(r'\n{3,}','\n\n',rendered)
         return re.sub(r'(?m)^[ \t]*。[ \t]*$','',rendered).strip() if shown else rendered

@@ -18,6 +18,53 @@ def test_quick_detail_preserves_multi_sentence_wakeup_and_actual_frame():
         e.render('VSync 121 '+token,[],True)
 
 
+def test_frame_cause_keeps_supporting_rows_and_distinct_evidence_tables():
+    evidence=TraceEvidence()
+    sources=[dict(reference=2,text='VSync 969，主因是同步等待')]
+    total=evidence.quick_token(2,'整帧运行 238.179 ms')
+    wait=evidence.quick_token(2,'等待 | 唤醒者\n113.038 ms | worker\n39.363 ms | other')
+    stage=evidence.quick_token(2,'measure | 166387349000 | 166887323000')
+    worker=evidence.quick_token(2,'state | n | dur\nrunnable | 5 | 102.079 ms\nrunning | 5 | 1.203 ms')
+    miss=evidence.quick_token(2,'可见记录中没有命中。')
+    draft=('主因是同步等待[2]。\n\n| 对象 | 实测 | 说明 |\n|---|---|---|\n'
+           f'| 帧线程 | 睡眠 113.038 ms{wait}{stage} | 完整落在 measure 内 |\n'
+           f'| worker | 等 CPU 102.079 ms，运行 1.203 ms{worker} | 同一等待窗的唤醒线程 |')
+    answer=evidence.render(draft,sources,True,focused_cause=True)
+    assert answer==draft.replace(wait+stage,'[2]').replace(worker,'[2]')
+    assert '39.363' not in answer and '238.179' not in answer
+    annotated=f'measure 内等待 113.038 ms{wait}{stage}。\n\n唤醒线程同期主要在等 CPU。\n{worker}'
+    assert evidence.render(annotated,sources,True,focused_cause=True)==(
+        'measure 内等待 113.038 ms[2]。\n\n唤醒线程同期主要在等 CPU。\n报告选帧 [2]，Trace 快查实测\n'
+        'state | n | dur\nrunnable | 5 | 102.079 ms\nrunning | 5 | 1.203 ms')
+    with pytest.raises(WorkbenchError,match='本句'):
+        evidence.render(draft.replace(worker,wait),sources,True,focused_cause=True)
+    dump='\n'.join([total,wait,stage,worker,miss])
+    with pytest.raises(WorkbenchError,match='证据表'):
+        evidence.render(draft+'\n'+dump,sources,True,focused_cause=True)
+    assert '999 ms' not in evidence.render(f'等待 999 ms{wait}。',sources,False,focused_cause=True)
+    assert '39.363 ms' in evidence.render(dump,sources,True)
+
+
+def test_independent_inquiry_requires_selected_trace_and_does_not_promote_report_labels():
+    evidence=TraceEvidence()
+    wait=evidence.quick_token(2,'VSync 969 帧线程睡眠 113.038 ms')
+    worker=evidence.quick_token(2,'TID 11488 等 CPU 102.079 ms')
+    other=evidence.quick_token(3,'VSync 970 等 CPU 2 ms')
+    assert evidence.inquiry_issue('同步等待[2]。',2)
+    assert evidence.inquiry_issue('只查到另一个窗口'+other,2)
+    assert evidence.inquiry_issue('报告将调度延迟归为优先级反转[2]。'+worker,2)
+    assert evidence.inquiry_issue('主因是布局负载[1]。同期唤醒线程等 CPU'+worker,2)
+    assert evidence.inquiry_issue('优先级反转导致主线程阻塞。'+wait+worker,2)
+    partial=evidence.quick_token(2,'无法确认优先级反转。',deep=True)
+    verified=evidence.quick_token(2,'已核实依赖和双方优先级，存在优先级反转。',deep=True)
+    assert evidence.inquiry_issue('存在优先级反转'+partial,2)
+    assert not evidence.inquiry_issue('存在优先级反转'+verified,2)
+    answer=f'帧线程等待 113.038 ms{wait}。唤醒线程同期等 CPU 102.079 ms{worker}。尚无法确认优先级反转。'
+    assert not evidence.inquiry_issue(answer,2)
+    with pytest.raises(WorkbenchError,match='本句'):
+        evidence.render('运行 77 ms[2]'+wait,[dict(reference=2,text='布局 77 ms')],True,focused_cause=True)
+
+
 def test_frame_set_prefix_requires_the_matching_table_and_cannot_support_savings():
     e=TraceEvidence()
     token=e.measurement('Trace 逐帧实测，剔除开头 20 ms')

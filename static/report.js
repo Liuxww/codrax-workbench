@@ -1,4 +1,5 @@
 (() => {
+  if (typeof emptyJankPlatform !== 'undefined' && emptyJankPlatform) return;
   // Restore shared ledgers before the first render, including baseline-only cards.
   for(const cards of [REPORT_DATA.frame?.items,REPORT_DATA.frame?.baseline_items,
                       Object.values(REPORT_DATA.frame?.candidate_details||{})]){
