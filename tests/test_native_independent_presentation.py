@@ -96,8 +96,12 @@ def test_window_rebinding_preserves_planned_content_identity(tmp_path):
     original=full['content_path_validation']['paths'][0]['producer']
     rebound=window['content_path_validation']['paths'][0]['producer']
     assert original['source_call_index']!=rebound['source_call_index']
-    for field in ('thread_id','source_line','start_ns','end_ns'):
-        assert original[field]==rebound[field]
+    for field in ('thread_id','source_line','source_end_line','start_ns','end_ns','refkind','closed'):
+        assert original[field]==rebound[field]==planned[field]
+    lines=path.read_text(encoding='utf8').splitlines()
+    assert lines[rebound['source_line']-1].endswith(rebound['name'])
+    assert lines[rebound['source_end_line']-1].endswith('print: E')
+    assert rebound['identity_status']=='recorded_function'
 
 
 @pytest.mark.parametrize('second_thread',[False,True])

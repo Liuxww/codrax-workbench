@@ -106,6 +106,25 @@ def test_invalid_native_reference_cannot_fall_back_to_matching_name(field,value)
     assert not marked.get('evidence_events') and marked['evidence_causes'][0]['unlocated']
 
 
+@pytest.mark.parametrize('sql',[False,True])
+def test_work_reference_checks_recorded_lines_and_sql_namespace(sql):
+    chart,finding,cause=mechanism('sqlite_row_id' if sql else 'thread_function_index')
+    first,event=chart['tracks'][0]['events']
+    ref=cause['trace_markers'][0]['source_function_ref']
+    if sql:
+        # Row 9002 and position 9002 refer to different calls.
+        first['source_call_index']=9002
+        ref.update(id=9002,source_lines=[9002,9002])
+    else:
+        event.update(source_line=17,source_end_line=19)
+        ref.update(source_lines=[17,19])
+    assert [m['id'] for m in mark_raw_preview(chart,finding,{},[cause])['evidence_events']]==[event['id']]
+    if sql:ref['id']=8
+    else:ref['source_lines'][1]=20
+    marked=mark_raw_preview(chart,finding,{},[cause])
+    assert not marked.get('evidence_events') and marked['evidence_causes'][0]['unlocated']
+
+
 def test_ambiguous_saved_index_is_not_an_individual_call():
     chart,finding,cause=mechanism()
     chart['tracks'][0]['events'].append(deepcopy(chart['tracks'][0]['events'][1]))
@@ -150,6 +169,26 @@ def test_submission_identity_scope_and_half_open_range(change):
     if change=='row_id':producer['source_row_id']=8
     marked=mark_raw_preview(chart,finding,{},[cause])
     assert not marked.get('evidence_events') and marked['evidence_causes'][0]['unlocated']
+
+
+@pytest.mark.parametrize('field,wrong',[
+    ('source_call_index',7),('source_line',12),('source_end_line',14),
+    ('start_ns',102000001),('end_ns',110000001),('closed',False),
+    ('identity_status','call_position_unavailable')])
+def test_submission_rejects_conflicting_record_even_at_same_local_position(field,wrong):
+    chart,finding,cause=submission()
+    path=finding['content_path_validation']['paths'][0]
+    finding['content_path_validation']['paths']=[path]
+    proof=path['producer']
+    proof.update(source_line=11,source_end_line=13,closed=True)
+    event=chart['tracks'][0]['events'][1]
+    event.update(source_line=11,source_end_line=13,original_start_ns=102000000,original_end_ns=110000000)
+    assert [e['id'] for e in mark_raw_preview(chart,finding,{},[cause])['evidence_events']]==[event['id']]
+    proof[field]=wrong
+    marked=mark_raw_preview(chart,finding,{},[cause])
+    assert not marked.get('evidence_events') and marked['evidence_causes'][0]['unlocated']
+
+
 def test_io_verdict_marks_only_recorded_io_states_in_its_own_scope():
     chart=dict(schema='native-frame-trace-window/1',source_id='A',start_ns=0,end_ns=100_000_000,
         duration_ms=100,tracks=[])

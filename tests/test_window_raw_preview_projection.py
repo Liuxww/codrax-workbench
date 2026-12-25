@@ -186,3 +186,22 @@ def test_ftrace_proof_begin_line_marks_only_its_recorded_call():
     assert len(view['tracks'][0]['events'])==2
     item['window']['source_id']='other-source'
     assert not next(_report_windows([item]))['interval_trace_evidence']['target'].get('selection_events')
+
+
+@pytest.mark.parametrize('change',[
+    dict(source_call_index=None,identity_status='call_position_unavailable'),
+    dict(source_call_index=7),dict(source_end_line=20),dict(source_line=15),
+    dict(refkind='sqlite_row_id'),dict(start_ns=102000001)])
+def test_window_does_not_fall_back_to_begin_line_after_rebind_conflict(change):
+    raw=raw_context()
+    raw['tracks'][0]['events'][1].update(source_line=17,source_end_line=18,
+        original_start_ns=102000000,original_end_ns=110000000)
+    item=row(raw)
+    proof=dict(thread_id=10,source_line=17,source_end_line=18,source_call_index=8,
+        refkind='thread_function_index',identity_status='recorded_function',
+        start_ns=102000000,end_ns=110000000)
+    item['frame_decision']['observed_content_paths']=[dict(producer=proof)]
+    view=next(_report_windows([item]))['interval_trace_evidence']['target']
+    assert [m['id'] for m in view['selection_events']]==['function:10:8']
+    proof.update(change)
+    assert not next(_report_windows([item]))['interval_trace_evidence']['target'].get('selection_events')

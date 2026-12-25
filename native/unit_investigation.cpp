@@ -2130,11 +2130,17 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 {"clipped",fn.start()<scope.start_ns||fn.end()>scope.end_ns},
                 {"parent_event_id",selected.count(fn.parent)?Value(event_id(fn.parent)):Value()}});
             auto& event=slices.back();
+            // The index addresses this Store only. Keep the original record
+            // coordinates on emitted calls, including clipped ancestors.
+            event["source_line"]=fn.line;
             if(sql)event["source_row_id"]=fn.line;
+            else if(fn.closed)event["source_end_line"]=fn.end_line;
+            if(content_seeds||evidence_calls||fn.start()<scope.start_ns||fn.end()>scope.end_ns) {
+                event["original_start_ns"]=fn.start();event["original_end_ns"]=fn.end();
+            }
             if(content_seeds||evidence_calls) {
                 if(!sql)event["source_row_id"]=Value();
-                event["source_line"]=fn.line;
-                event["original_start_ns"]=fn.start();event["original_end_ns"]=fn.end();event["closed"]=fn.closed;
+                event["closed"]=fn.closed;
                 event["original_parent_call_index"]=fn.parent>=0?Value(fn.parent):Value();
                 if(content_seeds&&pinned.count(index))content_marks.emplace_back(Object{{"id",id},{"thread_id",local.tid},
                     {"refkind",event.at("refkind")},{"purpose","content_submission_observation"}});
@@ -6551,6 +6557,7 @@ void append_window_raw_previews(const SourceSet& sources,ScopePlan& plan,ScopeQu
                     event["refkind"]=refkind;event["source_call_index"]=index;
                     event["source_row_id"]=refkind=="sqlite_row_id"?Value(fn.line):Value();
                     event["source_line"]=fn.line;event["original_start_ns"]=fn.start();event["original_end_ns"]=fn.end();
+                    if(refkind!="sqlite_row_id"&&fn.closed)event["source_end_line"]=fn.end_line;
                     event["closed"]=fn.closed;event["original_parent_call_index"]=fn.parent>=0?Value(fn.parent):Value();
                     if(fn.parent>=0&&std::size_t(fn.parent)<functions.size()) {
                         const I parent_id=refkind=="sqlite_row_id"?functions[std::size_t(fn.parent)].line:fn.parent;

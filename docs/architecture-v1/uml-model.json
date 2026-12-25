@@ -741,6 +741,7 @@
       "implementation": "native/unit_content_paths.h/.cpp; shared guest/OH NativeWindow Fence and AOSP EGL/BLAST scope associations; presentation validation remains unresolved without target and visibility witnesses",
       "members": [
         "borrow(Store, ControlView): immutable compact source index",
+        "content_proof: Store-local position plus original begin/end record lines for closed text and SYS calls, separate SQLite row ID",
         "reverse_fence(start, end, lookback, application, diagnostics?, confirmed_application_pids?): ContentProducer[]; unique recorded frame owner for display aliases only",
         "ContentPathIndex(Store, control, application_pid=-1): positive PID indexes application submissions only; no RS/Fence indices or downstream batch association",
         "observe(pid, start, end): ContentPathValidation; non-Fence AOSP/guest jank keeps producer/task evidence; Fence and OH native retain the full pipeline",
@@ -748,7 +749,7 @@
         "rs_shader_cache_work: exact app transaction consumption and unique same-process RS VSync render; collect complete Shader cache scopes within that render",
         "presentation evidence: queue generation + consumed node + commit cycle/layer + exact flush timestamp + recorded present timestamp inside selected Fence wait",
         "layer summaries: same source/process/queue/node/display merge across producers; separate layers append separate non-causal hints; original primary statistics preserved",
-        "rebind_content_references: source-owned original line/thread/bounds identity across selected-window Stores; no name or nearest-time match",
+        "rebind_content_references: unique source, refkind, thread, original record lines or SQL row, closure and bounds across Stores; clear local call and parent positions on miss or ambiguity",
         "fence_stages(start, end, lookback, harmony, control): shared selected Fence batch; unique same-process RS cycle tasks; explicit gaps; saved present_fence_wait context",
         "summarize_content_submissions(paths, start, end, control): native range summaries; unique producer submissions; never infer no drops from Fence batches",
         "application_supply_missing(TargetSupplyEvidence): shared native admission; unknown count is not zero",

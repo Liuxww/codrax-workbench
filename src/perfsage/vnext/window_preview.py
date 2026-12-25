@@ -1,7 +1,7 @@
 """Display native window scope and content proofs; never infer a flow."""
 from ..trace_clock import measurement_ns
 from copy import deepcopy
-from .native_preview_projection import shift_preview_event
+from .native_preview_projection import matches_content_call, shift_preview_event
 
 
 def _thread_display_order(view,row):
@@ -101,9 +101,9 @@ def project_window_preview(row,current):
                 and str(track.get('thread_id'))==str(proof['thread_id'])
                 for event in track.get('events') or []
                 if event.get('source_id')==view['source_id'] and
-                ((proof.get('source_call_index') is not None and proof.get('refkind')==event.get('refkind') and
-                  event.get('source_call_index')==proof['source_call_index']) or
-                 (proof.get('source_call_index') is None and event.get('refkind')=='thread_function_index' and
+                ((proof.get('source_call_index') is not None and matches_content_call(event,proof)) or
+                 ('source_call_index' not in proof and 'identity_status' not in proof and
+                  proof.get('refkind','thread_function_index')==event.get('refkind')=='thread_function_index' and
                   proof.get('source_line') is not None and event.get('source_line')==proof['source_line']))]
             if len(matches)==1:
                 event=matches[0]

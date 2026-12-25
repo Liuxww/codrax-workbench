@@ -398,6 +398,35 @@ void bounded_preview_seed_identity_and_cancellation() {
     cancelled=0;index.window_preview_seeds(100,decision,95,241,80,stopped,control);
     require(stopped.calls_by_thread==seeds.calls_by_thread,"cancel recovery must retain exact seed identity");
 }
+void verify_content_rebinding() {
+    facts::Store s;s.processes[102]=100;
+    call(s,102,150000,180000,"callback");
+    call(s,102,153000,178000,"submit");
+    auto& calls=s.functions[102];
+    calls[1].parent=0;calls[1].line=153;calls[1].end_line=179;
+    Value proof=Object{{"source_context","containing_native_source"},{"refkind","thread_function_index"},
+        {"thread_id",102},{"source_call_index",19},{"source_line",153},{"source_end_line",179},
+        {"start_ns",153000},{"end_ns",178000},{"closed",true}};
+    rebind_content_references(proof,s,"A",{});
+    require(proof.at("source_call_index").integer(-1)==1&&proof.at("original_parent_call_index").integer(-1)==0,
+        "a unique original record recovers local positions");
+    auto reject=[&](Value ref) {
+        rebind_content_references(ref,s,"A",{});
+        require(ref.at("source_call_index").null()&&ref.at("original_parent_call_index").null()&&
+            ref.at("identity_status").text()=="call_position_unavailable","never retain a stale catalogue position");
+    };
+    auto foreign=proof;foreign["source_id"]="B";reject(foreign);
+    auto bad_end=proof;bad_end["source_end_line"]=180;reject(bad_end);
+    auto open=proof;open["closed"]=false;reject(open);
+    auto moved=proof;moved["start_ns"]=154000;reject(moved);
+    calls.push_back(calls.back());reject(proof);
+    calls.pop_back();s.metadata["source_ref_kind"]="sqlite_row_id";reject(proof);
+    proof["refkind"]="sqlite_row_id";proof["source_row_id"]=1;reject(proof);
+    proof["source_row_id"]=153;
+    rebind_content_references(proof,s,"A",{});
+    require(proof.at("source_call_index").integer(-1)==1&&proof.at("source_row_id").integer(-1)==153,
+        "SQLite row and local position must remain distinct");
+}
 void content_preview_refs_are_source_owned_and_bounded() {
     auto s=fixture();s.functions[102][1].parent=0;
     ContentPathIndex index(s,{});const auto validation=index.observe(100,150,180,{});
@@ -449,6 +478,6 @@ void content_preview_refs_are_source_owned_and_bounded() {
     require(bounded_window_preview_lower(prior_store,1000000000,100000000)==900000000,
         "preview prefix shares the existing 100ms hard bound");
 }
-int main(){reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();presentation_interval_limits_and_cancellation();commit_interval_limits_and_cancellation();present_signal_loader_cancellation_and_order();bounded_preview_seed_identity_and_cancellation();content_preview_refs_are_source_owned_and_bounded();
+int main(){verify_content_rebinding();reverse_paths();missing_and_reused_evidence();radar_and_cancellation();native_window_and_envelopes();egl_submission_not_nearest_draw();rs_transaction_dispositions();node_and_display_evidence();submission_summaries();presentation_interval_limits_and_cancellation();commit_interval_limits_and_cancellation();present_signal_loader_cancellation_and_order();bounded_preview_seed_identity_and_cancellation();content_preview_refs_are_source_owned_and_bounded();
     request_vsync_candidates();
     std::cout<<"content paths: dual producer, Binder, identity, bounds, missing evidence, interval limits and cancellation passed\n";}

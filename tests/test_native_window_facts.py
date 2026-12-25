@@ -43,6 +43,43 @@ def request(tmp_path,paired,baseline_duration=20_000_000):
     return result
 
 
+def preview_with_verified_source_refs(finding):
+    """Verify local handles before comparing their recorded targets across Stores."""
+    preview=copy.deepcopy(finding['frame_trace_window'])
+    source=finding['source_id']
+    assert source and preview['source_id']==source
+    for track in preview['tracks']:
+        if track['kind']!='slice':continue
+        tid=track['thread_id']
+        refs={}
+        for event in track['events']:
+            index=event['source_call_index']
+            assert event['source_id']==source and event['thread_id']==tid
+            assert event['refkind']=='thread_function_index' and type(index) is int and index>=0
+            prefix='' if str(tid)==str(preview['main_thread_key']) else f'{tid}:'
+            assert event['id']==f'function:{prefix}{index}' and event['id'] not in refs
+            line=event['source_line']
+            end_line=None if event['open_end'] else event['source_end_line']
+            assert type(line) is int and line>=0
+            assert end_line is None or (type(end_line) is int and end_line>=0)
+            start=event.get('original_start_ns',event['start_ns'])
+            end=event.get('original_end_ns',event['end_ns'])
+            assert event['start_ns']==max(start,preview['start_ns'])
+            assert event['end_ns']==min(end,preview['end_ns'])
+            assert event['clipped']==(start<preview['start_ns'] or end>preview['end_ns'])
+            if not event['open_end']:assert end-start==event['duration_ns']
+            refs[event['id']]=(source,tid,line,end_line,start,end)
+        assert len(set(refs.values()))==len(refs)
+        for event in track['events']:
+            event['source_call_index']=refs[event['id']]
+            parent=event.get('parent_event_id')
+            if parent is not None:
+                event['parent_source_ref']=refs[parent]
+                assert refs[parent][4]<=event['source_call_index'][4]
+                assert refs[parent][5]>=event['source_call_index'][5]
+    return preview
+
+
 def primary_with_verified_source_refs(finding):
     """Compact Store indexes differ; prove their original Trace identity."""
     functions={(row['thread_id'],row['id']):row
@@ -83,6 +120,12 @@ def test_selected_sys_keeps_frames_and_roots_without_fact_spill(tmp_path,paired,
         for key in ('start_ns','end_ns','metric_kind','count'):
             assert old.get(key)==new.get(key),key
         assert primary_with_verified_source_refs(old)==primary_with_verified_source_refs(new)
+        if old['side']=='target' and old['metric_kind']=='jank':
+            for finding,first in [(old,51),(new,1)]:
+                preview_with_verified_source_refs(finding)
+                track,=[t for t in finding['frame_trace_window']['tracks'] if t['kind']=='slice']
+                assert [(e['source_call_index'],e['source_line'],e['source_end_line'])
+                        for e in track['events']]==[(first,106,109),(first+1,107,108)]
         assert old['primary_conclusion']
         def comparison_semantics(value):
             if isinstance(value,dict):

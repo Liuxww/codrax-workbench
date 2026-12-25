@@ -9,6 +9,7 @@ from perfsage.vnext.native_execution import _request
 from test_native_frame_matching_m02 import actual_m02_candidate
 from test_native_parallel_1_sources_scopes import _config,_source
 from test_native_frame_matching_parity import _trace
+from test_native_window_facts import preview_with_verified_source_refs
 
 
 class Header(ctypes.Structure):
@@ -212,7 +213,7 @@ def test_payload_decode_reuses_header_and_preserves_scheduler_integrity(payload)
     assert lib.perfsage_decode_ftrace_payload(line,len(line),ctypes.byref(actual))==1
 
 
-def request(tmp_path,paired,container_names):
+def request(tmp_path,paired,container_names,platform='aosp'):
     sources=[]
     for side,duration in [('target',.08)]+([('baseline',.01)] if paired else []):
         path=tmp_path/(side+'.ftrace')
@@ -223,9 +224,11 @@ def request(tmp_path,paired,container_names):
         noise=''.join(prefix+f'{.1+i*.001:.9f}: print: B|100|outside\n'+prefix+f'{.1005+i*.001:.9f}: print: E\n' for i in range(30))
         text=noise+path.read_text('utf8')
         if container_names:text=text.replace('com.example.app-100','container-main-100')
+        if platform=='guest':text=text.replace('B|100|','B|3100|')
+        if platform=='harmony':text=text.replace('Choreographer#doFrame ','H:ReceiveVsync name:WM_app vsyncId:')
         path.write_text(text,encoding='utf8')
-        sources.append(_source(side,path,side=side,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
-    config=_config();config['frame_platform']='aosp'
+        sources.append(_source(side,path,side=side,platform=platform,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+    config=_config();config['frame_platform']=platform
     manifest=dict(run_id='text-window',config=config,sources=sources,metrics=[],local_scopes=[])
     result=_request(manifest,'text-window-unit','text-fp',native_unit.implementation_identity(),output_profile='report')
     result.update(input_assets=[dict(s,cache_directory=str(tmp_path/(s['source_id']+'-full'))) for s in sources],
@@ -355,6 +358,31 @@ def test_text_recovery_rejects_identity_before_hash_prefix_fix(tmp_path):
     assert 'identity does not match' in rejected['sources'][0]['error']
 
 
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_preview_positions_select_original_thread_records(tmp_path,platform):
+    full=request(tmp_path,False,False,platform)
+    lines=(tmp_path/'target.ftrace').read_text('utf8').splitlines()
+    pid=3100 if platform=='guest' else 100
+    for ms,first in [(None,31),(200,1),(500,1)]:
+        q=copy.deepcopy(full)
+        if ms:
+            q['frame_fact_window_ms']=ms
+            q['input_assets'][0]['cache_directory']+=f'-{ms}'
+        finding,=native_unit.execute(q)['analysis']['findings']
+        track,=[t for t in finding['frame_trace_window']['tracks'] if t['kind']=='slice']
+        assert track['thread_id']==100
+        outer,child=track['events']
+        assert [outer['source_call_index'],child['source_call_index']]==[first,first+1]
+        assert outer['parent_event_id'] is None and child['parent_event_id']==outer['id']
+        for event,begin,end in [(outer,64,67),(child,65,66)]:
+            assert (event['source_line'],event['source_end_line'])==(begin,end)
+            assert lines[begin-1].endswith(f"print: B|{pid}|{event['name']}")
+            assert lines[end-1].endswith('print: E')
+        preview=semantic(preview_with_verified_source_refs(finding))
+        if ms is None:expected=preview
+        else:assert preview==expected
+
+
 @pytest.mark.parametrize('paired',[False,True])
 @pytest.mark.parametrize('container_names',[False,True])
 @pytest.mark.parametrize('window_ms',[200,500])
@@ -367,8 +395,9 @@ def test_text_window_preserves_roots_matches_and_kernel_names(tmp_path,paired,co
     new=[f for f in actual['analysis']['findings'] if f['side']=='target' and f['metric_kind']=='jank']
     assert len(old)==len(new)==1
     for a,b in zip(old,new):
-        for key in ('start_ns','end_ns','states_ns','unknown_ns','comparison','primary_conclusion','frame_trace_window'):
+        for key in ('start_ns','end_ns','states_ns','unknown_ns','comparison','primary_conclusion'):
             assert semantic(a[key])==semantic(b[key]),key
+        assert semantic(preview_with_verified_source_refs(a))==semantic(preview_with_verified_source_refs(b))
     assert not list(tmp_path.glob('*-window/facts.psfacts'))
     assert any(row['application']=='com.example.app' for row in actual['analysis']['frame_count_summary'])
 
@@ -387,8 +416,9 @@ def test_window_text_index_preserves_wide_headers(tmp_path,header):
     full['input_assets'][0]['cache_directory']+='-window'
     actual=native_unit.execute(full)['analysis']['findings']
     assert len(expected)==len(actual)==1
-    for key in ('start_ns','end_ns','states_ns','primary_conclusion','frame_trace_window'):
+    for key in ('start_ns','end_ns','states_ns','primary_conclusion'):
         assert semantic(actual[0][key])==semantic(expected[0][key]),key
+    assert semantic(preview_with_verified_source_refs(actual[0]))==semantic(preview_with_verified_source_refs(expected[0]))
 
 
 def test_text_no_frames_keeps_empty_window_valid(tmp_path):

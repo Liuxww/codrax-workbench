@@ -127,7 +127,8 @@ def test_window_recovers_scheduler_context_from_observed_endpoints(tmp_path,fmt)
 
 
 @pytest.mark.parametrize('fmt',['openharmony_sys','text_ftrace'])
-def test_shared_raw_trace_runs_window_pipeline_and_replays_checkpoint(tmp_path,fmt,monkeypatch,capfd,caplog):
+@pytest.mark.parametrize('buffered',[True,False],ids=['shared-buffer','mapped-copy'])
+def test_shared_raw_trace_runs_window_pipeline_and_replays_checkpoint(tmp_path,fmt,monkeypatch,capfd,caplog,buffered):
     request=trace_request(tmp_path,'frame_interval',fmt)
     source=request['manifest']['sources'][0]
     from pathlib import Path
@@ -138,16 +139,41 @@ def test_shared_raw_trace_runs_window_pipeline_and_replays_checkpoint(tmp_path,f
     config=request['manifest']['config'];config['frame_fact_window_ms']=200
     job=dict(batch=dict(sources=request['manifest']['sources']),request=request)
     run=tmp_path/'run';run.mkdir()
+    size=path.stat().st_size
+    monkeypatch.setattr(native_execution,'admission_memory_status',
+                        lambda *_:dict(available_bytes=2*size if buffered else size,budget_bytes=None))
+    execute=native_unit.execute
+    seen=[]
+    def check_input(payload,**options):
+        asset,=payload['input_assets']
+        assert asset['source_id']==source['source_id']
+        if buffered:
+            buf,=options['window_inputs']
+            assert bytes(buf)==path.read_bytes()
+            assert not asset.get('local_copy_identity')
+        else:
+            assert not options.get('window_inputs')
+            assert asset['local_copy_identity'] and Path(asset['path'])!=path
+            assert Path(asset['path']).read_bytes()==path.read_bytes()
+        seen.append(asset['source_id'])
+        return execute(payload,**options)
+    monkeypatch.setattr(native_unit,'execute',check_input)
     result=native_execution._execute_jobs(run,[job],config,4,nullcontext,lambda:False,
         resume=False,marker_profiles=lambda *a:None)
     assert result and request['frame_fact_window_ms']==200
     logs=capfd.readouterr().err
     assert 'phase=frame_catalogue_scan' in logs and 'phase=window_fact_load' in logs
-    assert 'local_copy=true' in logs
+    assert seen==[source['source_id']]
+    if buffered:
+        assert 'local_copy=false' in logs and 'local_copy_assets=0' in caplog.text
+        assert f'resident_bytes={size} shared_buffer=True' in caplog.text
+    else:
+        assert 'local_copy=true' in logs and 'local_copy_assets=1' in caplog.text
     saved,frames=completed_frames.load(run,request)
     assert saved is not None and frames
     def forbidden(*a,**k):raise AssertionError('resume must reuse the original window request identity')
     monkeypatch.setattr(native_unit,'execute',forbidden)
+    monkeypatch.setattr(native_unit,'execute_owned',forbidden)
     replay=native_execution._execute_jobs(run,[job],config,4,nullcontext,lambda:False,
         resume=True,marker_profiles=lambda *a:None)
     assert replay

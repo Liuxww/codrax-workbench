@@ -80,6 +80,7 @@ Value content_proof(const Function& f,const facts::Store& store) {
     const auto kind=field(store.metadata,"source_ref_kind").text()=="sqlite_row_id"?"sqlite_row_id":"thread_function_index";
     value["refkind"]=kind;value["source_call_index"]=index>=0?Value(index):Value();
     value["source_row_id"]=std::string(kind)=="sqlite_row_id"?Value(f.line):Value();
+    if(std::string_view(kind)!="sqlite_row_id"&&f.closed)value["source_end_line"]=f.end_line;
     value["original_parent_call_index"]=f.parent>=0?Value(f.parent):Value();
     value["identity_status"]=index>=0?"recorded_function":"call_position_unavailable";
     return value;
@@ -134,14 +135,25 @@ void rebind_content_references(Value& value,const facts::Store& store,const std:
     }
     auto* object=std::get_if<Object>(&value.data);if(!object)return;
     if(field(value,"source_context").text()=="containing_native_source"&&
-        (field(value,"source_id").null()||field(value,"source_id").text()==source)) {
+       object->count("source_call_index")) {
+        // Never reuse an index from the catalogue in a different Store.
+        // A miss must not leave a usable index pointing at an unrelated call.
+        value["source_call_index"]=Value();
+        value["original_parent_call_index"]=Value();
+        value["identity_status"]="call_position_unavailable";
+        const bool sql=field(store.metadata,"source_ref_kind").text()=="sqlite_row_id";
+        if((!field(value,"source_id").null()&&field(value,"source_id").text()!=source)||
+           field(value,"refkind").text()!=(sql?"sqlite_row_id":"thread_function_index"))return;
         const I tid=field(value,"thread_id").integer(-1),line=field(value,"source_line").integer(-1);
         const I start=field(value,"start_ns").integer(-1),end=field(value,"end_ns").integer(-1);
+        if(tid<=0||line<0||start<0||end<start||(sql&&field(value,"source_row_id").integer(-1)!=line))return;
         const auto& calls=store.function_rows(tid);const Function* selected=nullptr;
         auto cursor=std::lower_bound(calls.begin(),calls.end(),start,
             [](const Function& fn,I stamp){return fn.start()<stamp;});
         for(;cursor!=calls.end()&&cursor->start()==start;++cursor) {
-            if(cursor->tid!=tid||cursor->line!=line||cursor->end()!=end)continue;
+            if(cursor->tid!=tid||cursor->line!=line||cursor->end()!=end||
+               (std::holds_alternative<bool>(field(value,"closed").data)&&cursor->closed!=std::get<bool>(field(value,"closed").data))||
+               (!field(value,"source_end_line").null()&&cursor->end_line!=field(value,"source_end_line").integer(-1)))continue;
             if(selected){selected=nullptr;break;}selected=&*cursor;
         }
         if(selected) {

@@ -306,7 +306,31 @@ def _final_relation_selection(view,causes):
     return view
 
 
-def _saved_cause_calls(source,finding,cause,by_index):
+def matches_content_call(event,proof):
+    """Check the saved record at a local position, never search by time or name."""
+    if (proof.get('identity_status','recorded_function')!='recorded_function' or
+            type(proof.get('source_call_index')) is not int or proof['source_call_index']<0 or
+            proof.get('refkind') not in ('thread_function_index','sqlite_row_id') or
+            event.get('refkind')!=proof['refkind'] or
+            event.get('source_call_index')!=proof.get('source_call_index')):
+        return False
+    line=event.get('source_line')
+    if proof.get('refkind')=='sqlite_row_id':
+        row=event.get('source_row_id')
+        # Older window observations encode the SQLite row in source_line.
+        if row is None or proof.get('source_row_id',proof.get('source_line'))!=row:return False
+        if event.get('source_line',row)!=row:return False
+        line=row
+    if proof.get('source_line') is not None and proof['source_line']!=line:return False
+    if proof.get('source_end_line') is not None and proof['source_end_line']!=event.get('source_end_line'):return False
+    if proof.get('closed') is not None and event.get('closed')!=proof['closed']:return False
+    for field in ('start_ns','end_ns'):
+        original=event.get('original_'+field)
+        if original is not None and original!=proof.get(field):return False
+    return True
+
+
+def _saved_cause_calls(source,finding,cause,by_index,by_call):
     """Resolve saved native identities only; names/times never select a call."""
     matches=[]
     for marker in cause.get('trace_markers') or []:
@@ -317,7 +341,23 @@ def _saved_cause_calls(source,finding,cause,by_index):
                 ref.get('source_id')!=source or marker.get('source_id',source)!=source or
                 marker.get('thread_id',ref.get('thread_id'))!=ref.get('thread_id') or
                 type(ref.get('id')) is not int):continue
-        saved=by_index.get((source,str(ref.get('thread_id')),str(ref['id'])),[])
+        tid=str(ref.get('thread_id'))
+        identity=str(ref['id'])
+        lines=ref.get('source_lines')
+        if lines is None:
+            # Older references carry only a Store position, also for SQLite.
+            saved=by_index.get((source,tid,identity),[])
+        else:
+            # unit_frame_work_facts uses row IDs for SQL and Store positions
+            # for ftrace/SYS. A coincident local position cannot prove a row.
+            if len(lines)!=2:continue
+            saved=by_call.get((source,tid,'thread_function_index',identity),[])
+            if ref['id']==lines[0]:
+                saved=saved+by_call.get((source,tid,'sqlite_row_id',identity),[])
+            if len(saved)!=1:continue
+            event=saved[0]
+            if event.get('source_line',event.get('source_row_id'))!=lines[0]:continue
+            if event.get('source_end_line') is not None and event['source_end_line']!=lines[1]:continue
         if len(saved)==1:matches.extend(saved)
     if (cause.get('schema')!='content-submission-summary/1' or
             cause.get('root_cause_id')!='content_submission_observed'):return matches
@@ -327,9 +367,8 @@ def _saved_cause_calls(source,finding,cause,by_index):
             saved=by_index.get((source,str(ref.get('thread_id')),str(ref.get('source_call_index'))),[])
             if len(saved)!=1:continue
             event=saved[0]
-            if (event.get('refkind')!=ref.get('refkind') or event.get('source_line')!=ref.get('source_line') or
-                    event.get('original_start_ns')!=ref.get('start_ns') or
-                    event.get('original_end_ns')!=ref.get('end_ns')):continue
+            if (not matches_content_call(event,ref) or event.get('source_line')!=ref.get('source_line') or
+                    event.get('original_start_ns') is None or event.get('original_end_ns') is None):continue
             matches.append(event)
         return matches
     validation=finding.get('content_path_validation') or {}
@@ -345,9 +384,9 @@ def _saved_cause_calls(source,finding,cause,by_index):
         if (sid!=source or producer.get('thread_id')!=cause.get('thread_id') or
                 producer.get('identity_status')!='recorded_function' or type(call) is not int or
                 type(stamp) is not int or not left<=stamp<right):continue
+        if producer.get('refkind')=='sqlite_row_id' and producer.get('source_row_id') is None:continue
         saved=by_index.get((source,str(producer['thread_id']),str(call)),[])
-        if len(saved)!=1 or saved[0].get('refkind')!=producer.get('refkind'):continue
-        if producer.get('refkind')=='sqlite_row_id' and saved[0].get('source_row_id')!=producer.get('source_row_id'):continue
+        if len(saved)!=1 or not matches_content_call(saved[0],producer):continue
         matches.extend(saved)
     return matches
 
@@ -476,7 +515,7 @@ def _mark_raw_view(view,finding,hypothesis,causes,primary_rank=1,index=None):
                 ranges=ref_ranges.setdefault(key,[])
                 for span in ref['ranges']:
                     if span not in ranges:ranges.append(deepcopy(span))
-        if not explicit:matches.extend(_saved_cause_calls(source,finding,cause,by_index))
+        if not explicit:matches.extend(_saved_cause_calls(source,finding,cause,by_index,by_call))
         if not explicit and not saved_refs:
             states={}
             for marker in cause.get('trace_markers') or []:
