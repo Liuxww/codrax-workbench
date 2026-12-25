@@ -1708,7 +1708,11 @@ function assistantMessage(text, user = false) {
   const message = conversationMessage(text,user);log.append(message);
   updateConversationPresentation();
   const conversation=assistantConversations.find(x=>x.id===state.assistantConversation);
-  if(conversation) {conversation.transcript=[...(conversation.transcript || []),message].slice(-100);scheduleConversationSave(conversation);}
+  if(conversation) {
+    if(user) delete conversation.recall;
+    conversation.transcript=[...(conversation.transcript || []),message].slice(-100);
+    scheduleConversationSave(conversation);
+  }
   while(log.children.length > 30) log.firstElementChild.remove();
   log.scrollTop = log.scrollHeight;updateAssistantScrollButton(); return message;
 }
@@ -2214,6 +2218,7 @@ async function sendInquiry(message, frameContext=null, continuationJob=null) {
   if(continuationJob) assistantMessage('预分析结果已就绪，正在继续调查原问题。');
   else {
     const question=assistantMessage(chosen?`${message}\n\n使用个人 Skill：${chosen.name} · v${chosen.version}`:message,true);
+    if(chosen) question.sentText=message;
     if(attachments.length) {
       const context=node('small',`本轮附件：${attachments.map(item=>item.file?.name || item.name).join('、')}`,'chat-inquiry-state');
       context.dataset.transient='true';question.append(context);
@@ -2796,7 +2801,13 @@ function conversationMessage(text,user=false) {
   const content=node('div');renderChatText(content,text,user);message.append(content);
   const tools=node('div',undefined,'chat-message-tools');
   tools.append(messageAction('复制','M9 9h11v11H9zM5 15H4V4h11v1',()=>copyChatMessage(content.dataset.rawText ?? content.textContent)));
-  if(user) tools.append(messageAction('编辑后重发','m4 16 12-12 4 4-12 12H4zM13 7l4 4',()=>{if($('assistant-form').dataset.busy) return;$('assistant-input').value=content.textContent;$('assistant-input').focus();}));
+  if(user) tools.append(messageAction('编辑后重发','m4 16 12-12 4 4-12 12H4zM13 7l4 4',()=>{
+    if($('assistant-form').dataset.busy) return;
+    const input=$('assistant-input');
+    input.value=message.sentText ?? content.textContent;
+    input.dispatchEvent(new Event('input'));
+    input.focus();
+  }));
   message.append(tools);return message;
 }
 async function appendReportCard(answer,jobId,generation=state.generation) {
@@ -3065,7 +3076,12 @@ function newAssistantConversation(provider='langchain',selectedJob=null,reportFr
 }
 function saveAssistantConversation(persist=true) {
   const previous=assistantConversations.find(x=>x.id===state.assistantConversation);
-  if(previous && !previous.unloaded) {Object.assign(previous,{messages:[...$('assistant-messages').children],history:state.assistantHistory || [],attachments:state.assistantAttachments || [],input:$('assistant-input').value,selectedJob:state.selectedJob});if(persist) scheduleConversationSave(previous);}
+  if(!previous || previous.unloaded) return;
+  const input=$('assistant-input').value;
+  // Browsing a sent question must not replace the saved draft.
+  if(previous.recall && previous.recall.questions[previous.recall.index]!==input) delete previous.recall;
+  Object.assign(previous,{messages:[...$('assistant-messages').children],history:state.assistantHistory || [],attachments:state.assistantAttachments || [],input:previous.recall?.draft ?? input,selectedJob:state.selectedJob});
+  if(persist) scheduleConversationSave(previous);
 }
 function selectAssistantConversation(id) {
   if(state.assistantMutationBusy) return;
@@ -3074,6 +3090,7 @@ function selectAssistantConversation(id) {
   state.assistantConversation=id;state.assistantHistory=conversation.history;state.assistantAttachments=conversation.attachments;
   state.assistantProvider='langchain';
   state.selectedJob=conversation.selectedJob;
+  delete conversation.recall;
   $('assistant-input').value=conversation.input;$('assistant-messages').replaceChildren(...conversation.messages);
   renderAssistantJobChoices(conversation);
   if(!conversation.messages.length) {const welcome=node('div',undefined,'chat-welcome');welcome.append(node('h2','今天需要分析什么？'),node('p','询问已有报告、指定根因或帧深入调查，也可以添加 Trace 开始分析。'));$('assistant-messages').append(welcome);}
@@ -3256,7 +3273,34 @@ $('assistant-files').addEventListener('change',()=>{
   $('assistant-files').value='';
   if(attachments.length!==before) setAssistantAttachments(attachments);
 });
-$('assistant-input').addEventListener('keydown',event=>{if(event.key==='Enter' && !event.shiftKey && !event.isComposing) {event.preventDefault();if(!$('assistant-form').dataset.busy) $('assistant-form').requestSubmit();}});
+$('assistant-input').addEventListener('keydown',event=>{
+  if(event.isComposing || event.shiftKey) return;
+  if(event.key==='Enter') {
+    event.preventDefault();
+    if(!$('assistant-form').dataset.busy) $('assistant-form').requestSubmit();
+    return;
+  }
+  const up=event.key==='ArrowUp';
+  if((!up && event.key!=='ArrowDown') || event.ctrlKey || event.altKey || event.metaKey) return;
+  const input=$('assistant-input');
+  if(input.selectionStart!==input.selectionEnd) return;
+  const remaining=up?input.value.slice(0,input.selectionStart):input.value.slice(input.selectionEnd);
+  if(remaining.includes('\n')) return;
+  const conversation=assistantConversations.find(item=>item.id===state.assistantConversation);
+  if(!conversation) return;
+  if(!conversation.recall) {
+    if(!up) return;
+    const questions=(conversation.transcript || []).filter(item=>item.className==='assistant-question')
+      .map(item=>item.sentText ?? item.children[0].textContent);
+    if(!questions.length) return;
+    conversation.recall={questions,index:questions.length,draft:input.value};
+  }
+  event.preventDefault();
+  const recall=conversation.recall;
+  recall.index=Math.max(0,recall.index+(up?-1:1));
+  input.value=recall.questions[recall.index] ?? recall.draft;
+  if(recall.index===recall.questions.length) delete conversation.recall;
+});
 $('assistant-input').addEventListener('input',()=>saveAssistantConversation());
 $('conversation-search').addEventListener('input',()=>{clearTimeout(state.conversationSearchTimer);state.conversationSearchTimer=setTimeout(()=>guarded(loadSavedConversations),300);});
 $('conversation-archived').addEventListener('change',()=>guarded(loadSavedConversations));

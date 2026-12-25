@@ -1513,15 +1513,34 @@ async function main() {
   route=async path=>path==='/chat?stream=false' ? await new Promise(resolve=>{finishPlan=resolve;}) : {body:{items:[]}};
   const slowRequest=run("sendAssistant('请检查服务状态')");await new Promise(resolve=>setImmediate(resolve));
   const waitingConversation=run('state.assistantConversation');assert.equal(get('assistant-form').dataset.busy,'true');
+  const composer=get('assistant-input');
+  const arrow=(key,options={})=>{
+    let handled=false;
+    composer.listeners.keydown({key,...options,preventDefault(){handled=true;}});
+    return handled;
+  };
+  assert.equal(arrow('ArrowUp'),true);
+  assert.equal(composer.value,'请检查服务状态');
+  assert.equal(arrow('ArrowDown'),true);
+  assert.equal(composer.value,'');
   get('assistant-input').value='还没发出的第二条消息';get('assistant-form').listeners.submit({preventDefault(){}});
   assert.equal(get('assistant-input').value,'还没发出的第二条消息');
   run("tab('jobs',true)");assert.equal(run('state.activeTab'),'jobs');
   run('newAssistantConversation()');assert.notEqual(run('state.assistantConversation'),waitingConversation);
+  assert.equal(arrow('ArrowUp'),false);
+  assert.equal(composer.value,'');
   assert.equal(get('assistant-form').dataset.busy,undefined);
   finishPlan({body:{plan:{action:'chat',reply:'原会话的回复'}}});await slowRequest;
   assert(!text(get('assistant-messages')).includes('原会话的回复'));
   context.waitingConversation=waitingConversation;run('selectAssistantConversation(waitingConversation)');await new Promise(resolve=>setImmediate(resolve));
   assert.match(text(get('assistant-messages')),/原会话的回复/);
+  for(const options of [{isComposing:true},{shiftKey:true},{ctrlKey:true},{metaKey:true},{altKey:true}])
+    assert.equal(arrow('ArrowUp',options),false);
+  arrow('ArrowUp');assert.equal(composer.value,'请检查服务状态');
+  arrow('ArrowUp');assert.equal(composer.value,'继续解释这个报告');
+  arrow('ArrowDown');assert.equal(composer.value,'请检查服务状态');
+  arrow('ArrowDown');assert.equal(composer.value,'还没发出的第二条消息');
+  assert.equal(arrow('ArrowDown'),false);
   // Persisted chats restore only text/references, not executable confirmations.
   const beforeHistory=calls.length;
   const hiddenReportSource={reference:1,job_id:'job-'+'a'.repeat(32),excerpt_id:'a'.repeat(64)+':0',sha256:'a'.repeat(64),text:'不应在回答末尾展开的报告原文',anchor:'evidence'};
@@ -1544,6 +1563,20 @@ async function main() {
   assert(calls.at(-1).path.startsWith('/jobs/'+savedCharts.messages[0].statistics.job_id+'/statistics?group=application'));
   assert.match(text(get('assistant-messages')),/应用A/);
   assert.equal(get('assistant-input').value,'继续追问');assert.match(text(get('assistant-messages')),/请确认提交分析/);
+  arrow('ArrowUp');assert.equal(composer.value,'分析 trace');
+  arrow('ArrowUp');assert.equal(composer.value,'分析 trace');
+  run('saveAssistantConversation(false)');
+  assert.equal(run("conversationSnapshot(assistantConversations.find(x=>x.id==='restored-chat')).draft"),'继续追问');
+  arrow('ArrowDown');assert.equal(composer.value,'继续追问');
+  arrow('ArrowUp');
+  composer.value+='\n补充问题';composer.listeners.input();
+  composer.selectionStart=composer.selectionEnd=composer.value.length;
+  assert.equal(arrow('ArrowUp'),false);
+  composer.selectionStart=0;
+  assert.equal(arrow('ArrowUp'),false);
+  composer.selectionEnd=0;
+  arrow('ArrowUp');assert.equal(composer.value,'分析 trace');
+  arrow('ArrowDown');assert.equal(composer.value,'分析 trace\n补充问题');
   assert.match(text(get('assistant-messages')),/\[1\]/);
   assert.doesNotMatch(text(get('assistant-messages')),/报告摘录|查看来源报告|不应在回答末尾展开的报告原文/);
   assert(!text(get('assistant-messages')).includes(hiddenReportSource.job_id));

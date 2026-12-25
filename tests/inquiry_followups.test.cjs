@@ -13,7 +13,8 @@ const context={state,assistantConversations:[c1,c2],TextEncoder,AbortController,
   openAssistant(){},renderConversationList(){},updateAssistantComposer(){},saveAssistantConversation(){},persistConversation(){},guarded:fn=>fn(),
   assistantActivity:()=>({update(){},finish(){}}),
   uploadAssistantAttachments:async()=>{},
-  assistantMessage:text=>{const answer=node('div',text);rendered.push(answer);return answer;},
+  assistantMessage:text=>{const answer=node('div');answer.append(node('div',text));rendered.push(answer);return answer;},
+  renderChatText(content,text,user,sources){content.textContent=text;content.sources=sources;},
   openReport:(...args)=>opened.push(args),
   request:async(path,options)=>{calls.push({path,body:options?.body,timeout_ms:options?.timeout_ms});return await answers.shift();}};
 vm.createContext(context);
@@ -26,7 +27,10 @@ vm.runInContext(source.slice(source.indexOf('function appendInquirySources('),so
   assert.equal(calls[0].body.selected_job_id,job,'must use owning conversation rather than unrelated UI selection');
   assert.equal(c1.inquiryContext.question,'RV OnLayout');
   assert.equal(rendered.at(-1).inquirySources[0].sha256,sha);
-  assert.equal(rendered.at(-1).children.filter(child=>child.className!=='chat-tool-calls').length,0,'report excerpt blocks must not be appended to inquiry replies');
+  const content=rendered.at(-1).children[0];
+  assert.equal(content.textContent,'布局[1]');
+  assert.equal(content.sources[0],ref);
+  assert.deepEqual(rendered.at(-1).children.filter(child=>child.className!=='chat-tool-calls'),[content],'report excerpt blocks must not be appended to inquiry replies');
   assert.equal(calls.length,1,'hidden sources must not trigger report navigation requests');
   let resolve;answers.push(new Promise(r=>resolve=r));
   const pending=context.sendInquiry('再解释它');await new Promise(setImmediate);
