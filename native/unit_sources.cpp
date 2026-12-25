@@ -1011,6 +1011,14 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     const BlockIndex::Span* gap=nullptr;
     const BlockIndex::Span* detail_span=nullptr;
     BlockIndex::Span* span_record=nullptr;
+    // Reuse one span's growth buffer. Retain only populated transitions in
+    // the catalogue instead of a separate geometric capacity per 16 KiB.
+    std::vector<Step> pending_steps;
+    const auto seal_span=[&] {
+        if(pending_steps.empty())return;
+        span_record->transitions.assign(pending_steps.begin(),pending_steps.end());
+        pending_steps.clear();
+    };
     while(line_start<size) {
         if((physical_line&4095u)==1u)check_cancelled(control);
         if(replay&&!gap&&replay_span<replay->spans.size()&&line_start==replay->spans[replay_span].start) {
@@ -1098,6 +1106,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
             (raw_line=="capturing trace... done"||raw_line=="TRACE:");
         if(recording) {
             if(!span_record||line_start-span_record->start>=span_bytes) {
+                seal_span();
                 span_record=&recording->spans.emplace_back();
                 span_record->start=line_start;span_record->first_line=physical_line;
                 span_record->first_end=previous_limit&&raw_line.find(ipa_clock_marker)!=std::string_view::npos?
@@ -1177,7 +1186,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                 const auto length=end-line_start;
                 if(length+sizeof(BlockIndex::SourceLine)>limit-span.source_bytes) {
                     span.read=true;
-                    std::vector<BlockIndex::Transition>().swap(span.transitions);
+                    pending_steps.clear();
                     std::vector<BlockIndex::SourceLine>().swap(span.source_lines);
                     return;
                 }
@@ -1226,13 +1235,13 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                                 (row.prev_state<=2?2:row.prev_state<=4?row.prev_state:0);
                             if(save) {
                                 auto& span=*span_record;
-                                if(span.transitions.empty())span.transition_base=row.timestamp_ns;
+                                if(pending_steps.empty())span.transition_base=row.timestamp_ns;
                                 // Text timestamps are normalized to whole microseconds.
                                 const auto delta=row.timestamp_ns-span.transition_base;
                                 if(prev>UINT32_MAX||next>UINT32_MAX||row.cpu>UINT8_MAX||delta<0||delta/1000>UINT32_MAX)
                                     keep=true;
                                 else {
-                                    auto& step=span.transitions.emplace_back();
+                                    auto& step=pending_steps.emplace_back();
                                     step.line=std::uint32_t(physical_line-span.first_line);
                                     step.cpu=std::uint32_t(row.cpu);
                                     step.state=sw?unsigned(state):unsigned(Step::wakeup);
@@ -1459,6 +1468,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
         if(line_end==size)break;
         line_start=line_end+1;++physical_line;
     }
+    seal_span();
     check_cancelled(control);
     std::map<I,std::string> names;
     std::map<I,I> processes;

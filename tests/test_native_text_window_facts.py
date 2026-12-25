@@ -246,7 +246,7 @@ def semantic(value):
 
 
 @pytest.mark.parametrize('container_names', [False, True], ids=['app', 'container'])
-@pytest.mark.parametrize('case', ['sparse', 'dense', 'bad-frequency', 'wide', 'ipa-boundary', 'long-gap', 'over-budget'])
+@pytest.mark.parametrize('case', ['sparse', 'dense', 'bad-frequency', 'wide', 'ipa-boundary', 'long-gap', 'over-budget', 'snapshot'])
 def test_block_gap_replays_scheduler_resources_and_integrity_in_source_order(tmp_path, container_names, case):
     from test_shared_working_prefetch import semantic_analysis
 
@@ -277,6 +277,13 @@ def test_block_gap_replays_scheduler_resources_and_integrity_in_source_order(tmp
         rows.append(b'worker-22 [65536] .... 0.001090: sched_waking: comm=worker pid=22 prio=90 target_cpu=0')
     if case == 'dense':
         rows.extend([prefix + b'0.001100: ' + frequency] * 32)
+    if case == 'snapshot':
+        # Cross both 16 KiB span and 256 KiB compressed block boundaries.
+        # A resource-dense middle span must discard only its own transitions.
+        wake = prefix + b'0.001100: sched_waking: comm=worker pid=300 prio=120 target_cpu=0'
+        rows.extend([wake] * 1600)
+        rows.extend([prefix + b'0.001100: ' + frequency] * 40)
+        rows.extend([wake] * 1600)
     if case == 'long-gap':
         value['manifest']['config']['budgets']['max_record_bytes']=131072
     if case in ('ipa-boundary', 'long-gap', 'over-budget'):
@@ -292,7 +299,9 @@ def test_block_gap_replays_scheduler_resources_and_integrity_in_source_order(tmp
     buffer = ctypes.create_string_buffer(data, len(data))
     expected = semantic_analysis(native_unit.execute(value, window_inputs=[buffer]))
     with path.open('rb', buffering=0) as stream:
-        inputs = native_unit.ConsumableInputs([native_unit.BlockInput(stream, len(data))])
+        source = (native_unit.Snapshot(stream, len(data), lambda: None) if case == 'snapshot'
+                  else native_unit.BlockInput(stream, len(data)))
+        inputs = native_unit.ConsumableInputs([source])
         actual = semantic_analysis(native_unit.execute(value, window_inputs=inputs))
         assert not inputs
     assert actual == expected
