@@ -13947,7 +13947,9 @@ frame_duration_features 对鸿蒙有效上报记录 matching_start_ns、matching
 ## Linux 在线更新契约
 
 工作台侧栏的版本格式为 `v0.1.YYYYMMDD · <Git 前 8 位>`。源码包构建时记录 UTC 日期和
-工作台 Git 提交，直接从 Git 安装时在生成候选版本时记录。候选将这组信息封存到
+工作台 Git 提交，直接从 Git 安装时在生成候选版本时记录。通过 `git archive` 导出的
+源码 ZIP 或 tar 由 `export-subst` 在 `ui_assets.py` 中写入源提交号和提交时间。
+解压后构建使用原提交号和本次构建的 UTC 日期，无法检测解压后的本地改动。候选将这组信息封存到
 `interpreter.json` 的 `workbench_build`。服务通过已登录的 `/capabilities` 在 `versions`
 返回 `workbench`、`workbench_revision`、`workbench_dirty` 和 `workbench_date_source`。
 探针回读这四项，结果与构建时记录不符则拒绝发布。未提交修改显示 `-dirty`，没有 Git 证据

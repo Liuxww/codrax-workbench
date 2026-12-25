@@ -38,6 +38,42 @@ def test_workbench_build_follows_git_and_stays_with_sealed_release(tmp_path):
     assert workbench_version(new)!=expected
 
 
+def test_extracted_source_zip_seals_archive_commit(tmp_path,monkeypatch):
+    import runpy
+    import zipfile
+    from datetime import datetime, timezone
+    from perfsage.workbench.ui_assets import workbench_version
+
+    root=Path(__file__).resolve().parents[1]
+    checkout=tmp_path/'checkout'
+    ui=Path('src/perfsage/workbench/ui_assets.py')
+    (checkout/ui.parent).mkdir(parents=True)
+    for path in (Path('.gitattributes'),ui):
+        (checkout/path).write_bytes((root/path).read_bytes())
+    def git(*args):
+        return subprocess.check_output(['git','-C',str(checkout),*args],text=True).strip()
+    git('init','-q')
+    git('add','.')
+    git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','archive')
+    revision=git('rev-parse','HEAD')
+    archive=tmp_path/'source.zip'
+    git('archive','--format=zip','-o',str(archive),'HEAD')
+    project,*_=installation(tmp_path)
+    with zipfile.ZipFile(archive) as source:
+        source.extractall(project)
+    assert not (project/'.git').exists()
+    read_version=runpy.run_path(str(project/ui))['workbench_version']
+    assert read_version(project)['workbench_revision']==revision
+    # Run the updater from the extracted source, as on a server without Git.
+    monkeypatch.setattr(release,'__file__',str(project/'deploy/workbench-linux/release_runtime.py'))
+    stage=tmp_path/'from-zip'
+    stage.mkdir()
+    deployed,_=release.prepare_release(project,stage,commands([]))
+    day=datetime.now(timezone.utc).strftime('%Y%m%d')
+    assert workbench_version(deployed)==dict(workbench='0.1.'+day,workbench_revision=revision,
+                                             workbench_dirty=False,workbench_date_source='build')
+
+
 def test_release_rejects_wrong_workbench_version(tmp_path):
     project, *_ = installation(tmp_path)
     (tmp_path/'wrong').mkdir()

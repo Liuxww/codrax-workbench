@@ -130,6 +130,10 @@ tail -f runtime/logs/service.log
 更新代码，请仅在受信任的管理员可写入源码和部署脚本的目录启用。依赖仍使用现有 pip 配置，
 离线环境请配置下文的 wheelhouse。
 
+如需在侧栏显示提交号，可从 Git 工作树构建 Linux 发布包，或用 `git archive --format=zip -o ../workbench.zip HEAD`
+导出包含版本标记的源码。解压后无需安装 Git。侧栏显示源提交号和本次构建的 UTC 日期，
+无法识别解压后手动修改的文件。旧源码包如果没有提交标记或发布回执，仍会显示“Git 未知”。
+
 首次启用请确认没有运行或排队任务，在项目根目录执行
 
 ```bash

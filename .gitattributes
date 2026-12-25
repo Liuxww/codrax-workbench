@@ -1,5 +1,8 @@
 native/boost/** -text
 
+# Keep the source commit available after a ZIP or tar archive is extracted.
+/src/perfsage/workbench/ui_assets.py export-subst
+
 # Keep development artifacts in Git, but omit them from source archives.
 /docs/architecture-v1/*.png export-ignore
 /docs/agent-tasks export-ignore

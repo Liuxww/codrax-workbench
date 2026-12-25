@@ -16,6 +16,7 @@ def workbench_version(root, *, building=False):
     date = datetime.now(timezone.utc) if building else None
     origin = 'build'
     revision = None
+    timestamp = None
     dirty = False
     receipt = root / 'release.json'
     if (root / '.git').exists():
@@ -31,9 +32,9 @@ def workbench_version(root, *, building=False):
             pass
         else:
             revision, timestamp = commit.decode('ascii').split()
-            if not building:
-                date = datetime.fromtimestamp(int(timestamp), timezone.utc)
-                origin = 'commit'
+    elif archived := re.fullmatch(r'([0-9a-f]{40}) (\d+)', '$Format:%H %ct$'):
+        # git archive expands the placeholder before the checkout is lost.
+        revision, timestamp = archived.groups()
     elif receipt.is_file():
         data = json.loads(receipt.read_text(encoding='utf-8'))
         if data.get('schema') == 'perfsage-linux-http-bundle/1' and 'workbench_build' in data:
@@ -45,6 +46,9 @@ def workbench_version(root, *, building=False):
         if not building and revision:
             date = datetime.fromtimestamp(receipt.stat().st_mtime, timezone.utc)
             origin = 'receipt'
+    if not building and timestamp:
+        date = datetime.fromtimestamp(int(timestamp), timezone.utc)
+        origin = 'commit'
     return dict(workbench='0.1.' + date.strftime('%Y%m%d') if date else 'dev',
                 workbench_revision=revision, workbench_dirty=dirty, workbench_date_source=origin)
 

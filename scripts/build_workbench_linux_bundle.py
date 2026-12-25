@@ -17,7 +17,7 @@ def build(wheel,output):
     wheel=Path(wheel) if wheel else None
     directory=ROOT/'deploy'/'workbench-linux'
     timer_units=('perfsage-update@.service','perfsage-update@.timer')
-    filenames=('install.sh','start.py','update.py','migrate.py','source_runtime.py','native_deployment.py',
+    filenames=('install.sh','start.py','update.py','online_update.py','migrate.py','source_runtime.py','native_deployment.py',
                'release_runtime.py','release_probe.py','release_probe_service.py','install_mcp.py','diagnose_upload.py',
                'acceptance-sys.json','online_update.py',*timer_units,
                'retired-source.json','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
