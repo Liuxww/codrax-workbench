@@ -7,6 +7,33 @@ def row(identity,side,operation,count=1,app='App',case='Case'):
                 scope=dict(application=app,test_case_name=case,operation_name=operation))
 
 
+@pytest.mark.parametrize('platform',['harmony','guest','aosp'])
+def test_only_counted_operations_receive_comparison_evidence(monkeypatch,platform):
+    from perfsage.vnext import operation_behavior_report
+    seen=[]
+    def observe(lanes):
+        seen.append(lanes[0]['app_name'])
+        return []
+    monkeypatch.setattr(operation_behavior_report,'drawing_observations',observe)
+    def lane(app):
+        return dict(app_name=app,test_scene_name='Case',atom_scene_operation='Open',platform=platform)
+    apps=['nputmethod.anco','New','Improved','Tied']
+    records=[row('a','target','Open',app='New'),row('b','baseline','Open',app='Improved'),
+             row('c','target','Open',app='Tied'),row('d','baseline','Open',app='Tied')]
+    lanes=[lane(app) for app in apps]
+    comparison=projection.operation_comparison(records,2,2,alignment=lanes)
+    assert comparison['count_comparison_available']
+    assert [(r['app_name'],r['target_count'],r['baseline_count']) for r in comparison['rows']]==[
+        ('New',1,0),('Tied',1,1),('Improved',0,1)]
+    assert seen==['New','Improved','Tied']
+    assert lanes==[lane(app) for app in apps]
+    seen.clear()
+    assert projection.operation_comparison([],0,0,alignment=lanes)['rows']==[]
+    assert not seen
+    single=projection.operation_comparison([],0,0,alignment=lanes[:1],has_baseline=False)
+    assert single['rows'][0]['operation_alignment']==lanes[:1]
+
+
 def test_alignment_comm_group_preserves_sources_and_collisions():
     tail='example.package'
     app='org.'+tail

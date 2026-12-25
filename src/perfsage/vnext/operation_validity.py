@@ -20,15 +20,10 @@ def attach_screen(comparison,reviews,records=()):
         target=aliases.get(target,target)
         item['frame_refs']=[r['observation_id'] for r in targets.get((t['source_id'],target),())
                             if t['start_ns']<=r['start_ns']<r['end_ns']<=t['end_ns']]
-        for key in dict.fromkeys((target,aliases.get(baseline,baseline))):
-            if key not in index:
-                if not comparison.get('count_comparison_available'):
-                    comparison.setdefault('unassigned_execution_alerts',[]).append(item)
-                    continue
-                row=dict(app_name=key[0],test_scene_name=key[1],atom_scene_operation=key[2],
-                         target_count=0,baseline_count=0,frame_count_delta=0)
-                comparison['rows'].append(row)
-                index[key]=row
+        matched=index.keys() & {target,aliases.get(baseline,baseline)}
+        if not matched:
+            comparison.setdefault('unassigned_execution_alerts',[]).append(item)
+        for key in matched:
             index[key].setdefault('execution_alerts',[]).append(item)
 
 

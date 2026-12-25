@@ -873,6 +873,8 @@ def reviewed_version(summary,composition):
                  editor_receipt=receipt,finding_ir=composition['finding_ir'])
     if composition.get('version_agent'):
         summary.update(version_agent=composition['version_agent'],transport='langgraph-version-review/1')
+        if composition['version_agent'].get('audit',{}).get('excluded_issues'):
+            summary['synthesis_status']='partial'
     return summary
 
 

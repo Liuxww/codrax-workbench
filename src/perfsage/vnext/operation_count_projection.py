@@ -20,7 +20,7 @@ def operation_key(row,aliases=None):
 
 
 def operation_comparison(records, target_total, baseline_total, *, complete=True, threshold_counts=(), executions=None,
-                         alignment=(),application_keys=()):
+                         alignment=(),application_keys=(),has_baseline=True):
     groups={};identities={};encoded=[];excluded={}
     executions=executions or {}
     unbound={};contexts={}
@@ -48,6 +48,8 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
             unbound.setdefault((group,event),context)
         encoded.append((group,event,count if side=='target' else 0,
                         count if side=='baseline' else 0,count if side=='target' else -count))
+    if has_baseline and not groups and not excluded:
+        return dict(status='available',rows=[],count_comparison_available=complete and target_total==baseline_total==0)
     # Reconcile distinct keys once, before projecting counts. The native port
     # never receives event arrays, cards or the underlying trace.
     alignment=list(alignment)
@@ -82,22 +84,7 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
         encoded=[item for item in encoded if item[0] not in excluded_groups]
     if not encoded and gaps:
         return dict(unavailable,count_exclusions=gaps)
-    aligned={}
-    seen={}
-    for lane in alignment:
-        original=lane['app_name'],lane['test_scene_name'],lane['atom_scene_operation']
-        key=aliases.get(original,original)
-        if not all(key) or key in excluded or (key in ambiguous and key not in groups):continue
-        if key!=original:lane=dict(lane,app_name=key[0])
-        # Compare payloads only on repeated clocks. A different peer, time,
-        # stage or thread is evidence worth keeping.
-        clock=tuple((lane.get(side) or {}).get(field) for side in ('target','baseline')
-                    for field in ('source_id','thread_id','start_ns','end_ns'))
-        bucket=seen.setdefault((key,lane.get('execution_id'),lane.get('operation_ordinal'),clock),[])
-        if lane in bucket:continue
-        bucket.append(lane)
-        aligned.setdefault(key,[]).append(lane)
-    if not encoded and not aligned:
+    if not encoded and not alignment:
         return dict(status='available',rows=[],count_comparison_available=complete and target_total==baseline_total==0)
     values=project_counts(encoded,len(groups),1) if encoded else ()
     if values is None:return unavailable
@@ -130,12 +117,28 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
                              target_count=target,baseline_count=baseline,frame_count_delta=delta))
             if index in breakdown:
                 rows[-1]['unbound_executions']=breakdown[index]
-    for row in rows:
-        key=row['app_name'],row['test_scene_name'],row['atom_scene_operation']
-        if key in aligned:row['operation_alignment']=aligned.pop(key)
-    for (app,scene,name),lanes in aligned.items():
-        rows.append(dict(app_name=app,test_scene_name=scene,atom_scene_operation=name,target_count=0,
-                         baseline_count=0,frame_count_delta=0,operation_alignment=lanes))
+    # Only native counts admit comparison rows. Alignment is evidence for those
+    # rows, including normal captures on the opposite side of a detected jank.
+    admitted={(r['app_name'],r['test_scene_name'],r['atom_scene_operation']):r for r in rows}
+    seen={}
+    for lane in alignment:
+        original=lane['app_name'],lane['test_scene_name'],lane['atom_scene_operation']
+        key=aliases.get(original,original)
+        row=admitted.get(key)
+        if row is None:
+            if has_baseline or not all(key) or key in excluded or key in ambiguous:continue
+            row=admitted[key]=dict(app_name=key[0],test_scene_name=key[1],atom_scene_operation=key[2],
+                                   target_count=0,baseline_count=0,frame_count_delta=0)
+            rows.append(row)
+        if key!=original:lane=dict(lane,app_name=key[0])
+        # Compare payloads only on repeated clocks. A different peer, time,
+        # stage or thread is evidence worth keeping.
+        clock=tuple((lane.get(side) or {}).get(field) for side in ('target','baseline')
+                    for field in ('source_id','thread_id','start_ns','end_ns'))
+        bucket=seen.setdefault((key,lane.get('execution_id'),lane.get('operation_ordinal'),clock),[])
+        if lane in bucket:continue
+        bucket.append(lane)
+        row.setdefault('operation_alignment',[]).append(lane)
     from .operation_behavior_report import drawing_observations
     observed={}
     for original,canonical in aliases.items():
@@ -151,14 +154,14 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
                            for i,r in enumerate(rows)],1,0)
     if totals is None:return unavailable
     available=complete and not gaps and int(totals[0])==target_total and int(totals[1])==baseline_total
-    _attach_threshold_counts(rows, threshold_counts, aliases)
+    _attach_threshold_counts(admitted, threshold_counts, aliases)
     rows.sort(key=lambda r:(-r['frame_count_delta'],r['baseline_count'],r['app_name'],r['test_scene_name'],r['atom_scene_operation']))
     result=dict(status='available',rows=rows,count_comparison_available=bool(available))
     if gaps:result['count_exclusions']=gaps
     return result
 
 
-def _attach_threshold_counts(rows, counts, aliases):
+def _attach_threshold_counts(admitted, counts, aliases):
     groups={}
     near_frames={}
     definitions={}
@@ -167,6 +170,7 @@ def _attach_threshold_counts(rows, counts, aliases):
         side=receipt['side']
         key=operation_key({'scope':receipt})
         key=aliases.get(key,key)
+        if key not in admitted:continue
         detector=receipt.get('detector','radar_count')
         near_frames.setdefault(key,[]).extend(dict(frame,side=side) for frame in receipt.get('near_normal_frames',()))
         threshold=receipt['threshold']
@@ -181,8 +185,7 @@ def _attach_threshold_counts(rows, counts, aliases):
     values=project_counts(encoded,len(groups)*3,0)
     if values is None:
         return
-    for row in rows:
-        key=(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])
+    for key,row in admitted.items():
         if near_frames.get(key):
             row['near_normal_frames']=near_frames[key]
         bands=[]

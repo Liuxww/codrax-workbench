@@ -364,7 +364,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const hasBaseline=Boolean(REPORT_DATA.report_layout?.has_baseline);
     const legacyAgent=row=>!hasBaseline&&row?.operation_evidence?.schema==='single-version-summary/1'
       &&row.operation_evidence.summary_html ? null : row?.agent_analysis;
-    const allRows=[...(comparison.rows||[])];
+    const operations=comparison.rows||[];
+    const allRows=operations.filter(row=>!hasBaseline||comparison.count_comparison_available===false||
+      row.target_count!==0||row.baseline_count!==0||row.frame_count_delta==null);
     let rows=allRows;
     body.addEventListener('click',event=>{
       const trigger=event.target.closest('[data-replay-row]');
@@ -1315,10 +1317,12 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         const operation=operationCell(row,hasBaseline,link);
         if(!hasBaseline)return `<tr><td>${esc(row.app_name)}</td><td>${caseName}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${analysis}</td></tr>`;
         return `<tr><td>${esc(row.app_name)}</td><td>${caseName}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
-      }).join('')||`<tr><td colspan="${hasBaseline?7:5}">暂无操作记录</td></tr>`;
+      }).join('')||`<tr><td colspan="${hasBaseline?7:5}">${operations.length?'两侧均无丢帧':'暂无操作记录'}</td></tr>`;
       const totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
       const filter=supplementalRows.length?`<button type="button" class="pager-btn" data-operation-page="supplemental" aria-pressed="${rows===supplementalRows}">${rows===allRows?'只看补充分析（'+supplementalRows.length+'）':'返回全部操作'}</button>`:'';
       pager.innerHTML=`${filter}<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
+      if(hasBaseline&&comparison.count_comparison_available===false)
+        pager.innerHTML+='<span class="muted">仅统计已记录的丢帧，不代表完整版本变化</span>';
       if(supplementalRows.length)pager.querySelector('[data-operation-page="supplemental"]').addEventListener('click',()=>{
         if(rows===allRows){allPage=page;rows=supplementalRows;page=1;}
         else{rows=allRows;page=allPage;}

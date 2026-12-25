@@ -421,7 +421,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     data['overview']['operation_execution_coverage']=coverage
                 profiles=[r for r in operation_profiles if platform is None or r['report_platform']==platform]
                 comparison=data['overview']['operation_comparison']=operation_comparison(
-                    by_id.values(),target,baseline,executions=executions,
+                    by_id.values(),target,baseline,executions=executions,has_baseline=has_baseline,
                     application_keys=((r['app_name'],r['test_scene_name'],r['atom_scene_operation']) for r in profiles),
                     alignment=(lane for lane in operation_alignment if platform is None or lane['platform']==platform),
                     complete=not excluded and
@@ -431,7 +431,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                                       if platform is None or row['report_platform']==platform))
                 if manifest['config'].get('workbench_agent_policy') or manifest['config'].get('analysis_intent_id'):
                     data['overview']['version_problem_groups']=version_problem_groups(problem_index,by_id,comparison)
-                if profiles:
+                active={(r['app_name'],r['test_scene_name'],r['atom_scene_operation']) for r in comparison['rows']}
+                if profiles and active:
                     from .operation_validity import attach_screen
                     from perfsage import native_unit
                     permit=compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission else nullcontext()
@@ -439,7 +440,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         screen=native_unit.execute(dict(schema='native-operation-screen-request/1',
                             records=profiles),cancelled=cancelled)
                     attach_screen(comparison,screen['reviews'],by_id.values())
-                if startup_states:
+                if startup_states and active:
                     progress.observe(dict(phase='startup_state_comparison'))
                     from perfsage import native_unit
                     aliases=application_aliases(comparison)
@@ -453,7 +454,9 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         key=(state['application'],case,name)
                         if key in aliases:
                             state=dict(state,application=aliases[key][0])
+                        if (state['application'],case,name) not in active:continue
                         states_for_report.append(state)
+                    if not states_for_report:return data
                     permit=compute_admission.acquire(1,lambda:check_cancelled(cancelled)) if compute_admission else nullcontext()
                     with permit:
                         startup=native_unit.execute(dict(schema='native-startup-state-comparison-request/1',
@@ -739,6 +742,7 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
         totals=data['overview']['version_comparison']
         data['overview']=dict(data['overview'],operation_comparison=operation_comparison(
             reader.iter_findings(),totals['target_frame_count'],totals['baseline_frame_count'],executions=executions,
+            has_baseline=data['report_layout'].get('has_baseline',False),
             complete=meta.get('status')=='succeeded' and totals.get('count_comparison_available',True)))
     if frame_scan.candidates:
         data['frame']['candidate_details']=frame_scan.candidate_details(reader,meta.get('sources') or [])

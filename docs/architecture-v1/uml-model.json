@@ -3332,6 +3332,8 @@
         "planning_pages covers the full index and prior findings. review_id separates findings sharing evidence. decision_pages records post-draft reads and dispositions by decision_key",
         "decision_scopes and decision_pages share lead evidence scope and sides. audit.side_conflicts records inconsistent reasons",
         "reconcile preserves issue priorities and bindings. overview_sources allows joint text and source edits only from inspected issue citations across operations and cases",
+        "audit.quantity_review checks rewritten values against each issue's final refs. Only inspected pairs from the same operation and target observation may supplement citations. excluded_issues records original positions and returns affected decisions to unresolved for partial publication",
+        "operation_comparison uses native project_counts membership for comparisons. Drawing alignment, threshold counts and execution screening enrich counted operations only. Unmatched reviews remain in unassigned_execution_alerts.",
         "Candidate.cpu_example projects a fully covered point pair and its saved frame_scope when known. preserve retains supported measurements and both quoted CPU sides during local text repair",
         "comparable_cases and comparable_operations group reconciled physical frames without attributing net change to causes",
         "operation_radar_work.crossing_differences shares signed before-callback pairs with operation analysis; review_bindings are distinct from published citations",

@@ -364,8 +364,75 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
                        unresolved=unresolved,dispositions=list(decisions.values())))
         return dict(answer=result)
 
+    from .operation_summary import _finding_issues, _quantities, unbound_quantities, version_repair_values
+
+    async def review_quantities(answer,seen,operations,applied):
+        run=answer['_version_run']
+        # A rewritten issue can drop a citation or introduce an unsupported amount
+        # after the first field review. Check the actual publication text once.
+        quantity_edits={}
+        for i,item in enumerate(answer['items'],1):
+            if f'{i}.issue' not in applied:
+                continue
+            refs=item['refs']
+            bound=[seen[r] for r in refs]
+            frames={(f['operation'],f['observation_id']) for f in bound
+                    if f.get('side')=='target' and f.get('observation_id')}
+            for field in ('title','text','reason','limit'):
+                value=item.get(field)
+                if not isinstance(value,str):
+                    continue
+                missing=unbound_quantities(value,bound,None if field=='text' else operations,version=True)
+                if not missing:
+                    continue
+                # Only inspected evidence for the same operation and target observation
+                # is eligible. A matching number never creates a citation by itself.
+                candidates=[r for r,f in seen.items() if r not in refs and f.get('scope')=='paired_frame'
+                            and (f['operation'],f.get('target_frame')) in frames
+                            and not unbound_quantities(value,[*bound,f],version=True)]
+                quantity_edits[f'{i}.{field}']=dict(original=value,refs=refs,candidates=candidates,
+                    unsupported=sorted(missing),preserve=version_repair_values(value,bound,missing)[0])
+        if not quantity_edits:
+            return set()
+        run['model_turns']+=1
+        review=run['audit']['quantity_review']=dict(requested=list(quantity_edits),applied=[])
+        try:
+            fixes=await ask('只修正 quantity_edits 中的字段。依据各自 refs 核对场景、机制、统计口径与数值。'
+                '仅当 candidates 中同操作同帧证据确实支持原判断时才可用 add_refs 追加编号，数值相同不够。'
+                '否则删除无依据的数字和推论，保留 preserve 中的已核实量值。不得新增判断。'
+                '按原字段名返回 JSON，每项格式为 {"text":"修订后的完整短句","add_refs":[]}。',
+                quantity_edits=quantity_edits,
+                facts={r:seen[r] for edit in quantity_edits.values() for r in edit['refs']+edit['candidates']})
+        except Exception as error:
+            if (not isinstance(error,(InvalidSummaryResponse,json.JSONDecodeError))
+                    and not transient_model_error(error) and getattr(error,'status_code',None)!=402):
+                raise
+            check()
+            review['error']=type(error).__name__
+            fixes={}
+        for key,edit in quantity_edits.items():
+            position,field=key.split('.')
+            item=answer['items'][int(position)-1]
+            fix=fixes.get(key)
+            if not isinstance(fix,dict):
+                continue
+            text=fix.get('text')
+            extra=fix.get('add_refs',[])
+            if not (isinstance(text,str) and text.strip() and len(text)<=190 and isinstance(extra,list)
+                    and all(r in edit['candidates'] for r in extra)):
+                continue
+            refs=list(dict.fromkeys(item['refs']+extra))
+            bound=[seen[r] for r in refs]
+            if (len(refs)>5 or unbound_quantities(text,bound,None if field=='text' else operations,version=True)
+                    or not _quantities(' '.join(edit['preserve']))<=_quantities(text)
+                    or field=='text' and version_repair_values(text,bound,set())[1]):
+                continue
+            item[field]=text.strip()
+            item['refs']=refs
+            review['applied'].append(key)
+        return set(quantity_edits)-set(review['applied'])
+
     async def reconcile(state):
-        from .operation_summary import _finding_issues, _quantities, unbound_quantities, version_repair_values
         answer=state['answer']
         run=answer['_version_run']
         if run['audit']['decision_error']:
@@ -531,13 +598,34 @@ faster_total 只表示该范围内变快样本的累计差，不能替代整组�
                     item['overview_refs']=refs
                     receipt['overview_sources']['after']=refs
                 receipt['applied'].append(key)
+        # Never renumber a disposition onto a different finding. Unverified
+        # findings stay in the audit, outside the published evidence bindings.
+        failed={key for key,edit in edits.items() if edit.get('unsupported') and key not in receipt['applied']}
+        failed.update(await review_quantities(answer,seen,operations,receipt['applied']))
+        excluded={int(key.split('.')[0]) for key in failed}
         if merged and all(f'{i}.issue' in receipt['applied'] for i in set(merged.values())):
-            kept={i:item for i,item in enumerate(answer['items'],1) if merged.get(i,i)==i}
-            positions={old:new for new,old in enumerate(kept,1)}
-            for decision in run['audit']['dispositions']:
-                if old:=decision['issue']:
-                    decision['issue']=positions[merged.get(old,old)]
             receipt['merged_into']=merged
+        else:
+            merged={}
+        if excluded and 0 not in excluded and any(merged.get(i,i) not in excluded for i in range(1,len(answer['items'])+1)):
+            receipt['excluded_fields']=sorted(failed)
+            run['audit']['excluded_issues']=sorted(excluded)
+        else:
+            excluded=set()
+        if merged or excluded:
+            kept={i:item for i,item in enumerate(answer['items'],1) if merged.get(i,i)==i and i not in excluded}
+            positions={old:new for new,old in enumerate(kept,1)}
+            retained=[]
+            for decision in run['audit']['dispositions']:
+                old=decision['issue']
+                index=merged.get(old,old)
+                if index in excluded:
+                    run['audit']['unresolved'].append(decision['decision_key'])
+                    continue
+                if old:
+                    decision['issue']=positions[index]
+                retained.append(decision)
+            run['audit']['dispositions']=retained
             answer['items']=list(kept.values())
         return dict(answer=answer)
 

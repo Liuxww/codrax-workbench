@@ -130,12 +130,20 @@ def test_baseline_inventory_excludes_matched_jank_references(tmp_path):
     assert [item['frame_key'] for item in shown['frame']['items']]==['target']
 
 
-def test_reopening_saved_report_repairs_incomplete_baseline_root_distribution(tmp_path,monkeypatch):
+@pytest.mark.parametrize('target_label,expected',[
+    ('shared',[('shared',1,110,100),('baseline only',0,20,0),('原因待确认',0,10,0)]),
+    ('cause target',[('cause target',1,0,100),('shared',0,110,0),('baseline only',0,20,0),
+                     ('原因待确认',0,10,0)]),
+],ids=['shared-first-cause','stale-overview-title'])
+def test_reopening_saved_report_repairs_incomplete_baseline_root_distribution(tmp_path,monkeypatch,target_label,expected):
     from perfsage import native_unit
     source=data()
     source['overview']['root_cause_distribution']=[dict(root_cause='shared',affected_frames=1,
         total_frame_ratio=100,baseline_count=110,aggregation_basis='displayed_first_conclusion')]
     source['overview']['version_comparison']['baseline_frame_count']=140
+    # The saved overview may have grouped the target under a stale title.
+    target=card('target')
+    target['target']['analysis_results'][0]['root_cause']=target_label
     rows=[]
     for index,label in enumerate(['shared']*110+['baseline only']*20+[None]*10):
         identity='baseline-'+str(index);page=card(identity)
@@ -144,17 +152,19 @@ def test_reopening_saved_report_repairs_incomplete_baseline_root_distribution(tm
     value=dict(frame_card_schema=SCHEMA,report_layout=source['report_layout'],overview=source['overview'],
         frame_page_overview=source['frame']['overview'],baseline_frame_cards_available=True,
         findings=[dict(observation_id='target',side='target',metric_kind='jank',count=1,
-            frame_card=card('target'))]+rows)
+            frame_card=target)]+rows)
     path=tmp_path/'analysis.json';write_result(path,value)
+    saved=path.read_bytes()
     def forbidden(*a,**kw):raise AssertionError('reopening a saved report must not reanalyse Trace')
     monkeypatch.setattr(native_unit,'execute',forbidden)
     shown=payload(''.join(render_chunks(path)))
     roots=shown['overview']['root_cause_distribution']
     assert sum(row['baseline_count'] for row in roots)==len(shown['frame']['baseline_items'])==140
-    assert {row['root_cause']:row['baseline_count'] for row in roots}=={
-        'shared':110,'baseline only':20,'原因待确认':10}
+    assert shown['overview']['root_cause_distribution_basis']=='single_frame_first_conclusion'
+    assert [(r['root_cause'],r['affected_frames'],r['baseline_count'],r['total_frame_ratio'])
+            for r in roots]==expected
     assert sum(row['affected_frames'] for row in roots)==1
-    assert source['overview']['root_cause_distribution'][0]['baseline_count']==110
+    assert path.read_bytes()==saved
 
 
 @pytest.mark.parametrize('platform',['harmony','guest','aosp'])

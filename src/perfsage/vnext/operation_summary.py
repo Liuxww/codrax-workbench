@@ -4590,7 +4590,11 @@ preanalysis_root.target.affected 是涉及帧数，recorded_impact 是该项记�
                     valid.append(decision)
             audit['dispositions']=valid
             edits=audit.get('field_review',{})
-            rejected = [key for key in edits.get('requested',[]) if key not in edits['applied']]
+            rejected = [key for key in edits.get('requested',[]) if key not in edits['applied']
+                        and key not in edits.get('excluded_fields',())]
+            if excluded:=audit.get('excluded_issues'):
+                result['validation_warning']=' | '.join(filter(None,[result.get('validation_warning'),
+                    f'{len(excluded)} version findings excluded for unsupported quantities']))
             if rejected:
                 result['evidence_error'] = result['validation_warning'] = ' | '.join(filter(None, [
                     result.get('validation_warning'), 'version evidence review unresolved: '+', '.join(rejected)]))

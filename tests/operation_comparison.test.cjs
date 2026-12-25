@@ -42,6 +42,25 @@ function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[
  return {body,pager,dialog,answer,title,close,returnButton,restoreMessages,focused,focusedCards,focusedSides,clickFrameLink,showPage:context.showPage,message(data,source=answer.contentWindow){messages.message({data,source});},open(index){events.click({target:{closest(){return {dataset:{operationAnalysis:String(index)}};}}});},click(action){buttons['[data-operation-page="'+action+'"]']();}};
 }
 const rows=Array.from({length:12},(_,i)=>({app_name:'App',test_scene_name:'Case',atom_scene_operation:i===0?'<img src=x>':'Op'+i,target_count:20-i,baseline_count:8,frame_count_delta:12-i}));
+test('comparison omits confirmed zero pairs before pagination without losing ties, improvements or unavailable counts',()=>{
+ const zero={...rows[1],app_name:'nputmethod.anco',target_count:0,baseline_count:0,frame_count_delta:0};
+ const input=[zero,rows[1],{...zero,app_name:'持平',target_count:13,baseline_count:13},
+   {...zero,app_name:'改善',baseline_count:2,frame_count_delta:-2},
+   {...zero,app_name:'新增',target_count:2,frame_count_delta:2},
+   {...zero,app_name:'数量未知',baseline_count:null,frame_count_delta:null}];
+ const table=fixture(input);
+ assert.match(table.pager.innerHTML,/共 5 项.*1 \/ 1/);
+ assert.doesNotMatch(table.body.innerHTML,/nputmethod/);
+ assert.match(table.body.innerHTML,/新增.*持平.*改善.*数量未知/);
+ assert.equal(input.length,6);
+ assert.equal(input[0],zero);
+ assert.match(fixture([zero]).body.innerHTML,/两侧均无丢帧/);
+ const incomplete=fixture([zero],false);
+ assert.match(incomplete.body.innerHTML,/nputmethod/);
+ assert.match(incomplete.pager.innerHTML,/不代表完整版本变化/);
+ assert.doesNotMatch(table.pager.innerHTML,/不代表完整版本变化/);
+ assert.match(fixture([zero],true,false).body.innerHTML,/nputmethod/);
+});
 test('supplemental analyses are reachable without changing the original operation order',()=>{
  const table=fixture(rows.map((row,index)=>index===10||index===6?{...row,supplemental_analysis:true,
    agent_analysis:{status:'succeeded',html:'<p>已完成 '+index+'</p>'}}:row));

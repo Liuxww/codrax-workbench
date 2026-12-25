@@ -79,6 +79,10 @@ def test_behavior_review_without_jank_growth_keeps_counts(platform,delta):
             atom_scene_operation=t['atom_scene_operation'],target_count=max(0,delta),baseline_count=max(0,-delta),
             frame_count_delta=delta))
     attach_screen(comparison,alerts)
+    if not delta:
+        assert not comparison['rows'] and comparison['unassigned_execution_alerts']==alerts
+        assert not select(dict(operation_comparison=comparison))
+        return
     [row]=select(dict(operation_comparison=comparison))
     assert row['frame_count_delta']==delta
     assert row['execution_alerts'][0]['status']=='needs_review'
@@ -142,16 +146,19 @@ def test_shared_wrong_application_requires_independent_name_and_two_actual_captu
 
 def test_alert_reaches_model_report_and_exact_frame_without_network():
     from perfsage.reporting import _project_codrax_reports
+    from perfsage.vnext.operation_count_projection import operation_comparison
     from perfsage.vnext.operation_summary import inspect_operation_summary
     from perfsage.vnext.version_summary import _scope_html
     t,b=profile('target'),profile('baseline')
     t['first_5s']=dict(t['whole'],markers_per_mille={},length_p50_ns=3_000_000)
     b['first_5s']=b['whole']
-    c=dict(rows=[],count_comparison_available=True,status='available')
     scope=dict(application=t['app_name'],test_case_name=t['test_scene_name'],operation_name=t['atom_scene_operation'])
     frame=dict(scope=scope,source_id='target',side='target',metric_kind='jank',start_ns=1,end_ns=10,observation_id='i')
-    attach_screen(c,screen(t,b),[frame,dict(frame,source_id='other',observation_id='j')])
+    frames=[frame,dict(frame,source_id='other',observation_id='j')]
+    c=operation_comparison(frames,2,0)
+    attach_screen(c,screen(t,b),frames)
     [row]=c['rows']
+    assert (row['target_count'],row['baseline_count'])==(2,0)
     row['operation_evidence']=dict(summary_html='<p>保存的单侧现象</p>')
     prepared=inspect_operation_summary(row,dict(endpoints=[dict(model='fixture',url='https://offline.invalid')]),
         lambda:None,has_baseline=True,investigation=None)

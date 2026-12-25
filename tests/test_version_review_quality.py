@@ -136,6 +136,65 @@ def test_version_group_repair_rebinds_review_decisions(monkeypatch):
     assert [d['issue'] for d in result['version_agent']['audit']['dispositions']]==[1,2]
 
 
+@pytest.mark.parametrize('mode',['rebind','rewrite','wrong_frame','unrepaired','timeout','all_invalid'])
+def test_version_checks_quantities_after_merging_and_keeps_other_findings(monkeypatch,mode):
+    facts={
+        'F55':dict(operation='销毁后启动',kind='measurement',side='target',observation_id='frame-A',duration='105.760 ms'),
+        'F63':dict(operation='销毁后启动',kind='preanalysis_root',topic='wait',name='锁等待',duration='10.997 ms'),
+        'F70':dict(operation='重启后启动',kind='preanalysis_root',topic='wait',name='线程高负载',duration='19.757 ms'),
+        'F20':dict(operation='销毁后启动',kind='measurement',scope='paired_frame',target_frame='frame-A',difference='+37.927 ms'),
+        'F21':dict(operation='重启后启动',kind='measurement',scope='paired_frame',target_frame='frame-A',difference='+37.927 ms'),
+        'F22':dict(operation='销毁后启动',kind='measurement',scope='paired_frame',target_frame='other',difference='+37.927 ms'),
+        'F1':dict(operation='销毁后启动',kind='root',topic='load',name='测量'),
+    }
+    prior=[dict(operation='销毁后启动',findings=[
+        dict(decision_key='D1',review_id='wait',refs=['F63']),
+        dict(decision_key='D2',review_id='measure',refs=['F1'])])]
+    calls=[]
+    def answer(p):
+        if 'quantity_edits' in p:
+            calls.append(p)
+            assert set(p['facts'])=={'F55','F63','F70','F20'}
+            assert list(p['quantity_edits'])==['1.text']
+            if mode=='timeout':
+                raise TimeoutError('local correction timeout')
+            if mode=='rewrite':
+                return {'1.text':dict(text='销毁后启动出现锁等待。',add_refs=[])}
+            if mode in ('rebind','wrong_frame'):
+                return {'1.text':dict(text='销毁后启动阻塞贡献净增 37.927 ms。',
+                                    add_refs=['F20' if mode=='rebind' else 'F22'])}
+            return {}
+        if 'edits' in p:
+            return {'1.issue':dict(claim='mechanism',refs=['F63','F55','F70'],text='销毁后启动阻塞贡献净增 37.927 ms。')}
+        if 'draft' in p:
+            return dict(revised=None,decisions=[['D1',1,'阻塞'],['D2',0 if mode=='all_invalid' else 3,'测量']])
+        if 'facts' in p:
+            issues=[dict(priority='P1',title=title,text=title,reason='直接证据',claim='mechanism',refs=refs)
+                    for title,refs in [('锁等待',['F63','F55']),('线程高负载',['F70']),('测量负载',['F1'])]]
+            return dict(overview='不同启动场景的表现存在差异。',overview_refs=['F55','F70'],
+                        items=issues[:2] if mode=='all_invalid' else issues)
+        return dict(groups=[dict(question='启动',refs=list(facts))])
+    result=run_graph(monkeypatch,facts,prior,{},answer)
+    assert len(calls)==1
+    audit=result['version_agent']['audit']
+    if mode=='all_invalid':
+        assert '37.927 ms' in result['evidence_error']
+    elif mode in ('wrong_frame','unrepaired','timeout'):
+        from perfsage.vnext.version_summary import reviewed_version, reusable_version
+        assert not result.get('evidence_error') and result['validation_warning']
+        version=reviewed_version(dict(status='succeeded'),dict(result,html='已核实的测量结论',finding_ir={}))
+        assert version['synthesis_status']=='partial' and not reusable_version(version,None)
+        assert [i['text'] for i in result['items']]==['测量负载']
+        assert audit['unresolved']==['D1']
+        assert [(d['decision_key'],d['issue']) for d in audit['dispositions']]==[('D2',1)]
+        assert audit['excluded_issues']==[1]
+    else:
+        assert not result.get('validation_warning')
+        assert result['items'][1]['text']=='测量负载'
+        assert ('37.927' in result['items'][0]['text'])==(mode=='rebind')
+        assert ('F20' in result['items'][0]['refs'])==(mode=='rebind')
+
+
 def test_cpu_example_is_complete_without_secondary_series():
     from perfsage.vnext.version_summary import _saved_findings
     cpu=dict(identity='frame',frame_id=189272,candidates=[125439],basis='retain',

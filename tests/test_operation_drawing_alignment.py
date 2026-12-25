@@ -4,7 +4,7 @@ import pytest
 from perfsage import native_unit
 from perfsage.vnext.frame_card_records import prepare
 from perfsage.vnext.operation_count_projection import operation_comparison
-from perfsage.vnext.operation_behavior_report import render_behavior
+from perfsage.vnext.operation_behavior_report import drawing_observations, render_behavior
 from perfsage.vnext.operation_radar import align_operation_events
 from perfsage.vnext.operation_summary import _prepare_operation_summary
 from test_native_cleanup_matching_sync import execute, frame
@@ -145,14 +145,14 @@ def test_operation_alignment_without_target_jank(tmp_path,platform,case):
         assert lane['target']['missing']
         assert comparison['segments'][-1]['target'][1]<=5_100_000_000
     if case=='normal':
-        row,=operation_comparison([],0,0,alignment=lanes)['rows']
-        assert row['frame_count_delta']==0 and '120 帧' in row['drawing_observations'][0]
+        assert operation_comparison([],0,0,alignment=lanes)['rows']==[]
+        assert '120 帧' in next(iter(drawing_observations(lanes)))
         unrelated=dict(lane,target=dict(lane['target'],source_id='other-source'))
         assert not compare([unrelated])['segments']
         assert not compare([lane,lane])['segments']
 
 
-def test_drawing_alignment_reaches_summary_without_saved_jank(tmp_path):
+def test_saved_drawing_alignment_remains_reviewable_without_a_comparison_row(tmp_path):
     from types import SimpleNamespace
     from perfsage.vnext.operation_execution_flow import review_execution_flow
     def rows(start,base):
@@ -161,7 +161,12 @@ def test_drawing_alignment_reaches_summary_without_saved_jank(tmp_path):
     result=execute(tmp_path,rows(6.1,200),rows(1.1,400),frame_cards=True,selected_platform='aosp',
                    application_name='com.example.app',operation_windows=[(1,1000000,11000000)])
     cards=prepare(result,dict(run_id='matching-sync'))['analysis']
-    row,=operation_comparison([],0,0,alignment=cards['operation_alignment'])['rows']
+    lanes=cards['operation_alignment']
+    assert not operation_comparison([],0,0,alignment=lanes)['rows']
+    # Explicit review of saved drawing evidence is independent of automatic jank summaries.
+    row={key:lanes[0][key] for key in ('app_name','test_scene_name','atom_scene_operation')}
+    row.update(operation_alignment=lanes,drawing_observations=list(drawing_observations(lanes)),
+               target_count=0,baseline_count=0,frame_count_delta=0)
     row.update(operation_id='open',count_comparison_available=True)
     sources={s['source_id']:dict(s,test_case_name='case',test_case_execution_id='A',data_directory=s['side'])
              for s in cards['sources']}
