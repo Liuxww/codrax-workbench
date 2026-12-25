@@ -206,7 +206,9 @@ def test_wake_details_bind_selected_events_not_sql_aliases():
     assert 'wake_details' not in run('SELECT start_ns,end_ns,99 AS waker_tid FROM wakes')
     aliases=run('SELECT start_ns AS call_start_ns,end_ns AS call_end_ns,end_ns-start_ns AS duration_ns FROM wakes ORDER BY end_ns LIMIT 1')
     assert 'call_start(ns) | call_end(ns)' in aliases['selection']
-    assert '1000000 | 3000000 | 2 ms' in aliases['selection']
+    assert '\n--- | --- | ---\n1000000 | 3000000 | 2 ms' in aliases['selection']
+    pipes=run("""SELECT 'a|b' AS "a|b", waker_tid FROM wakes LIMIT 1""")
+    assert 'a\\|b | 唤醒者 TID\n--- | ---\na\\|b | 20' in pipes['selection']
     data['wakeup_observations'].append(dict(start_ns=3_100_000,end_ns=3_500_000,waker_tid=20,waker_name='ipc',state=3))
     counts=run('SELECT waker_tid,count(*) AS wake_count,sum(count(*)) OVER() AS total_wakes,'
                'count(*) OVER() AS waker_count FROM wakes GROUP BY waker_tid,waker_name')

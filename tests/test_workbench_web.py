@@ -57,7 +57,9 @@ class Document(HTMLParser):
 def test_static_assets_are_local_and_do_not_load_reports_automatically():
     document = Document((ROOT / 'index.html').read_text(encoding='utf-8'))
     scripts = [attrs for tag, attrs in document.tags if tag == 'script']
-    assert scripts == [{'type': 'module', 'src': '/web/app.js'}, {'defer': None, 'src': '/web/watermark.js'}]
+    assert scripts == [{'defer': None, 'src': '/web/chat-text.js'},
+                       {'type': 'module', 'src': '/web/app.js'}, {'defer': None, 'src': '/web/watermark.js'}]
+    assert (ROOT / 'chat-text.js').is_file()
     assert (ROOT / 'app.js').is_file() and (ROOT / 'style.css').is_file()
     assert [attrs['href'] for tag, attrs in document.tags if tag == 'link'] == ['/web/codrax.svg','/web/style.css']
     for tag, attrs in document.tags:
@@ -65,7 +67,9 @@ def test_static_assets_are_local_and_do_not_load_reports_automatically():
         assert not any(attrs.get(key, '').startswith(('https:', 'http:', '//', 'file:')) for key in ('src', 'href'))
         assert tag != 'iframe'
     report = Document((ROOT / 'report.html').read_text(encoding='utf-8'))
-    frame, = [attrs for tag, attrs in report.tags if tag == 'iframe']
+    assistant,frame = [attrs for tag, attrs in report.tags if tag == 'iframe']
+    assert assistant['id']=='assistant-view' and 'src' not in assistant
+    assert frame['id']=='report-frame'
     assert set(frame['sandbox'].split()) == {'allow-scripts','allow-popups','allow-popups-to-escape-sandbox'}
     assert 'src' not in frame
     assert frame['referrerpolicy'] == 'no-referrer'

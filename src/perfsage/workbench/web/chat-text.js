@@ -21,7 +21,55 @@ async function readChatStream(body,onEvent,serviceError){
   }finally{await reader.cancel().catch(()=>{});}
 }
 
-function renderChatText(content,text,user=false) {
+// A quick query can return several independently cited views of one frame.
+// Only collapse the older four-state summary when the detailed view agrees.
+function traceChatLines(text) {
+  const parts=text.split(/\n{2,}/),output=[];
+  let fenced=false;
+  for(let i=0;i<parts.length;i++){
+    const block=parts[i];
+    if(fenced||/^\s*\x60{3}/m.test(block)){
+      if((block.match(/^\s*\x60{3}/gm)||[]).length%2)fenced=!fenced;
+      output.push(block);continue;
+    }
+    const [label,window,...rows]=block.split('\n');
+    const origin=window?.match(/^VSync (\d+) · TID (\d+) · 整帧 \[(\d+), (\d+)\) ns/);
+    if(!/^报告选帧 \[\d+\]，Trace 快查实测$/.test(label)||!origin||!rows.length){
+      output.push(block);continue;
+    }
+    const prefix=label+'\n'+window+'\n';
+    const views=[rows];
+    while(parts[i+1]?.startsWith(prefix))views.push(parts[++i].slice(prefix.length).split('\n'));
+    const scheduler=views.find(lines=>lines.length===1&&/^运行 [\d.]+ ms，等 CPU /.test(lines[0]));
+    output.push('### '+label+'\n'+window);
+    if(scheduler){
+      const states=scheduler[0].split('，').map(field=>field.match(/^(.+) ([\d.]+ ms)$/));
+      if(states.every(Boolean)){
+        output.push(states.map(s=>s[1]).join(' | ')+'\n'+states.map(()=>'---').join(' | ')+'\n'+states.map(s=>s[2]).join(' | '));
+        const next=parts[i+1]?.split('\n');
+        const duration=window.match(/调度覆盖 [\d.]+ ms \/ ([\d.]+ ms)/)?.[1];
+        if(next&&states[4]?.[1]==='I/O 等待'&&next[0]===label&&duration&&next[1]==='VSync '+origin[1]+'，TID '+origin[2]+'，报告窗口 '+duration+'。'&&
+           next[2]?.startsWith('裁片调度覆盖 ')&&['running','runnable','sleep','blocked'].every(
+             (name,j)=>states[j]&&next[2].includes(name+' '+states[j][2]))&&
+           next.slice(3).every(line=>/^(原生量测仅读到部分记录。|上述调度状态未覆盖 [\d.]+ ms，未覆盖部分原因未知。|四项状态未计入 [\d.]+ ms，此处不含 I\/O 等待。)$/.test(line))){
+          if(next.includes('原生量测仅读到部分记录。')&&!window.includes('仅据可见记录'))output.push('原生量测仅读到部分记录。');
+          i++;
+        }
+        views.splice(views.indexOf(scheduler),1);
+      }
+    }
+    for(const lines of views){
+      // Older saved query results used a bare pipe-separated header.
+      const width=lines[0].split(' | ').length;
+      if(width>1&&lines[1]?.split(' | ').length===width&&!/^[\s|:-]+$/.test(lines[1]))
+        lines.splice(1,0,Array(width).fill('---').join(' | '));
+      output.push(lines.join('\n'));
+    }
+  }
+  return output.join('\n\n');
+}
+
+function renderChatText(content,text,user=false,sources=[]) {
   function node(tag,text,className) {
     const item=document.createElement(tag);
     if(text!=null)item.textContent=text;
@@ -29,12 +77,29 @@ function renderChatText(content,text,user=false) {
     return item;
   }
   function chatInline(parent,text) {
-    const pattern=/(\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\(([^\s)]+)\))/g;
+    const pattern=/(\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)|〔?\[(\d+)\]〕?)/g;
     let start=0,match;
     while((match=pattern.exec(text))) {
       if(match.index>start) parent.append(document.createTextNode(text.slice(start,match.index)));
       if(match[2]) parent.append(node('strong',match[2]));
       else if(match[3]) parent.append(node('code',match[3]));
+      else if(match[6]){
+        const source=sources.find(row=>String(row.reference)===match[6]);
+        if(!source?.text)parent.append(document.createTextNode(match[0]));
+        else{
+          const button=node('button','['+match[6]+']','chat-ref');
+          button.type='button';button.title='查看报告证据 '+match[6];
+          button.setAttribute('aria-expanded','false');
+          const excerpt=node('span',undefined,'chat-excerpt');
+          excerpt.hidden=true;
+          button.addEventListener('click',()=>{
+            excerpt.hidden=!excerpt.hidden;
+            excerpt.textContent=excerpt.hidden?'':source.text;
+            button.setAttribute('aria-expanded',String(!excerpt.hidden));
+          });
+          parent.append(button,excerpt);
+        }
+      }
       else {
         let url;try {url=new URL(match[5],location.origin);}catch {}
         if(url && ['https:','http:'].includes(url.protocol)) {
@@ -48,9 +113,11 @@ function renderChatText(content,text,user=false) {
   text=String(text ?? '');content.replaceChildren();content.dataset.rawText=text;
   content.className=user?'chat-message-text':'chat-message-text chat-prose';
   if(user) {content.textContent=text;return;}
-  const lines=text.replace(/\r\n/g,'\n').split('\n');let i=0;
+  text=text.replace(/\r\n/g,'\n');
+  if(text.includes('，Trace 快查实测'))text=traceChatLines(text);
+  const lines=text.split('\n');let i=0;
   const add=(tag,value,parent=content)=>{const item=node(tag);chatInline(item,value);parent.append(item);return item;};
-  const cells=line=>line.trim().replace(/^\||\|$/g,'').split('|').map(x=>x.trim());
+  const cells=line=>line.trim().replace(/^\||(?<!\\)\|$/g,'').split(/(?<!\\)\|/).map(x=>x.trim().replace(/\\\|/g,'|'));
   while(i<lines.length) {
     const line=lines[i];
     if(!line.trim()) {i++;continue;}
@@ -60,6 +127,7 @@ function renderChatText(content,text,user=false) {
     }
     if(line.includes('|') && i+1<lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i+1])) {
       const wrap=node('div',undefined,'chat-table-wrap'),table=node('table'),head=node('thead'),row=node('tr');
+      if(/运行|等待|睡眠|阻塞|耗时/.test(line))table.className='chat-trace-table';
       cells(line).forEach(value=>add('th',value,row));head.append(row);table.append(head);const body=node('tbody');i+=2;
       while(i<lines.length && lines[i].trim() && lines[i].includes('|')) {const row=node('tr');cells(lines[i++]).forEach(value=>add('td',value,row));body.append(row);}
       table.append(body);wrap.append(table);content.append(wrap);continue;

@@ -183,9 +183,14 @@ def project_query(data, window, source, sql, cancelled, peer=None, *, brief=Fals
         total=other['end_ns']-other['start_ns']
         lines.append(f"确认基线 VSync {other['vsync_id']} · TID {other['thread_id']} · 整帧 "
                      f"[{other['start_ns']}, {other['end_ns']}) ns（调度覆盖 {_milliseconds(covered)} / {_milliseconds(total)}，仅据可见记录）")
-    lines.append(' | '.join(labels.get(k,k[:-3]+'(ns)' if k in clocks else k.removesuffix('_ns')) for k in columns))
+    def cell(value):
+        return value.replace('|',r'\|').replace('\n',' ')
+    headers=[labels.get(k,k[:-3]+'(ns)' if k in clocks else k.removesuffix('_ns')) for k in columns]
+    lines.append(' | '.join(map(cell,headers)))
+    if rows and len(columns)>1:
+        lines.append(' | '.join('---' for _ in columns))
     for row in rows[:30]:
-        lines.append(' | '.join(display(k,v) for k,v in zip(columns,row)))
+        lines.append(' | '.join(cell(display(k,v)) for k,v in zip(columns,row)))
     if len(rows)>30:
         lines.append('仅展示前 30 行。')
     if 'cpu_model' in sql.lower() or 'cpu_supply' in sql.lower():

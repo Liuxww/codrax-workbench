@@ -507,6 +507,35 @@ async function main() {
   const table=run('conversationMessage("| 根因 | 帧数 |\\n| --- | --- |\\n| **布局** | 103 |").children[0]');
   assert.equal(table.children[0].className,'chat-table-wrap');
   assert.equal(table.children[0].children[0].tag,'table');
+  const frameLabel='报告选帧 [2]，Trace 快查实测';
+  const frameWindow='VSync 12 · TID 13 · 整帧 [0, 9000000) ns（仅据可见记录）（调度覆盖 8.99 ms / 9 ms，缺口未知）';
+  const frameHeader=frameLabel+'\n'+frameWindow+'\n';
+  const frameRows='名称 | 运行 | 等 CPU | 睡眠 | 阻塞\nmeasure | 4 ms | 1 ms | 2 ms | 0 ms';
+  const frameStates='运行 5 ms，等 CPU 1 ms，睡眠 2 ms，阻塞 0 ms，I/O 等待 0.99 ms';
+  const subtotal=frameLabel+'\nVSync 12，TID 13，报告窗口 9 ms。\n裁片调度覆盖 8 ms，running 5 ms，runnable 1 ms，sleep 2 ms，blocked 0 ms。\n原生量测仅读到部分记录。\n上述调度状态未覆盖 1 ms，未覆盖部分原因未知。';
+  const reply=[frameHeader+frameRows,frameHeader+frameStates,subtotal,'结论〔[3]〕'].join('\n\n');
+  const answerNode=context.conversationMessage(reply);
+  context.appendInquirySources(answerNode,[{reference:2,text:'<script>证据</script>'},{reference:3,text:'根因'}]);
+  const rendered=answerNode.children[0];
+  assert.equal(rendered.dataset.rawText,reply);
+  assert.deepEqual(rendered.children.filter(x=>x.className==='chat-table-wrap').map(x=>x.children[0].children[1].children[0].children.length),[5,5]);
+  assert.equal(text(rendered).match(/VSync 12/g).length,1);
+  assert.doesNotMatch(text(rendered),/未覆盖 1 ms|<script>/);
+  assert.match(text(rendered),/I\/O 等待.*0\.99 ms.*measure/);
+  const [frameRef,rootRef]=rendered.children.flatMap(x=>x.children).filter(x=>x.className==='chat-ref');
+  frameRef.listeners.click();
+  assert.equal(frameRef.attrs['aria-expanded'],'true');
+  assert.match(text(rendered),/<script>证据<\/script>/);
+  frameRef.listeners.click();
+  assert.doesNotMatch(text(rendered),/证据/);
+  rootRef.listeners.click();
+  assert.match(text(rendered),/根因/);
+  for(const distinct of [subtotal.replace('TID 13','TID 99'),subtotal.replace('running 5','running 4'),subtotal+'\n其他发现']){
+    assert.match(text(context.conversationMessage(reply.replace(subtotal,distinct))),/裁片调度覆盖/);
+  }
+  assert.match(text(context.conversationMessage('```\n'+reply+'\n```')),/未覆盖 1 ms/);
+  const escaped=context.conversationMessage('名称 | 运行\n--- | ---\na\\|b | 1 ms');
+  assert.match(text(escaped),/a\|b/);
   const plain=run('conversationMessage("**用户原始输入**",true).children[0]');
   assert.equal(plain.textContent,'**用户原始输入**');
   const savedRich=JSON.parse(run('JSON.stringify(conversationSnapshot({transcript:[conversationMessage("**重点**\\n\\n下一段")]}))'));

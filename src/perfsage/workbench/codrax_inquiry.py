@@ -638,7 +638,7 @@ def _frame_measurements(prepared, clip, complete, cancelled, *, views=None, sour
     elif evidence.get('source_read_status')=='partial':
         lines.append('原生量测仅读到部分记录。')
     if states['covered_ns']<duration:
-        lines.append(f"上述调度状态未覆盖 {_milliseconds(duration-states['covered_ns'])}，未覆盖部分原因未知。")
+        lines.append(f"四项状态未计入 {_milliseconds(duration-states['covered_ns'])}，此处不含 I/O 等待。")
     prepared['scheduler_summary'] = '\n'.join(lines)
     lines.insert(0, f"VSync {frame['vsync_id']}，TID {frame['thread_id']}，报告窗口 {_milliseconds(duration)}。")
     if views is not None:

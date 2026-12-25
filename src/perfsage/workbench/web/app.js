@@ -2738,8 +2738,9 @@ function appendReplayEvidence(answer,ref) {
 }
 function appendInquirySources(answer,sources) {
   if(!sources.length) return;
-  // Keep provenance for saved conversations without rendering report excerpts.
   answer.inquirySources=sources;
+  const content=answer.children[0];
+  renderChatText(content,content.dataset.rawText ?? content.textContent,false,sources);
 }
 function appendInquiryToolCalls(answer,calls) {
   if(!calls.length) return;

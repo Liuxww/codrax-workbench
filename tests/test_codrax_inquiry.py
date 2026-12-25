@@ -35,7 +35,8 @@ def test_nested_frame_measures_exclusive_states_not_name_span(monkeypatch,tmp_pa
     answer=inquiry._frame_measurements(prepared,tmp_path/'clip.ftrace',False,lambda:False)
     assert '32.628' not in answer and '2.451 ms' in answer
     assert '报告窗口 40 ms' in answer and '调度覆盖 30 ms' in answer and '不完整' in answer
-    assert '未覆盖 10 ms' in prepared['scheduler_summary']
+    assert '四项状态未计入 10 ms，此处不含 I/O 等待。' in prepared['scheduler_summary']
+    assert '未覆盖部分原因未知' not in prepared['scheduler_summary']
 
 
 @pytest.mark.parametrize('claim', [
