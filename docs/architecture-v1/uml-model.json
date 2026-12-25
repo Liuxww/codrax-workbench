@@ -117,6 +117,7 @@
         "Linux native preflight: complete build receipt + artifact/source SHA256 + service Python/native import origin before ExecStart",
         "release_runtime: fixed source/dependency/resource/native generations; snapshot dependency metadata, nonempty tool acceptance, stream64 gate, OS deployment lock, atomic unit switch and verified-generation rollback",
         "update.py --enable-auto: full update without workspace ZIP, verify idle update capability, install and validate the project timer after health checks",
+        "update.manage_auto: inspect timer schedule and update service, read its journal, or disable only the project timer without entering deployment",
         "update.auto_update: optional systemd timer compares stable local inputs with the live Web release, checks pending work and holds the exclusive workspace directory lock through stop. UpdateAdmission shares the lock for HTTP mutations. Full release gates apply without a workspace ZIP.",
         "update deployment: declared dependencies resolved in fresh updater-Python venv; freeze candidate; pre-stop config/unit validation and drift checks; service-owned tmp; backup without schema migration; health verifies imported source runtime_release plus UI identity",
         "check-deployment: strict by default, Linux updates warn on stale shared registrations, enforce storage layout and requested full backup compatibility before stop",

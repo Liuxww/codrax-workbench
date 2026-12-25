@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -216,6 +217,89 @@ def test_enable_auto_and_timer_check_are_exclusive(monkeypatch):
     monkeypatch.setattr(sys,'argv',['update.py','--auto','--enable-auto'])
     with pytest.raises(SystemExit) as exc:
         update.main()
+    assert exc.value.code==2
+
+
+@pytest.fixture
+def management(tmp_path,monkeypatch):
+    project=tmp_path/'project with-dash'
+    timer=r'perfsage-update@opt-project\x20with\x2ddash.timer'
+    monkeypatch.setattr(update,'source_root',lambda _:project)
+    monkeypatch.setattr(sys,'platform','linux')
+    monkeypatch.setattr(os,'geteuid',lambda:0,raising=False)
+    def escape(command,text):
+        assert command==['systemd-escape','--path','--template=perfsage-update@.timer',project.resolve()]
+        return timer+'\n'
+    monkeypatch.setattr(subprocess,'check_output',escape)
+    yield timer,timer.removesuffix('.timer')+'.service'
+    assert not (project/'runtime').exists()
+
+
+@pytest.mark.parametrize('action,case,expected',[
+    ('--auto-status','active','active (waiting)'),
+    ('--auto-status','disabled','inactive (dead)'),
+    ('--auto-status','failed','exit-code'),
+    ('--auto-status','missing','未安装'),
+    ('--disable-auto','missing','未安装'),
+    ('--disable-auto','working','仍在执行'),
+    ('--disable-auto','unchanged','关闭后定时器状态未确认'),
+])
+def test_auto_management_targets_only_project_timer(management,monkeypatch,capsys,action,case,expected):
+    timer,service=management
+    calls=[]
+    disable=['systemctl','disable','--now',timer]
+    schedule=['systemctl','list-timers','--full','--no-pager',timer]
+    def run(command,**kwargs):
+        calls.append(command)
+        if command in (schedule,disable):return
+        assert command[:2]==['systemctl','show']
+        if command[2]==timer:
+            if case=='missing':return subprocess.CompletedProcess(command,4,'LoadState=not-found\n')
+            if case=='disabled' or (disable in calls and case!='unchanged'):
+                state='UnitFileState=disabled\nActiveState=inactive\nSubState=dead'
+            else:state='UnitFileState=enabled\nActiveState=active\nSubState=waiting'
+        else:
+            assert command[2]==service
+            state={'working':'ActiveState=activating','failed':'ActiveState=failed\nResult=exit-code',
+                   'active':'ActiveState=inactive','disabled':'ActiveState=inactive'}[case]
+        return subprocess.CompletedProcess(command,0,'LoadState=loaded\n'+state)
+    monkeypatch.setattr(subprocess,'run',run)
+    monkeypatch.setattr(sys,'argv',['update.py',action])
+    assert update.main()==int(case=='unchanged')
+    out=capsys.readouterr()
+    assert expected in out.out+out.err
+    assert calls.count(disable)==int(action=='--disable-auto' and case!='missing')
+    assert calls.count(schedule)==int(case in ('active','failed'))
+    if case=='unchanged':assert '已关闭闲时自动更新' not in out.out
+
+
+@pytest.mark.parametrize('options,lines,follow',[([],60,False),(['--lines','25','--follow'],25,True)])
+def test_auto_logs_only_read_project_journal(management,monkeypatch,options,lines,follow):
+    _,service=management
+    calls=[]
+    monkeypatch.setattr(subprocess,'run',lambda command,check:calls.append(command))
+    monkeypatch.setattr(sys,'argv',['update.py','--auto-logs',*options])
+    assert update.main()==0
+    assert calls==[['journalctl','-u',service,'-n',str(lines),'--no-pager']+(['--follow'] if follow else [])]
+
+
+def test_failed_status_query_never_disables_timer(management,monkeypatch,capsys):
+    def unavailable(command,**kwargs):
+        assert command[:2]==['systemctl','show']
+        return subprocess.CompletedProcess(command,1,'')
+    monkeypatch.setattr(subprocess,'run',unavailable)
+    monkeypatch.setattr(sys,'argv',['update.py','--disable-auto'])
+    assert update.main()==1
+    assert 'systemctl' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('options',[
+    ['--disable-auto','--enable-auto'],['--auto-status','--auto'],['--auto-logs','--full'],
+    ['--follow'],['--lines','10'],['--auto-logs','--lines','0'],
+])
+def test_management_rejects_mixed_actions(monkeypatch,options):
+    monkeypatch.setattr(sys,'argv',['update.py',*options])
+    with pytest.raises(SystemExit) as exc:update.main()
     assert exc.value.code==2
 
 

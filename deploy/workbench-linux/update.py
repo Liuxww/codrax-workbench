@@ -117,6 +117,57 @@ class TimerSetupError(Exception):
     """The new release is healthy, but its timer could not be confirmed."""
 
 
+def auto_timer(repo):
+    return subprocess.check_output(['systemd-escape','--path','--template=perfsage-update@.timer',repo],
+                                   text=True).strip()
+
+
+def manage_auto(repo,args):
+    """Operate on this installation's timer without entering the deployment path."""
+    timer=auto_timer(repo)
+    service=timer.removesuffix('.timer')+'.service'
+    if args.auto_logs:
+        command=['journalctl','-u',service,'-n',str(args.lines or 60),'--no-pager']
+        if args.follow:command.append('--follow')
+        subprocess.run(command,check=True)
+        return
+
+    def show(unit):
+        result=subprocess.run(['systemctl','show',unit,'--no-pager',
+                               '-p','LoadState,UnitFileState,ActiveState,SubState,Result'],
+                              stdout=subprocess.PIPE,text=True)
+        state=dict(line.split('=',1) for line in result.stdout.splitlines() if '=' in line)
+        if state.get('LoadState')!='not-found':result.check_returncode()
+        return state
+
+    state=show(timer)
+    if state['LoadState']=='not-found':
+        print('本项目未安装自动更新定时器。')
+        return
+    if args.disable_auto:
+        subprocess.run(['systemctl','disable','--now',timer],check=True)
+        state=show(timer)
+        if state['LoadState']!='not-found' and (
+                state['ActiveState']!='inactive' or state.get('UnitFileState') not in ('disabled','masked')):
+            raise ValueError(f'关闭后定时器状态未确认：{state}')
+        print('已关闭闲时自动更新，已取消开机自启。')
+    else:
+        print(f"自动更新定时器 {timer}\n开机自启：{state.get('UnitFileState','unknown')}，"
+              f"运行状态：{state['ActiveState']} ({state['SubState']})",flush=True)
+        if state['ActiveState']=='active':
+            subprocess.run(['systemctl','list-timers','--full','--no-pager',timer],check=True)
+
+    job=show(service)
+    if job['LoadState']=='not-found':
+        print('未安装自动更新服务。')
+    elif job['ActiveState'] in ('activating','active','deactivating'):
+        print('本轮自动检查或更新仍在执行，请等待结束后再替换源码。')
+    elif job['ActiveState']=='failed':
+        print(f"上次自动检查或更新失败（{job['Result']}），请用 --auto-logs 查看日志。")
+    else:
+        print('当前没有自动检查或更新在执行。')
+
+
 def idle_tasks(database):
     with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
         # One snapshot also covers the handoff from a request to a queued job.
@@ -246,8 +297,7 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
     if not (old_venv/'bin/python').is_file() or (not initial and not (workspace/'service.sqlite').is_file()):
         raise ValueError('Existing systemd installation required; this is not an initial installer.')
     if enable_auto:
-        timer=subprocess.check_output(['systemd-escape','--path','--template=perfsage-update@.timer',repo],
-                                      text=True).strip()
+        timer=auto_timer(repo)
     stage.mkdir(parents=True,exist_ok=False,mode=0o700)
     temporary=stage/'tmp';temporary.mkdir(mode=0o700)
     env=source_environment(repo,dict(os.environ,TMPDIR=str(temporary),TMP=str(temporary),TEMP=str(temporary),PIP_CACHE_DIR=str(stage/'pip-cache')))
@@ -396,21 +446,41 @@ def main():
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--auto',action='store_true',help='Check local release inputs once. After two identical observations, update when idle (--full --no-backup).')
     mode.add_argument('--enable-auto',action='store_true',help='Run a full update without a workspace ZIP, then install and enable the idle update timer.')
+    mode.add_argument('--auto-status',action='store_true',help='Show the project timer schedule and current auto-update service state.')
+    mode.add_argument('--auto-logs',action='store_true',help='Show automatic update logs for this project.')
+    mode.add_argument('--disable-auto',action='store_true',help='Disable the project timer without interrupting a running update.')
+    parser.add_argument('--lines',type=int,help='Number of recent entries for --auto-logs (default: 60)')
+    parser.add_argument('--follow',action='store_true',help='Follow new entries with --auto-logs')
     parser.add_argument('--full',action='store_true',help='Require a stopped update, including the normal backup policy')
     parser.add_argument('--build-dir',help='Retained build directory under project/runtime/build; default runtime/build/updates')
     parser.add_argument('--wheelhouse',help='Offline dependencies including build requirements. Saved for timer checks with --enable-auto.')
     parser.add_argument('--no-backup',action='store_true',help='Skip workspace data ZIP backup; retain small configuration/native rollback copies')
     args=parser.parse_args()
+    manage=args.auto_status or args.auto_logs or args.disable_auto
+    if manage and (args.full or args.no_backup or args.wheelhouse or args.build_dir):
+        parser.error('Timer management cannot be combined with deployment options.')
+    if not args.auto_logs and (args.follow or args.lines is not None):
+        parser.error('--lines and --follow require --auto-logs.')
+    if args.lines is not None and args.lines<1:parser.error('--lines must be positive.')
     if args.auto or args.enable_auto:
         args.full=args.no_backup=True
     if sys.platform!='linux' or os.geteuid()!=0:
         parser.error('Run with sudo on the Linux systemd server.')
     if sys.version_info<(3,10):parser.error('Python 3.10 or newer required.')
-    import grp
-    import pwd
     try:repo=source_root(HERE)
     except ValueError as error:parser.error(str(error))
     repo=repo.resolve();runtime=repo/'runtime'
+    if manage:
+        try:
+            manage_auto(repo,args)
+        except KeyboardInterrupt:
+            return 130
+        except (OSError,ValueError,KeyError,subprocess.CalledProcessError) as error:
+            print('自动更新管理失败：'+str(error),file=sys.stderr)
+            return 1
+        return 0
+    import grp
+    import pwd
     root=Path(args.build_dir).expanduser().resolve() if args.build_dir else runtime/'build/updates'
     try:root.resolve().relative_to(runtime/'build')
     except ValueError:parser.error('Build directory must remain inside project/runtime/build, outside source and service data.')

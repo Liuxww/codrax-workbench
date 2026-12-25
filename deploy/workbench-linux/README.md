@@ -150,13 +150,25 @@ sudo python3 update.py --enable-auto --wheelhouse /srv/workbench-wheels
 脚本将绝对路径保存到 `runtime/config/auto-update-wheelhouse`，后续检查沿用。
 再次执行 `--enable-auto` 时省略 `--wheelhouse` 会恢复默认 pip 配置。
 
-需要查看状态和日志时执行
+在项目根目录管理自动更新。以下命令各自独立，不会触发部署。
 
 ```bash
-timer=$(systemd-escape --path --template=perfsage-update@.timer "$(pwd -P)")
-systemctl list-timers "$timer"
-sudo journalctl -u "${timer%.timer}.service" -n 60 --no-pager
+# 查看开机自启、定时器运行状态、上次和下次触发时间，以及本轮是否仍在执行
+sudo python3 update.py --auto-status
+
+# 查看当前项目自动更新的最近 60 条日志
+sudo python3 update.py --auto-logs
+
+# 从最近 100 条开始实时查看，按 Ctrl+C 退出
+sudo python3 update.py --auto-logs --lines 100 --follow
+
+# 关闭后续自动检查并取消开机自启，保留已运行的服务与本轮更新
+sudo python3 update.py --disable-auto
 ```
+
+状态中的 `enabled` 表示已设置开机自启，`active (waiting)` 表示正在等待下次触发。
+`--auto-logs` 读取该项目自动更新服务的 systemd 日志，已关闭定时器时也可查阅。
+手动执行更新的详细记录见本次构建目录下的 `update.log`。
 
 启用约 1 分钟后首次检查，此后每次检查结束约 5 分钟再查。可用
 `sudo python3 update.py --auto` 立即执行一轮相同检查。检查和手动更新共用部署锁。
@@ -174,10 +186,13 @@ sudo journalctl -u "${timer%.timer}.service" -n 60 --no-pager
   若只修复环境，可手动执行 `sudo python3 update.py --full --no-backup`。
   停服后的失败遵循下文完整更新的回退约定。保留配置与原 unit，未备份工作区数据。
 
-暂停或回退前执行 `sudo systemctl disable --now "$timer"`。这只停止后续触发，
-用 `systemctl status "${timer%.timer}.service"` 确认当前更新已结束后再替换源码。
-回退时恢复上一版配套源码并手动完整更新。仅恢复已安装的定时器可执行
-`sudo systemctl enable --now "$timer"`。新终端需在项目根目录重新执行上面的 `timer=...`。
+暂停或回退前执行 `sudo python3 update.py --disable-auto`。如果提示本轮仍在执行，
+用 `sudo python3 update.py --auto-status` 确认本轮结束后再替换源码。
+回退时恢复上一版配套源码并手动完整更新。仅恢复已安装的定时器、不重新部署时可执行
+
+```bash
+sudo systemctl enable --now "$(systemd-escape --path --template=perfsage-update@.timer "$(pwd -P)")"
+```
 
 ## 已有 systemd 部署更新
 

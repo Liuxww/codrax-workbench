@@ -67,7 +67,8 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
         assert receipt['workbench_build']['workbench_revision']==subprocess.check_output(
             ['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
     help_text=subprocess.check_output([sys.executable,'-I','-B','update.py','--help'],cwd=extracted,text=True)
-    assert '--enable-auto' in help_text and '--auto' in help_text
+    for option in ('--enable-auto','--auto','--auto-status','--auto-logs','--disable-auto'):
+        assert option in help_text
     # A real bundle must be snapshot-compatible, without rebuilding an ad hoc
     # test tree that accidentally supplies the missing deployment resources.
     import release_runtime
