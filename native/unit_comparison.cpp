@@ -854,6 +854,15 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
             }
         }
     }
+    // Reverse references never participate in target cohorts or target counts.
+    // Only controls absent from the original target janks require a query.
+    if(const auto* reverse=object(get(result.contract.at("frame_matching"),"reverse_by_observation")))
+        for(const auto& entry:*reverse) {
+            const auto id=str(entry.second,"baseline_observation_id");
+            if(id.empty())continue;
+            admitted_references.insert(id);
+            if(str(entry.second,"status")=="baseline_normal")normal_pairs.insert(id);
+        }
     for(auto& request:frames.references)
         if(admitted_references.count(observation_id(request.identity)))
             result.evidence_requests.push_back(std::move(request));

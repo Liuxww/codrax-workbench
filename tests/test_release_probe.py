@@ -32,7 +32,8 @@ def test_acceptance_trace_has_native_frame_windows(tmp_path,window_ms,format):
     request.update(final_frame_results=True,frame_cards_only=True,
         input_assets=[dict(s,cache_directory=str(tmp_path/(s['source_id']+'-facts'))) for s in sources])
     if window_ms is not None:request['frame_fact_window_ms']=window_ms
-    analysis=native_unit.execute(request)['analysis']
+    outcome=native_unit.execute(request)
+    analysis=outcome['analysis']
     rows=[row for row in analysis['findings'] if row['side']=='target' and row['metric_kind']=='jank']
     assert len(rows)==1
     from perfsage.vnext.legacy_report_adapter import adapt
@@ -40,6 +41,16 @@ def test_acceptance_trace_has_native_frame_windows(tmp_path,window_ms,format):
     assert card['target']['frame_duration_ms']==90.0
     assert card['baseline_match']['matched'] and card['baseline']['frame_duration_ms']==60.0
     assert card['target']['analysis_results'][0]['status']=='supported'
+    from perfsage.vnext.frame_card_records import prepare
+    saved=prepare(outcome,request['manifest'])['analysis']
+    reverse,=[row['frame_card'] for row in saved['findings'] if row['side']=='baseline' and row['metric_kind']=='jank']
+    assert reverse['comparison_direction']=='baseline_to_target'
+    assert reverse['baseline']['frame_duration_ms']==90.0
+    assert reverse['target']['frame_attribution_difference']['duration_us']==-30000
+    forward,=[row['frame_card'] for row in saved['findings'] if row['side']=='target' and row['metric_kind']=='jank']
+    assert forward['target']['vsync_id']==reverse['baseline']['vsync_id']
+    assert forward['baseline']['vsync_id']==reverse['target']['vsync_id']
+    assert forward['baseline_match']['score']==reverse['baseline_match']['score']
 
 
 def test_comparison_probe_uses_public_intake_case_identity(tmp_path):
@@ -83,19 +94,27 @@ def test_service_probe_failure_keeps_original_worker_error(service,monkeypatch):
         probe.execute('job')
 
 
+def reverse_probe_row():
+    return dict(side='baseline',source_id='b',metric_kind='jank',frame_result_complete=True,frame_card=dict(
+        comparison_direction='baseline_to_target',baseline_match=dict(matched=True,score=.85),
+        target=dict(vsync_id=2,frame_duration_ms=60.0,frame_attribution_difference=dict(status='measured',duration_us=-30000)),
+        baseline=dict(source_id='t',vsync_id=1,frame_duration_ms=90.0)))
+
+
 @pytest.mark.parametrize('fault',[None,'coverage','source','complete','duration','baseline','matching','root','count',
-    'difference_admission','difference_results','conclusion_mode','baseline_root'])
+    'difference_admission','difference_results','conclusion_mode','baseline_root','reverse_sign','reverse_missing','reverse_direction',
+    'reverse_source','reverse_id','reverse_score'])
 def test_final_card_acceptance_rejects_missing_or_incorrect_business_results(fault):
     from release_probe_service import verify_trace_result
     from perfsage.vnext.frame_card_records import SCHEMA
-    card=dict(target=dict(frame_duration_ms=90.0,analysis_results=[dict(status='supported',evidence='actual running')]),
-              baseline=dict(frame_duration_ms=60.0,analysis_results=[dict(status='supported',evidence='baseline running')]),
-              baseline_match=dict(matched=True),difference_investigation=dict(status='baseline_jank_not_compared'),
+    card=dict(target=dict(vsync_id=1,frame_duration_ms=90.0,analysis_results=[dict(status='supported',evidence='actual running')]),
+              baseline=dict(source_id="b",vsync_id=2,frame_duration_ms=60.0,analysis_results=[dict(status='supported',evidence='baseline running')]),
+              baseline_match=dict(matched=True,score=.85),difference_investigation=dict(status='baseline_jank_not_compared'),
               difference_results=[],conclusion_mode='target')
-    row=dict(side='target',frame_result_complete=True,frame_card=card)
+    row=dict(side='target',source_id='t',metric_kind='jank',frame_result_complete=True,frame_card=card)
     data=dict(frame_card_schema=SCHEMA,coverage=dict(invalid_traces=0),
               sources=[dict(side=side,status='observed') for side in ('target','baseline')],
-              findings=[row],overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=1)))
+              findings=[row,reverse_probe_row()],overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=1)))
     if fault=='coverage':data['coverage']['invalid_traces']=1
     elif fault=='source':data['sources'][0]['status']='failed'
     elif fault=='complete':row['frame_result_complete']=False
@@ -108,6 +127,12 @@ def test_final_card_acceptance_rejects_missing_or_incorrect_business_results(fau
     elif fault=='difference_results':card['difference_results']=[dict(root_cause_id='function_load',function='measure')]
     elif fault=='conclusion_mode':card['conclusion_mode']='difference'
     elif fault=='baseline_root':card['baseline']['analysis_results']=[]
+    elif fault=='reverse_sign':data['findings'][1]['frame_card']['target']['frame_attribution_difference']['duration_us']=30000
+    elif fault=='reverse_missing':data['findings'].pop()
+    elif fault=='reverse_direction':data['findings'][1]['frame_card'].pop('comparison_direction')
+    elif fault=='reverse_source':data['findings'][1]['frame_card']['baseline']['source_id']='other'
+    elif fault=='reverse_id':data['findings'][1]['frame_card']['baseline']['vsync_id']=3
+    elif fault=='reverse_score':data['findings'][1]['frame_card']['baseline_match']['score']=.55
     if fault is None:verify_trace_result(data,1,1)
     else:
         with pytest.raises(AssertionError):verify_trace_result(data,1,1)
@@ -118,13 +143,12 @@ def test_final_card_acceptance_counts_targets_with_retained_baseline_cards(fault
     from copy import deepcopy
     from release_probe_service import verify_trace_result
     from perfsage.vnext.frame_card_records import SCHEMA
-    target=dict(side='target',frame_result_complete=True,frame_card=dict(
-        target=dict(frame_duration_ms=90.0,analysis_results=[dict(status='supported',evidence='running')]),
-        baseline=dict(frame_duration_ms=60.0,analysis_results=[dict(status='supported',evidence='baseline running')]),
-        baseline_match=dict(matched=True),difference_investigation=dict(status='baseline_jank_not_compared'),
+    target=dict(side='target',source_id='t',metric_kind='jank',frame_result_complete=True,frame_card=dict(
+        target=dict(vsync_id=1,frame_duration_ms=90.0,analysis_results=[dict(status='supported',evidence='running')]),
+        baseline=dict(source_id="b",vsync_id=2,frame_duration_ms=60.0,analysis_results=[dict(status='supported',evidence='baseline running')]),
+        baseline_match=dict(matched=True,score=.85),difference_investigation=dict(status='baseline_jank_not_compared'),
         difference_results=[],conclusion_mode='target'))
-    baseline=dict(side='baseline',frame_result_complete=True,frame_card=dict(
-        target=dict(frame_duration_ms=60.0)))
+    baseline=reverse_probe_row()
     data=dict(frame_card_schema=SCHEMA,coverage=dict(invalid_traces=0),
         sources=[dict(side=side,status='observed') for side in ('target','baseline')],
         findings=[target,baseline],

@@ -202,3 +202,22 @@ def test_baseline_cards_use_same_validation():
     value=data();value['frame']['baseline_items']=[dict(frame_key='invalid')]
     with pytest.raises(ReportRenderError,match='target must be an object'):
         ReportRenderer().render(value)
+
+
+def test_reverse_report_keeps_current_and_control_trace_links(tmp_path):
+    source=data()
+    scope=dict(test_case_name='case',test_case_execution_id='1',operation_name='op')
+    reverse=dict(card('b'),comparison_direction='baseline_to_target',baseline_match=dict(matched=True),
+                 baseline=dict(card('t')['target'],source_id='t',frame_status='jank'))
+    sources=[dict(source_id=sid,side=side,path=f'/{sid}.sys',report_operations=[['case','1','op']])
+             for side,sid in [('target','t'),('target','t2'),('baseline','b')]]
+    rows=[dict(observation_id=key,source_id=key,side=side,metric_kind='jank',scope=scope,count=1,frame_card=page)
+          for side,key,page in [('target','t',card('t')),('baseline','b',reverse)]]
+    path=tmp_path/'analysis.json'
+    write_result(path,dict(frame_card_schema=SCHEMA,report_layout=source['report_layout'],overview=source['overview'],
+        sources=sources,frame_page_overview=source['frame']['overview'],baseline_frame_cards_available=True,findings=rows))
+    saved,=payload(''.join(render_chunks(path)))['frame']['baseline_items']
+    assert saved['comparison_direction']=='baseline_to_target'
+    assert [r['source_id'] for r in saved['target_traces']]==['b']
+    assert {r['source_id'] for r in saved['baseline_traces']}=={'t','t2'}
+    assert saved['baseline']['source_id']=='t'

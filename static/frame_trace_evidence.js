@@ -988,7 +988,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     if(!evidence)return '';
     if(evidence.startup)return `<section class="frame-trace-evidence"><h4>${esc(evidence.title)}</h4><div class="startup-timeline-legend"><span style="--c:#64ac8c">Running</span><span style="--c:#e0aa56">Runnable</span><span style="--c:#b5bdc9">等待</span><span style="--c:#7cabc0">函数调用栈</span><span style="--c:#c92539">关键耗时与唤醒关系</span></div>${startupView(evidence.target,evidence.single_group?'启动过程':'启动记录')}<p class="frame-trace-detail"></p></section>`;
     const cohort=evidence.target?.source_kind==='fence_window_cohort';
-    return `<section class="frame-trace-evidence"><h4>${esc(evidence.title||'Trace缩略图')}</h4><p>绿色 Running · 橙色 Runnable · 灰色等待 · ${evidence.target?.evidence_kind==='wakeup_chain'?'紫色等待关系':'蓝色函数'}${cohort?' · 浅黄分析窗口':''}</p>${windowView(evidence.target,cohort?'当前 Trace':side==='baseline'?'基线版本':'目标版本',true)}${windowView(evidence.baseline,'基线版本 · 对应帧',true)}<p class="frame-trace-detail"></p></section>`;
+    return `<section class="frame-trace-evidence"><h4>${esc(evidence.title||'Trace缩略图')}</h4><p>绿色 Running · 橙色 Runnable · 灰色等待 · ${evidence.target?.evidence_kind==='wakeup_chain'?'紫色等待关系':'蓝色函数'}${cohort?' · 浅黄分析窗口':''}</p>${windowView(evidence.target,cohort?'当前 Trace':side==='baseline'?'基线版本':'目标版本',true)}${windowView(evidence.baseline,side==='baseline'?'目标版本 · 对应帧':'基线版本 · 对应帧',true)}<p class="frame-trace-detail"></p></section>`;
   }
   if(typeof document!=='undefined'){
     const filterStageProblems=(panel,stage,overview=false)=>{

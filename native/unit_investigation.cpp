@@ -2296,7 +2296,8 @@ void publish_card_preview(const SourceSet& sources,Value& finding,const ControlV
 
 ProjectedFrame project_absolute_frame(const ScopeDescriptor& scope,const ScopeEvidence& evidence,
         const perfsage::analysis::EvidencePacket& packet,const PerfsageFrameNode& relative_node,
-        const Value& query_metadata,const Value& policy,bool frame_measurement=false) {
+        const Value& query_metadata,const Value& policy,bool frame_measurement=false,
+        const PerfsageFrameOutput* resolved_wait=nullptr) {
     if(!relative_node.running||!relative_node.running->functions)
         throw std::runtime_error("absolute validation requires measured function scope");
     const auto& source_functions=*relative_node.running->functions;
@@ -2324,6 +2325,14 @@ ProjectedFrame project_absolute_frame(const ScopeDescriptor& scope,const ScopeEv
         frame_measurement?0:perfsage::unit::startup_impact(scope)?perfsage::unit::startup_impact_minimum_ns:-1,&frame_owner))
         throw std::runtime_error("absolute frame validation failed");
     OwnedHandle release_frame(perfsage_frames_result_free);release_frame.value=frame_owner;
+    // This single-node projection has no blocker child. The graph already
+    // measured that child's contribution on this exact frame. Carry only
+    // the Sleep witness, retaining absolute state amounts and ranking.
+    if(resolved_wait) {
+        constexpr auto sleep=2*4;
+        std::copy_n(resolved_wait->verdicts+sleep,4,absolute_output.verdicts+sleep);
+        std::copy_n(resolved_wait->wait_plan,2,absolute_output.wait_plan);
+    }
     return project_frame(scope,evidence,packet,absolute_output,absolute_node,&absolute_running,
         query_metadata,policy,nullptr,frame_measurement?0:-1);
 }
@@ -3465,6 +3474,10 @@ struct ScopeInvestigationRows {
     I completed_count=0;
 };
 
+static const Value& reverse_matches(const ComparisonPlan& plan) {
+    return member(member(plan.contract,"frame_matching"),"reverse_by_observation");
+}
+
 static bool comparable_normal_frame(const Value& match) {
     return value_text(member(match,"status"))=="baseline_normal";
 }
@@ -4069,14 +4082,19 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 packet->priority_flags[2]=packet->priority_flags[3]!=0&&blocker->priority_flags&&
                     blocker->priority_flags[3]==packet->priority_flags[3];
             };
-            root.project=[&](const perfsage::analysis::DependencyNodeFacts&,
+            root.project=[&](const perfsage::analysis::DependencyNodeFacts& facts,
                     const PerfsageFrameOutput& output) {
                 const auto previous_stage=type_stage;type_stage="dependency_root_project_frame";
                 root_projection=project_frame(scope,*measured,*packet,output,node,&running_result,
                     measured->metadata,analysis_policy,paired?&scope_deltas:nullptr,joint_measurement?0:-1);
                 type_stage="dependency_root_absolute_projection";
+                // Without an observed contribution the graph can use a
+                // relative state delta. Never import that fallback here.
+                const bool resolved=paired&&unified_frame&&output.wait_plan[0]==2&&
+                    output.verdicts[2*4+2]&&
+                    member(member(facts.sleep_evidence,"top_blocker"),"contribution_ns").integer()>0;
                 absolute_projection=project_absolute_frame(scope,*measured,*packet,node,
-                    measured->metadata,analysis_policy,joint_measurement);
+                    measured->metadata,analysis_policy,joint_measurement,resolved?&output:nullptr);
                 root_projection.finding["validation_hypotheses"]=std::move(absolute_projection.decisions);
                 type_stage=previous_stage;
                 return root_projection.finding;
@@ -4376,6 +4394,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 bind(projected.finding["primary_conclusion"]);
                 for(auto& row:projected.finding["hypotheses"].items())bind(row);
                 for(auto& row:projected.decisions.items())bind(row);
+                if(paired&&unified_frame)
+                    for(auto& row:absolute_projection.finding["frame_work_measurements"].items())
+                        if(value_text(row.at("mechanism"))=="sleep_dependency")bind(row);
             }
             projected.finding["sleep_investigation"]=std::move(dependency_result.investigation);
             projected.finding["dependency_remaining_nodes"]=dependency_result.remaining_nodes;
@@ -4490,6 +4511,8 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
         }
         type_stage="frame_responsibility_and_contributions";
         const bool compare_frame=comparison_component||scope.purpose=="baseline_frame_reference"||
+            (scope.purpose=="jank"&&comparable_normal_frame(member(reverse_matches(comparison),
+                scope.observation.at("observation_id").text().c_str())))||
             (scope.purpose=="jank"&&std::any_of(comparison.items.begin(),comparison.items.end(),[&](const auto& item){
                 const auto& match=member(item.comparison,"frame_match");
                 return item.target_scope==i&&comparable_normal_frame(match);
@@ -4583,7 +4606,9 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             for(const auto* key:{"frame_work_measurements","frame_work_supply","frame_work_supply_allowed"})
                 snapshot[key]=member(finding,key);
             if(tid==scope.tid) {
-                const auto& blocker=member(member(finding,"sleep_investigation"),"top_blocker");
+                // The graph owns this frame's actual wait interval even when
+                // the participant measurements came from absolute projection.
+                const auto& blocker=member(member(projected.finding,"sleep_investigation"),"top_blocker");
                 snapshot["main_wait"]=member(blocker,"representative_segment");
             }
             frame_participants.push_back({tid,role,facts,&snapshot});
@@ -5426,6 +5451,18 @@ void append_frame_differences(const ScopePlan& plan,ComparisonPlan& comparisons,
     for(auto& row:output.findings.items())
         if(row.at("analysis_purpose").text()=="baseline_frame_reference")
             references.emplace(row.at("observation_id").text(),&row);
+    // Compare only after both single-frame investigations. A reverse pair
+    // cannot alter the forward cohort, its primary cause, or its budget.
+    const auto& reverse=reverse_matches(comparisons);
+    if(!reverse.null())for(std::size_t i=0;i<plan.scopes.size();++i) {
+        const auto id=plan.scopes[i].observation.at("observation_id").text();
+        const auto& match=member(reverse,id.c_str());
+        if(match.null())continue;
+        auto& item=comparisons.items.emplace_back();
+        item.target_scope=i;
+        item.comparison=Object{{"direction","baseline_to_target"},{"frame_match",match},
+            {"status",match.at("status").text()=="unmatched"?"unmatched":"paired"}};
+    }
     for(auto& item:comparisons.items) {
         check_cancel(control);
         if(item.target_scope<plan.scopes.size()) {
@@ -5437,6 +5474,12 @@ void append_frame_differences(const ScopePlan& plan,ComparisonPlan& comparisons,
         }
         const auto& match=member(item.comparison,"frame_match");
         const auto status=value_text(member(match,"status"));
+        if(status=="unmatched"&&value_text(member(item.comparison,"direction"))=="baseline_to_target") {
+            for(auto& finding:output.findings.items())
+                if(finding.at("observation_id").text()==match.at("target_observation_id").text())
+                    finding["comparison"]=item.comparison;
+            continue;
+        }
         if(status!="baseline_jank"&&status!="baseline_normal")continue;
         if(item.target_scope>=plan.scopes.size())continue;
         const auto& target_scope=plan.scopes[item.target_scope];
@@ -5942,10 +5985,11 @@ static InvestigationResults investigate_requested_scopes_serial(const SourceSet&
         }
         const bool partial_reference=!complete&&!shallow_reference&&!preserve_existing_shallow&&
             purpose=="baseline_frame_reference"&&request.ranges.size()==1&&
-            std::any_of(comparison.items.begin(),comparison.items.end(),[&](const auto& item){
+            (request.identity.at("side").text()=="target"||
+             std::any_of(comparison.items.begin(),comparison.items.end(),[&](const auto& item){
                 const auto& match=member(item.comparison,"frame_match");
                 return comparable_normal_frame(match)&&value_text(member(match,"baseline_observation_id"))==observation_id;
-            });
+            }));
         if(!complete&&!shallow_reference&&!partial_reference) {
             unassessed("incremental_scheduler_coverage_incomplete",measured.get());continue;
         }

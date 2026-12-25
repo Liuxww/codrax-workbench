@@ -275,7 +275,18 @@ def prepare(outcome,manifest):
             continue
         identity=row['observation_id']
         page=row.get('frame_card')
-        if 'frame_card' not in row and row.get('side')=='target':
+        reverse=(row.get('comparison') or {}).get('direction')=='baseline_to_target'
+        if reverse and 'frame_card' not in row:
+            # The renderer uses target/baseline slots for current/control. Keep
+            # physical sides on findings, source links and checkpoint identities.
+            baseline_pages.pop(identity,None)
+            view=dict(row,side='target')
+            pages=_project_frames((view,),by_id,{identity},dict(profile,has_baseline=True),
+                                  unmatched,mechanisms,audit,baseline_janks={},trace_urls=trace_urls)
+            page=pages.pop()
+            page['comparison_direction']='baseline_to_target'
+            page.pop('preanalysis_candidates',None)
+        elif 'frame_card' not in row and row.get('side')=='target':
             pages=_project_frames((row,),by_id,display,profile,unmatched,mechanisms,audit,
                                   baseline_pages=baseline_pages,baseline_janks=baseline_janks,trace_urls=trace_urls)
             page=pages.pop() if pages else None
@@ -284,14 +295,14 @@ def prepare(outcome,manifest):
         candidates=matches.get(identity,{}).get('preanalysis_candidates')
         if page and candidates:
             page['preanalysis_candidates']=candidates
-        if row.get('side')=='baseline' and 'frame_card' not in row:
+        if not reverse and row.get('side')=='baseline' and 'frame_card' not in row:
             page=(baseline_pages.pop(identity) if identity in baseline_pages else
                   _baseline_page(row,profile,mechanisms,audit,trace_urls))
         if page:
             baseline_id=frame_comparison(row.get('comparison')).get('baseline_observation_id')
             cached=by_id.get(baseline_id,{})
             paired_findings=(('target',row),('baseline',cached))
-        if page and row.get('side')=='target':
+        if page and (row.get('side')=='target' or reverse):
             if cached.get('frame_card'):
                 from copy import deepcopy
                 stored=cached['frame_card']
@@ -305,6 +316,10 @@ def prepare(outcome,manifest):
                         chart['supply_bands']=[band for band in chart['supply_bands']
                             if band.get('label') or band.get('impact_scope')=='dependency' or band.get('observation_only')]
                 page['baseline']=baseline
+        if page and page.get('baseline'):
+            # A peer may have an independent match to a different frame.
+            # Only the current frame owns this card's delta.
+            page['baseline'].pop('frame_attribution_difference',None)
         if page and 'frame_card' not in row:
             _finish_names([page],by_id,analysis.get('sources') or [])
         if page:
@@ -380,7 +395,8 @@ def prepare(outcome,manifest):
     page_metadata=dict(status=analysis['status'],frame_result_schema='completed-frame-results/1',
         frame_card_schema=SCHEMA,frame_cards_prepared=True,run_id=manifest['run_id'],
         overview_conclusion_basis=analysis.get('overview_conclusion_basis'),
-        sources=source_rows,findings=records)
+        sources=source_rows,findings=[record for record in records
+            if not (record.get('side')=='target' and record.get('metric_kind')=='jank_reference')])
     if analysis.get('user_operation_replays'):
         page_metadata['user_operation_replays']=analysis['user_operation_replays']
     if drawing_series:page_metadata['drawing_series']=drawing_series

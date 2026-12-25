@@ -3011,6 +3011,7 @@
     "SummaryInvestigation": {
       "kind": "orchestrator",
       "members": [
+        "Trace frame cards: FrameMatchPlan -> frame_matching.reverse_by_observation -> native paired measurements -> frame_card_records.prepare -> report.js. OpenHarmony, guest and Android share one ordered assignment that prioritizes strongly similar janks. Unscoped callbacks and paired events share the full lane origin. Repeated call counts and event sequence support behavior. Weak matches use nearby ordinals or elapsed time and progress. Absolute frame work retains the observed blocker from its own resolved wait graph, without importing state deltas. The reverse card reuses the selected pair and score. Only remaining baseline janks search normal target frames. comparison_direction=baseline_to_target binds current/control slots without changing source roles.",
         "FrameMatchPlan publishes operation_alignment per capture and logical thread from the shared native drawing stages, including operations without selected jank",
         "FramewisePlan consumes verified drawing_pair windows through review_execution_flow, retaining event evidence for captures without drawing alignment and the common operation summary publication path",
         "frame_membership_ranges joins adjacent admitted spans per capture fragment for counting, retaining original stages. target_frame_balance projects all target jank, native attribution and confirmed baseline status into operation_evidence.frame_count_balance for the summary agent and frame links",

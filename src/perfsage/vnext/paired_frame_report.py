@@ -51,34 +51,35 @@ def conclusion_mode(differences):
                                for row in differences) else 'target')
 
 
-def _native_difference_row(cause):
+def _native_difference_row(cause, reverse):
     """Use the single-frame template, then format saved comparison measurements."""
     from .legacy_report_adapter import _hypothesis_detail
     from ..analysis.results import _hypothesis_title
+    own, peer = ('基线','目标') if reverse else ('目标','基线')
     detail = _hypothesis_detail(cause, impact_override_ns=cause.get('impact_duration_ns'))
     priority = cause.get('priority_detail') or {}
     if priority.get('priority_changed'):
-        detail += '；基线优先级 %s，目标优先级 %s' % (
+        detail += f'；{peer}优先级 %s，{own}优先级 %s' % (
             priority.get('baseline_selected_priority'), priority.get('selected_priority'))
     for thread in priority.get('competitors') or []:
         if 'running_delta_ns' in thread:
-            detail += '；竞争线程 %s：目标 %.3f ms，基线 %.3f ms，增量 %+.3f ms' % (
+            detail += f'；竞争线程 %s：{own} %.3f ms，{peer} %.3f ms，增量 %+.3f ms' % (
                 thread.get('thread_name') or thread.get('thread_id'), thread['running_ns']/1e6,
                 thread['baseline_running_ns']/1e6, thread['running_delta_ns']/1e6)
     supply = cause.get('supply_counterfactual') or {}
     if 'threshold_ns' in supply and 'counterfactual_estimate_ns' in supply:
         detail += '；满供给整帧估计 %.3f ms，丢帧阈值 %.3f ms' % (
             supply['counterfactual_estimate_ns']/1e6, supply['threshold_ns']/1e6)
-    detail += '；目标贡献 %.3f ms，基线贡献 %.3f ms，差值 %+.3f ms' % (
+    detail += f'；{own}贡献 %.3f ms，{peer}贡献 %.3f ms，差值 %+.3f ms' % (
         cause['target_contribution_ns']/1e6, cause['baseline_contribution_ns']/1e6,
         cause['contribution_delta_ns']/1e6)
     if cause.get('baseline_absence_policy') == 'bilateral_measurement_required':
         detail += '（同阶段双侧实测）。'
         function = cause.get('function_detail') or {}
         if 'baseline_calls' in function:
-            detail += '同名函数在目标 %d 次，基线 %d 次。' % (function['calls'], function['baseline_calls'])
+            detail += f'同名函数在{own} %d 次，{peer} %d 次。' % (function['calls'], function['baseline_calls'])
     else:
-        detail += '（基线缺失观测按 0）。'
+        detail += f'（{peer}缺失观测按 0）。'
     return dict(cause, root_cause=_hypothesis_title(cause), evidence=detail)
 
 
@@ -90,7 +91,8 @@ def project_causes(target, charts, causes=None):
     if not causes:
         return []
     if investigation.get('schema') == 'native-frame-difference/1':
-        causes = [_native_difference_row(cause) for cause in causes]
+        reverse = target['comparison'].get('direction') == 'baseline_to_target'
+        causes = [_native_difference_row(cause, reverse) for cause in causes]
     from ..analysis.report_kernel import merge_conclusions
     causes=[dict(cause,rank=index+1) for index,cause in enumerate(merge_conclusions(causes,target))]
     for cause in causes:

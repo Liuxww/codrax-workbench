@@ -118,9 +118,13 @@ class BaselineTraceLinks:
 
     def project(self, card, row):
         key = self.key(row)
-        aligned = self.aligned_source(card, row, key)
+        reverse = card.get('comparison_direction') == 'baseline_to_target'
+        if row.get('side') == 'baseline' and not reverse:
+            return card
+        aligned = None if reverse else self.aligned_source(card, row, key)
         fields = {}
-        for side, links in (('target', self.target_urls), ('baseline', self.urls)):
+        current, control = (self.urls, self.target_urls) if reverse else (self.target_urls, self.urls)
+        for side, links in (('target', current), ('baseline', control)):
             urls = links.get(key)
             if side == 'baseline' and aligned in self.source_urls and aligned not in (urls or {}):
                 urls = {**(urls or {}), aligned: self.source_urls[aligned]}
@@ -129,7 +133,7 @@ class BaselineTraceLinks:
             starts = self.wall_starts if all(sid in self.wall_starts for sid in urls) else self.starts
             ordered = sorted(urls, key=lambda sid: starts.get(sid, float('inf')))
             fields[side + '_traces'] = [dict(source_id=sid, trace_url=urls[sid]) for sid in ordered]
-        if (all(key) and not aligned and key not in self.baseline_operations
+        if (not reverse and all(key) and not aligned and key not in self.baseline_operations
                 and None not in self.uncatalogued_executions and key[:2] not in self.uncatalogued_executions
                 and (self.baseline_operations or self.uncatalogued_executions)
                 and not (card.get('baseline_match') or {}).get('matched') and not card.get('baseline')):

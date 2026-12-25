@@ -59,6 +59,19 @@ async function main(){
       await page.locator('[data-page-target="frame"]').click();
     };
 
+    const reversed=row('baseline-long','Alpha','首页','启动','Baseline CPU',{matched:true},'normal');
+    reversed.comparison_direction='baseline_to_target';
+    reversed.target.frame_attribution_difference={status:'measured',duration_us:20000};
+    await load(true,items,[reversed]);
+    await page.locator('#frViewSide').selectOption('baseline');
+    await count(1);
+    const panels=page.locator('#frameList .version-panel');
+    assert.match(await panels.first().innerText(),/基线版本/);
+    assert.match(await panels.last().innerText(),/目标版本[\s\S]*目标未丢帧/);
+    assert.match(await page.locator('#frameList').innerText(),/基线 − 目标[\s\S]*\+20\.000 ms/);
+    await page.locator('#frViewSide').selectOption('target');
+    assert.doesNotMatch(await page.locator('#frameList').innerText(),/基线 − 目标/);
+
     await load(true);
     await count(4);
     assert.equal(await picker('frFilterRadarType').count(),0);

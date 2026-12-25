@@ -316,6 +316,20 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
   assert.equal(nodes.get('frameResultCount').textContent,0,'keep a filter even when the other side has no match');
   mechanism.value='';mechanism.listeners.change();
   assert.equal(nodes.get('frameResultCount').textContent,1);
+  const reverse=context.REPORT_DATA.frame.baseline_items[0];
+  Object.assign(reverse,{comparison_direction:'baseline_to_target',baseline_match:{matched:true,baseline_priority:'jank'},
+    baseline:{frame_display_name:'doFrame 7788',frame_status:'jank',frame_duration_ms:120,analysis_results:[]},
+    difference_investigation:{status:'no_regression'}});
+  side.value='baseline';side.listeners.change();
+  const reverseHtml=nodes.get('frameList').innerHTML;
+  assert.match(reverseHtml,/基线版本[\s\S]*目标版本[\s\S]*doFrame 7788/);
+  assert.match(reverseHtml,/基线帧根因[\s\S]*目标帧根因[\s\S]*基线 − 目标/);
+  assert.match(reverseHtml,/基线帧时长不高于目标/);
+  assert.match(reverseHtml,/P1 目标丢帧/);
+  Object.assign(reverse,{baseline:null,baseline_match:{matched:false}});
+  side.listeners.change();
+  assert.match(nodes.get('frameList').innerHTML,/未匹配目标/);
+  assert.doesNotMatch(nodes.get('frameList').innerHTML,/按零记账/);
   // Missing historical inventory is distinguishable from an empty baseline.
   context.REPORT_DATA.frame.baseline_items_available=false;
   context.REPORT_DATA.frame.baseline_items=[];

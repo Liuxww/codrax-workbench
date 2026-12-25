@@ -219,6 +219,27 @@ def verify_trace_result(analysis,targets,baselines):
     assert {source['side'] for source in analysis['sources']}==({'target','baseline'} if baselines else {'target'})
     rows=analysis['findings']
     assert all(row['frame_result_complete'] for row in rows)
+    reverse=[r['frame_card'] for r in rows if r['side']=='baseline' and r.get('metric_kind')=='jank']
+    assert len(reverse)==baselines,dict(step='reverse_frame_count',expected=baselines,observed=len(reverse))
+    for card in reverse:
+        assert card.get('comparison_direction')=='baseline_to_target' and card['baseline_match']['matched']
+        assert card['target']['frame_duration_ms']==60.0 and card['baseline']['frame_duration_ms']==90.0
+        delta=card['target']['frame_attribution_difference']
+        assert delta['status']=='measured' and delta['duration_us']==-30000,dict(step='reverse_delta',observed=delta)
+    if baselines:
+        # The acceptance captures each contain one jank. Check the exact
+        # source and VSync in both directions, even for equal durations.
+        from collections import Counter
+        pairs={'target':Counter(),'baseline':Counter()}
+        for row in rows:
+            if row.get('metric_kind','jank')!='jank':continue
+            card=row['frame_card']
+            own=(row['source_id'],card['target']['vsync_id'])
+            peer=(card['baseline']['source_id'],card['baseline']['vsync_id'])
+            score=card['baseline_match']['score']
+            pair=(own,peer) if row['side']=='target' else (peer,own)
+            pairs[row['side']][pair,score]+=1
+        assert pairs['target']==pairs['baseline'],dict(step='reciprocal_frame_pairs',observed=pairs)
     # Final findings retain baseline cards as well as target cards.
     rows=[row for row in rows if row['side']=='target']
     assert len(rows)==targets,dict(step='target_frame_count',expected=targets,observed=len(rows))

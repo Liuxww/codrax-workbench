@@ -8,9 +8,12 @@ from perfsage.vnext.legacy_report_adapter import adapt
 def trace(path, *, duration, work=(), switches=(), priorities=(), frequency=(), points=(), running_start=.9,
           platform='aosp', lost=False):
     events = []
+    def thread_name(tid):
+        return {100: 'com.example.app', 101: 'RenderThread'}.get(tid, 'Worker')
+
     def event(t, text, tid=100):
         events.append((t, '%s-%d (100) [000] .... %.9f: %s\n' % (
-            'com.example.app' if tid == 100 else 'Worker', tid, t, text)))
+            thread_name(tid), tid, t, text)))
     event(running_start, 'sched_switch: prev_comm=swapper prev_pid=0 prev_prio=120 prev_state=R ==> '
           'next_comm=com.example.app next_pid=100 next_prio=120')
     # Supply a real predecessor boundary so this suite isolates difference
@@ -32,8 +35,8 @@ def trace(path, *, duration, work=(), switches=(), priorities=(), frequency=(), 
             blocked = False
         event(t, 'sched_switch: prev_comm=%s prev_pid=%d prev_prio=%d prev_state=%s ==> '
               'next_comm=%s next_pid=%d next_prio=%d' % (
-                  'com.example.app' if prev == 100 else 'Worker', prev, priority, state,
-                  'com.example.app' if nxt == 100 else 'Worker', nxt, priority), prev)
+                  thread_name(prev), prev, priority, state,
+                  thread_name(nxt), nxt, priority), prev)
         if prev == 100 and state in ('D', 'S'):
             blocked = True
     for t, priority in priorities:
@@ -430,6 +433,33 @@ def test_d_compares_lock_callers(tmp_path):
     assert cause['contribution_delta_ns'] == 20000000
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_paired_frame_keeps_observed_blocker_in_absolute_work(tmp_path, platform):
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    for path, end in [(t, 1.075), (b, 1.015)]:
+        switches = [(1.005, 100, 200, 'S', 120), (end, 200, 100, 'S', 120)]
+        points = [(1.006, 'print: B|100|WorkerTask', 200), (end-.001, 'print: E', 200)]
+        work = []
+        if platform != 'harmony':
+            # A distinct render participant triggers joint frame accounting.
+            work.append((end+.0005, end+.0045, 'postAndWait'))
+            switches.extend([(end+.001, 100, 101, 'S', 120), (end+.004, 101, 100, 'S', 120)])
+            points.extend([(end+.0011, 'print: B|100|DrawFrame 41', 101), (end+.0039, 'print: E', 101)])
+        trace(path, duration=round(end-1+.005, 3), platform=platform, switches=switches, points=points, work=work)
+    result = _native(tmp_path, t, b, frame_cards=True, config_overrides={'frame_platform': platform})
+    row, = [r for r in result['analysis']['findings'] if r['metric_kind'] == 'jank']
+    card = row['frame_card']
+    assert card['baseline_match']['matched']
+    target = card['target']
+    assert target['frame_attribution']['admitted'][0]['mechanism'] == 'sleep_dependency'
+    if platform != 'harmony':
+        cause = next(x for x in target['frame_analysis']['candidate_audit'] if x['mechanism'] == 'sleep_dependency')
+        # Main sleeps for 70 ms on Worker and another 3 ms on RenderThread.
+        # Only the 2.8 ms inside DrawFrame belongs to the renderer.
+        assert cause['observed_ns'] == 70_200_000
+        assert cause['impact_duration_ns'] == 68_000_000
+
+
 def test_sleep_follows_wakeup_blocker_and_compares_its_contribution(tmp_path):
     _, finding = pair(tmp_path,
         dict(duration=.08, switches=[(1.005, 100, 200, 'S', 120), (1.035, 200, 100, 'S', 120)],
@@ -508,3 +538,142 @@ def test_sleep_compares_java_lock_waits(tmp_path):
     assert cause['mechanism'] == 'lock_contention'
     assert cause['baseline_contribution_ns'] == 10000000
     assert cause['contribution_delta_ns'] == 20000000
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+@pytest.mark.parametrize('target_duration', [.025,.055])
+def test_baseline_reverse_frame_cards(tmp_path, platform, target_duration):
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    trace(t, duration=target_duration, work=[(1.005, 1.015, 'layout')], platform=platform)
+    trace(b, duration=.08, work=[(1.005, 1.035, 'layout')], platform=platform)
+    outcome = _native(tmp_path, t, b, frame_cards=True, config_overrides={'frame_platform': platform})
+    rows = outcome['analysis']['findings']
+    current, = [r for r in rows if r['side']=='baseline' and r['metric_kind']=='jank']
+    card = current['frame_card']
+    assert card['comparison_direction']=='baseline_to_target'
+    assert card['baseline_match']['matched']
+    assert card['target']['frame_duration_ms']==80
+    assert card['baseline']['frame_duration_ms']==target_duration*1000
+    assert card['baseline']['frame_status']==('normal' if target_duration<.033 else 'jank')
+    assert card['baseline']['analysis_results']
+    assert card['target']['frame_attribution_difference']['duration_us']==round((.08-target_duration)*1e6)
+    targets = [r for r in rows if r['side']=='target']
+    if target_duration<.033:
+        assert not targets
+        assert card['difference_investigation']['attribution']['wall_delta_ns']==55000000
+    else:
+        forward, = targets
+        assert forward['frame_card']['baseline']['frame_duration_ms']==80
+        assert forward['frame_card']['target']['frame_attribution_difference']['duration_us']==-25000
+
+
+@pytest.mark.parametrize('platform', ['aosp','guest','harmony'])
+def test_reverse_missing_target_is_not_a_zero_duration_control(tmp_path,platform):
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    trace(t,duration=.015,platform=platform)
+    t.write_text(t.read_text().replace('Choreographer#doFrame','Other').replace('ReceiveVsync','Other'))
+    trace(b,duration=.080,platform=platform)
+    outcome=_native(tmp_path,t,b,frame_cards=True,config_overrides={'frame_platform':platform})
+    row,=[r for r in outcome['analysis']['findings'] if r['side']=='baseline' and r['metric_kind']=='jank']
+    card=row['frame_card']
+    assert card['comparison_direction']=='baseline_to_target'
+    assert not card['baseline_match']['matched'] and not card['baseline']
+    assert not card['target'].get('frame_attribution_difference')
+    assert not card['difference_results']
+
+
+def _callback_trace(path, platform, frames):
+    import re
+    from test_native_frame_matching_parity import _trace
+    _trace(path, frames)
+    if platform == 'harmony':
+        path.write_text(re.sub(r'(\d+\.\d+): print: B\|100\|Choreographer#doFrame (\d+)',
+            lambda m: f'{m[1]}: print: B|100|H:ReceiveVsync name:WM_100 now:{round(float(m[1])*1e9)} vsyncId:{m[2]}',
+            path.read_text()))
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('near', [True, False])
+def test_full_callback_clock_and_event_fallback(tmp_path, platform, near):
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    event = ['MSG_DISPATCH_APP_VISIBILITY']
+    # Before the first jank there are normal callbacks. The event and both
+    # callback offsets must use the same clock even without detailed evidence.
+    start = 1.250 if near else 2.000
+    _callback_trace(t, platform, [(40, 1., .01, []), (41, 1.1, .01, event),
+                                  (42, start, .08, ['performDraw'])])
+    _callback_trace(b, platform, [(20, 1., .01, []), (21, 1.1, .01, event),
+                                  (22, 1.15, .02, ['NoDrawWork']), (23, start, .01, ['Other'])])
+    result = _native(tmp_path, t, b, frame_cards=True, config_overrides={'frame_platform': platform})
+    row, = [r for r in result['analysis']['findings'] if r['metric_kind'] == 'jank']
+    card = row['frame_card']
+    assert card['baseline_match']['matched']
+    assert card['baseline']['vsync_id'] == (22 if near else 23)
+    # Android and guest include the gap after the previous callback.
+    delta = card['target']['frame_duration_ms'] - card['baseline']['frame_duration_ms']
+    assert card['target']['frame_attribution_difference']['duration_us'] == round(delta * 1000)
+    if not near:
+        assert card['baseline_match']['score'] == 0
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_zero_score_without_landmarks_is_still_a_match(tmp_path, platform):
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    _callback_trace(t, platform, [(41, 1., .08, ['Record View#draw()'])])
+    _callback_trace(b, platform, [(21, 1., .02, ['Other'])])
+    result = _native(tmp_path, t, b, frame_cards=True, config_overrides={'frame_platform': platform})
+    row, = [r for r in result['analysis']['findings'] if r['metric_kind'] == 'jank']
+    card = row['frame_card']
+    assert card['baseline_match']['matched'] and card['baseline_match']['score'] == 0
+    assert card['baseline']['vsync_id'] == 21
+    assert card['baseline']['frame_status'] == 'normal'
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_repeated_calls_distinguish_same_marker_names(tmp_path, platform):
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    shared = ['Decode'] * 8 + ['Transact'] * 3 + ['Record View#draw()']
+    _callback_trace(t, platform, [(42, 1., .08, shared + ['LockWait'] * 5)])
+    _callback_trace(b, platform, [(22, 1., .07, shared[6:]), (23, 1.10, .05, shared)])
+    result = _native(tmp_path, t, b, frame_cards=True, config_overrides={'frame_platform': platform})
+    cards = {r['frame_card']['target']['vsync_id']: r['frame_card'] for r in result['analysis']['findings']
+             if r['metric_kind'] == 'jank'}
+    assert cards[42]['baseline']['vsync_id'] == 23
+    assert cards[23]['baseline']['vsync_id'] == 42
+    assert cards[42]['baseline_match']['score'] == cards[23]['baseline_match']['score'] >= .60
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('swap', [False, True])
+def test_unified_pair_keeps_similar_janks_ahead_of_extra_normal_coverage(tmp_path, platform, swap):
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    shared = ['Shared', 'layout', 'scroll', 'performDraw', 'RenderView']
+    # Matching 41 to normal frame 20 would leave only the weak 42 for jank 21.
+    _callback_trace(t, platform, [(41, 1., .080, shared), (42, 1.09, .065, ['Shared', 'Other'])])
+    _callback_trace(b, platform, [(20, .97, .020, shared), (21, 1., .057, shared)])
+    if swap:
+        t, b = b, t
+    outcome = _native(tmp_path, t, b, frame_cards=True, config_overrides={'frame_platform': platform})
+    cards = {r['frame_card']['target']['vsync_id']: r['frame_card'] for r in outcome['analysis']['findings']
+             if r['metric_kind'] == 'jank'}
+    assert set(cards) == {21, 41, 42}
+    for own, peer in [(21, 41), (41, 21)]:
+        assert cards[own]['baseline']['vsync_id'] == peer
+        assert cards[own]['baseline_match']['matched']
+    assert cards[41]['baseline_match']['score'] == cards[21]['baseline_match']['score'] > .60
+    assert not cards[42]['baseline'] or cards[42]['baseline']['frame_status'] == 'normal'
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_reverse_normal_reference_keeps_own_counter_window(tmp_path, platform):
+    from test_native_frame_matching_parity import _trace
+    t, b = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    _trace(t, [(41, 1., .010, ['jank_event_sync: jank_frames=1', 'SharedBusiness'])], render=True)
+    _trace(b, [(46, 1., .075, ['SharedBusiness'])], render=True)
+    outcome = _native(tmp_path, t, b, frame_cards=True, config_overrides={'frame_platform': platform})
+    row, = outcome['analysis']['findings']
+    assert row['side'] == 'baseline'
+    peer = row['frame_card']['baseline']
+    assert peer['source_id'] == 'target' and peer['vsync_id'] == 41
+    assert peer['frame_status'] == 'normal'
+    assert peer['start_ns'] < 1_000_000_000

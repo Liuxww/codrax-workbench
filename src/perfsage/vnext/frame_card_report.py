@@ -752,6 +752,7 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
     if data['report_layout'].get('has_baseline'):
         data['frame']['baseline_items_available']=meta.get('baseline_frame_cards_available',False)
         if data['frame']['baseline_items_available']:
-            data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'],executions=executions,packed=frame_scan.packed,aliases=aliases)
+            data['frame']['baseline_items']=SavedFrameCards(reader,projection,positions=positions['baseline'],
+                baseline_links=frame_scan.baseline_links,executions=executions,packed=frame_scan.packed,aliases=aliases)
     yield from _render_projected(data,meta,transform,scratch_dir=reader.path.parent,
         gap_collection_status=gap_collection_status,platform_view=platform_view)

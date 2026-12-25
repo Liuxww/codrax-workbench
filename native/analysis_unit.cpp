@@ -669,6 +669,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         scenario_catalog=operation_analysis::resolve_scenario_operations(sources,range_input,control);
     const bool operation_thresholds=request.at("kind").text()=="trace"&&!range_input.at("local_scopes").items().empty();
     const auto* replay_cards=std::get_if<bool>(&request.at("frame_cards_only").data);
+    range_input["_reverse_frame_cards"]=replay_cards&&*replay_cards&&has_baseline&&request.at("kind").text()=="trace";
     const bool replay_enabled=operation_thresholds&&replay_cards&&*replay_cards;
     const auto collect_replays=[&](const Value* matching,const operation_analysis::OperationBindings* catalogue=nullptr) {
         if(!replay_enabled)return;
@@ -1235,7 +1236,6 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     std::set<std::string> baseline_references;
     for(const auto& requested:initial_requests)
         if(requested.identity.at("purpose").text()=="baseline_frame_reference"&&
-           requested.identity.at("side").text()=="baseline"&&
            requested.identity.at("metric_kind").text()=="jank_reference")
             baseline_references.insert(requested.identity.at("observation_id").text());
     std::set<std::string> normal_controls;
@@ -1259,7 +1259,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
             projection_observation=finding.at("observation_id").text();
             const auto& identity=finding.at("scope_identity");object(identity,"finding scope identity");
             const bool reference=baseline_references.count(finding.at("observation_id").text())&&
-                finding.at("side").text()=="baseline"&&finding.at("metric_kind").text()=="jank_reference";
+                finding.at("metric_kind").text()=="jank_reference";
             const bool control_finding=normal_controls.count(finding.at("observation_id").text())&&
                 finding.at("side").text()=="target"&&finding.at("metric_kind").text()=="jank_control";
             const bool business=original_scopes.count(finding_scope_key(identity))||reference||control_finding;

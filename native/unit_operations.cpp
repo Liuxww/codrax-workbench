@@ -1457,6 +1457,8 @@ void apply_frame_detail_demand(ScopePlan& plan,const SourceSet& sources,
         for(const auto& link:scope.frame_links)
             selected_target_frames.emplace(scope.source_index,link.tid,link.start_ns,link.end_ns);
     }
+    // An otherwise count-only target may be a reference for a baseline jank.
+    const bool reverse_cards=truthy(get(input,"_reverse_frame_cards"))&&!baseline_fault_frames.empty();
     const bool whole_normal=target_seen&&target_frames>0&&!global_uncertain&&!global_problem;
     plan.comparison_count_only_frames.assign(plan.frames->rows.size(),0);
     I count_only=0;
@@ -1507,7 +1509,8 @@ void apply_frame_detail_demand(ScopePlan& plan,const SourceSet& sources,
     }
     for(const auto& scope:plan.scopes)detailed.at(scope.source_index)=1;
     for(std::size_t source=0;source<sources.entries.size();++source)
-        plan.comparison_count_only_sources[source]=seen[source]&&!detailed[source];
+        plan.comparison_count_only_sources[source]=seen[source]&&!detailed[source]&&
+            !(reverse_cards&&source_side(sources,source)=="target");
     const auto remap=[&](V& row) {
         const auto index=int_at(row,"scope_ordinal");if(!index)return;
         const I count=std::max<I>(1,int_at(row,"thread_count").value_or(1));I first=-1,kept=0;
