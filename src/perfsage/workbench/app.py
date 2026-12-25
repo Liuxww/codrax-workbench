@@ -74,7 +74,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     from .report_snapshots import SnapshotReads
     app.add_middleware(SnapshotReads)
     from .ui_assets import load_ui
+    from .. import __version__
+    from .default_codrax import agent_versions
     release, index_html, ui_assets = load_ui()
+    versions = {'workbench': __version__, 'codrax_agent': agent_versions(store)}
     runtime_root=Path(__file__).resolve().parents[3]
     runtime_release=runtime_root.name if (runtime_root/'release.json').is_file() else None
     from ..vnext.window_tasks import _engine_revision
@@ -407,7 +410,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     def capabilities(request:Request):
         user(request)
         return {'kinds':list(TASK_KINDS),'modes':list(MODES),'models':'disabled_in_basic_profile','viewers':[],'access_mode':'shared_authenticated',
-                'input_limits':{key:quota[key] for key in ('max_upload_bytes','max_project_bytes','max_files')}}
+                'versions':versions,'input_limits':{key:quota[key] for key in ('max_upload_bytes','max_project_bytes','max_files')}}
 
     @app.get('/health')
     @app.get(API+'/status')

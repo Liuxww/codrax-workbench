@@ -26,6 +26,30 @@ def test_default_connects_discovered_tool_idempotently_without_invoking(tmp_path
     assert read(store)['revision']==row['revision']+1
 
 
+def test_agent_revision_requires_matching_binary_and_never_uses_workbench_commit(tmp_path, monkeypatch):
+    import hashlib
+    import subprocess
+    from perfsage.workbench.default_codrax import agent_versions
+    store = Store(tmp_path/'service').initialize()
+    basic_profile(store)
+    tool = tmp_path/'codrax'
+    tool.write_bytes(b'local build')
+    connect_defaults(store, executable=str(tool))
+    monkeypatch.setattr(subprocess, 'run', lambda args, **kwargs: subprocess.CompletedProcess(
+        args, 0, stdout=b'codrax dev (built unknown; revision unknown)\n'))
+    manifest = tmp_path/'release.json'
+    revision = 'bc12' * 10
+    receipt = dict(git_revision='a' * 40, codrax_sha256=hashlib.sha256(tool.read_bytes()).hexdigest())
+    manifest.write_text(json.dumps(receipt))
+    assert agent_versions(store) == [dict(version='dev', revision=None)]
+    manifest.write_text(json.dumps(dict(receipt, codrax_revision=revision)))
+    assert agent_versions(store) == [dict(version='dev', revision=revision)]
+    tool.write_bytes(b'replacement')
+    assert agent_versions(store) == [dict(version='dev', revision=None)]
+    manifest.write_text('{')
+    assert agent_versions(store) == [dict(version='dev', revision=None)]
+
+
 def test_preserves_registered_endpoints_and_operator_configuration(tmp_path):
     store=Store(tmp_path/'service').initialize();basic_profile(store)
     tool=tmp_path/'codrax';tool.write_text('synthetic')

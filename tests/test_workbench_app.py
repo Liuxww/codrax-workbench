@@ -17,6 +17,9 @@ def test_brand_icon_is_public_svg_and_release_versioned(service):
     page=client.get('/').text
     assert 'rel="icon" type="image/svg+xml"' in page
     assert '/web/codrax.svg?v=' in page
+    assert '<strong>Codrax</strong>' in page
+    assert 'class="sidebar-brand"' in page and '>Codrax</strong><button id="assistant-new"' in page
+    assert 'id="workbench-version"' in page and 'id="agent-version"' in page
     assert client.get('/web/codrax.svg?v=old').status_code==409
     assert client.get('/web/private.svg').status_code==404
 
@@ -327,6 +330,39 @@ def test_upload_type_mismatch_rejected_without_creating_data_or_job(service,name
         assert before==[db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]
                         for table in ('assets','datasets','jobs')]
     assert not list(app.state.store.project_dir(project['id']).glob('uploads/*'))
+
+
+def test_versions_follow_default_cli_once_per_executable(service, tmp_path, monkeypatch):
+    import subprocess
+    from perfsage import __version__
+    from perfsage.workbench.default_codrax import connect_defaults
+    app, client, *_ = service
+    route = '/api/workbench/v1/capabilities'
+    assert client.get(route).json()['versions'] == {'workbench': __version__, 'codrax_agent': []}
+    paths = [tmp_path / name for name in ('first', 'second', 'slow', 'other')]
+    for path in paths:
+        path.touch()
+    endpoints = [{'path': str(p)} for p in [paths[0], *paths]]
+    connect_defaults(app.state.store, configuration={'enabled': True, 'executables': endpoints})
+    probes = []
+    def probe(args, **options):
+        assert args[1:] == ['--version']
+        probes.append(args[0])
+        if args[0] == str(paths[2]):
+            raise subprocess.TimeoutExpired(args, options['timeout'])
+        output = {str(paths[0]): b'codrax 0.1.20261224-dirty (built today; revision abc123456789-dirty)\n',
+                  str(paths[1]): b'codrax dev (built unknown; revision unknown)\n'}
+        return subprocess.CompletedProcess(args, 0, stdout=output.get(args[0], b'private diagnostic'))
+    monkeypatch.setattr(subprocess, 'run', probe)
+    restarted = TestClient(create_app(tmp_path, hosts=('testserver',), origins=('http://testserver',)))
+    assert restarted.get(route).status_code == 401
+    restarted.cookies.update(client.cookies)
+    for _ in range(2):
+        assert restarted.get(route).json()['versions'] == {
+            'workbench': __version__, 'codrax_agent': [
+                {'version': '0.1.20261224-dirty', 'revision': 'abc123456789-dirty'},
+                {'version': 'dev', 'revision': None}, None]}
+    assert probes == list(map(str, paths))
 
 
 def test_page_release_and_optional_session_probe(service):

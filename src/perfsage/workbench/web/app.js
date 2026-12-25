@@ -485,6 +485,21 @@ async function enter(session) {
   $('workspace').hidden = false; $('password-panel').hidden = true; $('password-back').hidden = false;
   tab('assistant');$('assistant-panel').hidden=false;
   const [workspace,capabilities] = await readBatch([request('/workspace',{method:'POST',body:{}}),request('/capabilities')]); state.projects = [workspace];
+  const versions = capabilities.versions;
+  if (versions) {
+    $('workbench-version').textContent = `v${versions.workbench} · ${pageRelease.slice(0,8)}`;
+    $('workbench-version').title = `工作台发布标识 ${pageRelease}`;
+    const agents = versions.codrax_agent.map(agent => {
+      if (!agent) return node('span', '未知');
+      const {version, revision} = agent;
+      const label = version === 'dev' ? '开发版' : version;
+      const entry = node('span', label);
+      if (revision) entry.append(node('span', ` Git ${revision.slice(0,8)}`));
+      entry.title = `${version === 'dev' ? '开发版（未写入版本号）' : version}\nGit 提交 ${revision || '未知'}`;
+      return entry;
+    });
+    $('agent-version').replaceChildren(...(agents.length ? agents : [node('span', '未启用')]));
+  }
   state.inputLimits = capabilities.input_limits || {};
   $('upload-limits').textContent = state.inputLimits.max_upload_bytes ? `单文件上限 ${(state.inputLimits.max_upload_bytes/1048576).toFixed(0)} MiB；归档输入总容量 ${(state.inputLimits.max_project_bytes/1073741824).toFixed(1)} GiB。` : '上传容量由服务器配置。';
   options($('project-select'), state.projects, x => x.name, state.project?.id);

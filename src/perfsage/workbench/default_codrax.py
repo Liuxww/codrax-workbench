@@ -1,9 +1,62 @@
 """Local default-profile registration; never invokes a model or edits tools."""
 import hashlib
 import json
+import re
 import shutil
+import subprocess
 from pathlib import Path
 from .storage import encode, audit
+
+
+DEFAULT_PROFILES = "SELECT * FROM profiles WHERE project_id IS NULL AND name IN ('默认分析','基础规则（无模型）') ORDER BY id"
+GIT_REVISION = re.compile(r'[0-9a-fA-F]{7,40}(?:-dirty)?')
+
+
+def _hash_executable(path, digest):
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+
+
+def _release_revision(path):
+    """Local paired builds can omit Go build metadata. Bind the receipt to this binary."""
+    try:
+        release = json.loads(Path(path).with_name('release.json').read_text(encoding='utf-8'))
+        revision = release.get('codrax_revision') if isinstance(release, dict) else None
+        if not isinstance(revision, str) or not GIT_REVISION.fullmatch(revision):
+            return None
+        digest = hashlib.sha256()
+        _hash_executable(path, digest)
+        if digest.hexdigest() == release.get('codrax_sha256'):
+            return revision
+    except (OSError, ValueError):
+        return None
+
+
+def agent_versions(store):
+    """Snapshot the default profile's CLI versions once, outside the login path."""
+    with store.db() as db:
+        profile = db.execute(DEFAULT_PROFILES).fetchone()
+    config = json.loads(profile['config']).get('codrax') if profile else None
+    if not config or not config.get('enabled'):
+        return []
+    versions = []
+    for path in dict.fromkeys(item if isinstance(item, str) else item['path'] for item in config['executables']):
+        try:
+            result = subprocess.run([path, '--version'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, timeout=3, check=True)
+        except (OSError, subprocess.SubprocessError):
+            versions.append(None)
+            continue
+        match = re.fullmatch(rb'codrax ([\w.+-]+)(?: \(built [^;\r\n]+(?:; revision ([\w-]+))?\))?', result.stdout.strip())
+        if not match:
+            versions.append(None)
+            continue
+        revision = (match[2] or b'').decode('ascii')
+        if not GIT_REVISION.fullmatch(revision):
+            revision = _release_revision(path)
+        versions.append((match[1].decode('ascii'), revision))
+    return [dict(version=item[0], revision=item[1]) if item else None for item in dict.fromkeys(versions)]
 
 
 def connect_defaults(store, discover=shutil.which, *, executable=None, cwd=None, configuration=None):
@@ -17,7 +70,7 @@ def connect_defaults(store, discover=shutil.which, *, executable=None, cwd=None,
             managed['semantic_version']='codrax-auto-cli/1:pending'
         managed=validate_config(managed)
     with store.db() as db:
-        profiles=[dict(row) for row in db.execute("SELECT * FROM profiles WHERE project_id IS NULL AND name IN ('默认分析','基础规则（无模型）')")]
+        profiles=[dict(row) for row in db.execute(DEFAULT_PROFILES)]
     updates=[]
     for profile in profiles:
         try:
@@ -37,8 +90,7 @@ def connect_defaults(store, discover=shutil.which, *, executable=None, cwd=None,
                 digest=hashlib.sha256()
                 for endpoint in endpoints:
                     path=endpoint if isinstance(endpoint,str) else endpoint['path']
-                    with Path(path).open('rb') as stream:
-                        for block in iter(lambda:stream.read(1024*1024),b''):digest.update(block)
+                    _hash_executable(path, digest)
                 digest.update(encode(endpoints).encode('utf-8'))
                 codrax['semantic_version']='codrax-auto-cli/1:'+digest.hexdigest()
             from ..vnext.codrax_runner import validate_config
