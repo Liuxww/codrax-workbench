@@ -255,12 +255,13 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
     release.parent.chmod(0o755) # root's restrictive umask must not hide releases from the service.
     snapshot(project,release)
     retire_sources(release,stage)
+    dispatcher_checks=[]
     if online_anchor:
         from online_update import incompatible_file
         previous=json.loads((online_anchor/'release.json').read_text(encoding='utf8'))['files']
         trees=tuple(tree+'/' for tree in TREES)
         sources={k:v for k,v in previous.items() if k.startswith(trees) or k in FILES}
-        reason=incompatible_file(sources,inventory(release),online_anchor,release)
+        reason=incompatible_file(sources,inventory(release),online_anchor,release,dispatcher_checks=dispatcher_checks)
         if reason:raise ValueError(f'{reason} 不兼容，请使用 --full 完整更新。')
     env=source_environment(release,dict(os.environ,PYTHONDONTWRITEBYTECODE='1',
         TMPDIR=str(stage/'tmp'),TMP=str(stage/'tmp'),TEMP=str(stage/'tmp'),PIP_CACHE_DIR=str(project/'runtime/build/pip-cache')))
@@ -271,11 +272,17 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
     # Code metadata belongs to the copied generation; only the private feature
     # selection remains at the installation's existing configuration location.
     values=requirements(release,deployment=project/'runtime/config/deployment.json')
+    if online_anchor:
+        # A hot update must keep the dispatcher's interpreter and package
+        # versions. Resolve against that sealed lock, even with a wheelhouse.
+        baseline_python=Path(json.loads((online_anchor/'interpreter.json').read_text(encoding='utf8'))['base'])
+        values=[*values,'--constraint',str(online_anchor/'requirements.lock')]
     ensure_dependencies(release,venv,env,runner,wheelhouse,values=values,creator=baseline_python)
     runner([python,'-m','pip','check'],env)
-    # Freeze the resolved candidate for evidence, not the obsolete environment
-    # as constraints that prevent legitimate dependency upgrades.
+    # Full installations can still resolve and freeze upgraded dependencies.
     runner([python,'-c',DEPENDENCY_LOCK,release/'requirements.lock'],env)
+    if online_anchor and (release/'requirements.lock').read_bytes()!=(online_anchor/'requirements.lock').read_bytes():
+        raise ValueError('requirements.lock 不兼容，请使用 --full 完整更新。')
     build_native(release,stage,python,env,runner,cache_dir=project/'runtime/build/native-cache')
     # Compile before sealing so a read-only service need not parse all modules
     # while the old Web listener is down. The inventory covers these files too.
@@ -288,8 +295,10 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
     if scratch.parent.is_symlink():raise ValueError('Service temporary directory must not be a link: '+str(scratch.parent))
     scratch.parent.mkdir(parents=True,exist_ok=True,mode=0o700);scratch.mkdir(mode=0o700)
     runner(['chown','perfsage:perfsage',scratch.parent,scratch],env)
-    service=['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(release).items()],
-        'TMPDIR='+str(scratch),'TMP='+str(scratch),'TEMP='+str(scratch)]
+    def service_command(root):
+        return ['sudo','-u','perfsage','env',*[key+'='+value for key,value in native_environment(root).items()],
+                'TMPDIR='+str(scratch),'TMP='+str(scratch),'TEMP='+str(scratch)]
+    service=service_command(release)
     if (project/'runtime/data/service.sqlite').is_file():
         runner([*service,python,'-m','perfsage.workbench.cli','--workspace',project/'runtime/data',
                 'check-deployment','--warn-stale-registrations',*(['--check-full-backup'] if backup_enabled else []),
@@ -306,5 +315,10 @@ def prepare_release(project,stage,runner,wheelhouse=None,*,baseline_python=None,
             accepted.get('python')!=str(python) or accepted.get('native')!=str(library) or
             accepted.get('implementation',{}).get('artifact_sha256')!=_digest(library)):
         raise ValueError('candidate acceptance receipt mismatch: '+str(scratch))
+    if dispatcher_checks:
+        print('Checking retained dispatcher against candidate jobs: '+', '.join(dispatcher_checks),flush=True)
+        runner([*service_command(online_anchor),
+                online_anchor/'venv/bin/python',release/'deploy/workbench-linux/release_probe_service.py',
+                online_anchor,scratch,*dispatcher_checks],env)
     verify_release(release)
     return release,env

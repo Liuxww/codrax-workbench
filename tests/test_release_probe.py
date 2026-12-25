@@ -464,8 +464,17 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
     assert scenarios['fence_window']['evidence']['summary_model_calls']>=1
     assert scenarios['version_target']['evidence']['summary_model_calls']>0
     assert scenarios['version_comparison']['evidence']['summary_model_calls']>0
-    from release_probe_service import SERVICE_SCENARIOS
+    from release_probe_service import SERVICE_SCENARIOS,check_dispatcher
     assert all(row['evidence']['job_id'] for row in report['scenarios'][:len(SERVICE_SCENARIOS)])
+    root=Path(__file__).resolve().parents[1]
+    check_dispatcher(root,tmp_path)
+    with pytest.raises(ValueError,match='wrong worker'):
+        check_dispatcher(tmp_path,tmp_path)
+    from perfsage.workbench import worker
+    with monkeypatch.context() as changed:
+        changed.setattr(worker,'publication_summary',lambda *_:('completed',dict(input_error_count=0)))
+        with pytest.raises(ValueError,match='recovery outcome mismatch: trace_comparison'):
+            check_dispatcher(root,tmp_path)
     from perfsage.workbench.storage import Store
     with Store(tmp_path/'s').db() as db:
         for name in ('trace_comparison','sys_trace_comparison'):

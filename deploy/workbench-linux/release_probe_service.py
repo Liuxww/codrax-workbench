@@ -21,6 +21,46 @@ SERVICE_SCENARIOS=('single_trace','multiple_traces','trace_comparison','marker_a
                    'agent_low','agent_medium','agent_high')
 
 
+def check_dispatcher(anchor, scratch):
+    """Read the candidate's synthetic jobs through the retained scheduler's APIs."""
+    from perfsage.workbench import worker
+    from perfsage.workbench.storage import Store
+    from perfsage.workbench.version_source_lifecycle import owns_versions
+    from perfsage.vnext import tasks
+
+    if Path(worker.__file__).resolve() != anchor/'src/perfsage/workbench/worker.py':
+        raise ValueError('dispatcher probe imported the wrong worker: '+worker.__file__)
+    report=json.loads((scratch/'acceptance.json').read_text(encoding='utf8'))
+    store=Store(scratch/'s')
+    scenarios={row['name']:row for row in report['scenarios']}
+    for name in SERVICE_SCENARIOS:
+        evidence=scenarios[name]['evidence']
+        with store.db() as db:
+            job=db.execute('SELECT * FROM jobs WHERE id=?',(evidence['job_id'],)).fetchone()
+        if not job or job['engine_run_id']!=evidence['run_id']:
+            raise ValueError('dispatcher job mismatch: '+name)
+        request=worker.validate_request(job)
+        if owns_versions(store,request)!=(name in ('version_target','version_comparison')):
+            raise ValueError('dispatcher version ownership mismatch: '+name)
+        workspace=worker.execution_workspace(store,job)
+        result=tasks.lookup_task(workspace,job['engine_request_id'])
+        if (not result or result['run_id']!=job['engine_run_id'] or result['status']!='completed'
+                or evidence['result'] not in result['artifacts'].values() or 'report.html' not in result['artifacts']):
+            raise ValueError('dispatcher task or artifact mismatch: '+name)
+        status,summary=worker.publication_summary(store,job,request,result)
+        if (status!=job['status'] or status!=evidence['job_status'] or summary['input_error_count']
+                or summary.get('goal_outcome')!=json.loads(job['projection']).get('goal_outcome')):
+            raise ValueError('dispatcher recovery outcome mismatch: '+name)
+    print(f'Dispatcher {anchor.name} verified {len(SERVICE_SCENARIOS)} candidate jobs',flush=True)
+
+
+if __name__=='__main__':
+    anchor,scratch=map(Path,sys.argv[1:3])
+    check_dispatcher(anchor,scratch)
+    (scratch/'dispatcher.json').write_text(json.dumps(dict(anchor=str(anchor),
+        candidate=str(Path(__file__).resolve().parents[2]),files=sys.argv[3:])),encoding='utf8')
+
+
 def synthetic_agent(scratch):
     """Exercise the configured CLI boundary without production tools or a model."""
     scratch=Path(scratch);script=scratch/'acceptance-agent.py';calls=scratch/'agent-calls.jsonl'
@@ -849,6 +889,16 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                     test_case_names=['music','scroll'])
                 count=4 if paired else 2
                 verify_trace_result(analysis,2,2 if paired else 0)
+                # Exercise the Web reader against both published operation
+                # summaries. The paired report must expose the revised text.
+                from perfsage.workbench.report_findings import compact_overview,project
+                from perfsage.vnext.result_store import ResultReader
+                reader=ResultReader(Path(evidence['result']))
+                excerpts=project(reader,compact_overview(reader,lambda:None))
+                marker='SYNTHETIC_OPERATION_SUMMARY_REVISED' if paired else 'SYNTHETIC_OPERATION_SUMMARY'
+                operations={index for section,index,_,text in excerpts if section=='operation' and marker in text}
+                if operations!={1,2}:
+                    raise ValueError(f'{name} report query missing operation summaries: found={sorted(operations)}')
                 summary=analysis['overview']['agent_version_summary']
                 assert summary['status']=='succeeded',summary
                 operation_rows=analysis['overview'].get('operation_comparison',{}).get('rows',[])

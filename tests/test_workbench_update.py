@@ -313,6 +313,39 @@ def test_online_packaging_changes_at_both_checks(tmp_path, change, blocked):
         assert module.verify_release(candidate)['files']['pyproject.toml'] != before
 
 
+def test_online_frame_report_update_keeps_worker_generation(tmp_path):
+    import json
+    from perfsage.workbench.online_release import launch, worker_release
+    from test_release_runtime import commands, installation
+
+    project, *_ = installation(tmp_path)
+    for stage in ('old', 'new', 'mixed'):
+        (tmp_path/stage).mkdir()
+    package = project/'src/perfsage'
+    (package/'vnext').mkdir()
+    files = [Path('report_html_projection.py')] + [
+        Path('vnext')/name for name in ('ledger_overview.py', 'legacy_report_adapter.py',
+            'operation_behavior_report.py', 'problem_overview.py', 'run_identity.py', 'version_summary.py')]
+    for path in files:
+        (package/path).write_text('# original')
+    scheduler = package/'workbench/scheduler.py'
+    scheduler.write_text('# original')
+    anchor, _ = module.prepare_release(project, tmp_path/'old', commands([]))
+    for path in files:
+        (package/path).write_text('# updated')
+    candidate, _ = module.prepare_release(project, tmp_path/'new', commands([]), online_anchor=anchor)
+    assert module.incompatible(anchor, candidate) is None
+    state = project/'runtime/config'/('online-'+anchor.name)
+    state.write_text(json.dumps(dict(active=candidate.name)))
+    for projection, expected in [({}, '# updated'), (dict(worker_release=anchor.name), '# original')]:
+        _, env = launch(worker_release(anchor, projection))
+        assert all((Path(env['PYTHONPATH'])/'perfsage'/path).read_text() == expected for path in files)
+
+    scheduler.write_text('# changed')
+    with pytest.raises(ValueError, match='scheduler.py'):
+        module.prepare_release(project, tmp_path/'mixed', lambda *_: pytest.fail('build started'), online_anchor=anchor)
+
+
 def test_online_probe_update_still_requires_candidate_acceptance(tmp_path):
     import json
     from test_release_runtime import commands, installation

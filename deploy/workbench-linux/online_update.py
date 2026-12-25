@@ -1,4 +1,5 @@
 """Publish a verified Linux release without replacing the dispatcher."""
+import ast
 import hashlib
 import json
 import os
@@ -26,7 +27,22 @@ def _source_metadata(root):
     return re.sub(r'(?ms)^\[tool\.setuptools\.data-files\]\n.*?(?=^[ \t]*\[|\Z)', '', text)
 
 
-def incompatible_file(old, new, anchor, candidate):
+def _version_dispatch_source(root):
+    # Scheduler._launch uses owns_versions, not the worker's acquisition
+    # class. Compare the full module except that class and its decorator import.
+    tree = ast.parse((root/'src/perfsage/workbench/version_source_lifecycle.py').read_bytes())
+    shared = []
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == 'VersionSourceLifecycle':
+            continue
+        if isinstance(node, ast.ImportFrom) and node.module == 'contextlib':
+            node.names = [item for item in node.names if item.name != 'contextmanager' or item.asname]
+        shared.append(ast.dump(node))
+    return shared
+
+
+def incompatible_file(old, new, anchor, candidate, *, dispatcher_checks=None):
+    blocked = []
     for name in sorted(old.keys() | new.keys()):
         if old.get(name) == new.get(name):
             continue
@@ -41,13 +57,42 @@ def incompatible_file(old, new, anchor, candidate):
             # Workers read prompts from their own release. Unchanged Python
             # code still needs the original paths when a guide is renamed.
             if name.startswith('src/perfsage/vnext/guides/') and name not in new:
-                return name
+                blocked.append(name)
             continue
         if name in ('interpreter.json', 'native-runtime.env', 'src/perfsage/workbench/app.py',
                     'src/perfsage/workbench/ui_assets.py'):
             continue
+        # Only defer these worker changes to a mandatory cross-release probe.
+        # Without that probe's receipt the final comparison remains strict.
+        if dispatcher_checks is not None and name in new:
+            if name == 'src/perfsage/vnext/operation_forecast.py' or (name in old and name in (
+                    'src/perfsage/vnext/blocking_evidence.py', 'src/perfsage/vnext/engine.py',
+                    'src/perfsage/vnext/finding_evidence.py', 'src/perfsage/vnext/frame_card_report.py',
+                    'src/perfsage/workbench/report_findings.py',
+                    'src/perfsage/vnext/native_execution.py', 'src/perfsage/vnext/operation_agent_summary.py',
+                    'src/perfsage/vnext/operation_summary.py', 'src/perfsage/vnext/run_pipeline.py',
+                    'src/perfsage/vnext/run_publication.py', 'src/perfsage/vnext/single_version_summary.py',
+                    'src/perfsage/vnext/source_lifecycle.py', 'src/perfsage/vnext/summary_sources.py',
+                    'src/perfsage/vnext/trace_frame_analysis.py')):
+                dispatcher_checks.append(name)
+                continue
+            if (name in old and name == 'src/perfsage/workbench/version_source_lifecycle.py'
+                    and _version_dispatch_source(anchor) == _version_dispatch_source(candidate)):
+                dispatcher_checks.append(name)
+                continue
         if name not in old or name not in new:
-            return name
+            blocked.append(name)
+            continue
+        # Report projection and its analysis fingerprint run in the selected
+        # Web/worker release. Resumed jobs keep both from their pinned release.
+        if name in ('src/perfsage/report_html_projection.py',
+                    'src/perfsage/vnext/ledger_overview.py',
+                    'src/perfsage/vnext/legacy_report_adapter.py',
+                    'src/perfsage/vnext/operation_behavior_report.py',
+                    'src/perfsage/vnext/problem_overview.py',
+                    'src/perfsage/vnext/run_identity.py',
+                    'src/perfsage/vnext/version_summary.py'):
+            continue
         # Candidate checks run before publication. The retained service keeps
         # its own pinned ExecStartPre and never imports the candidate's probes.
         if name in ('deploy/workbench-linux/online_update.py', 'deploy/workbench-linux/release_runtime.py',
@@ -56,16 +101,22 @@ def incompatible_file(old, new, anchor, candidate):
             continue
         if name == 'pyproject.toml' and _source_metadata(anchor) == _source_metadata(candidate):
             continue
-        return name
-    return None
+        blocked.append(name)
+    return ', '.join(blocked) or None
 
 
 def incompatible(anchor, candidate):
     old = json.loads((anchor / 'release.json').read_text())['files']
     new = json.loads((candidate / 'release.json').read_text())['files']
-    reason = incompatible_file(old, new, anchor, candidate)
+    checks = []
+    reason = incompatible_file(old, new, anchor, candidate, dispatcher_checks=checks)
     if reason:
         return reason
+    if checks:
+        receipt = candidate.parent.parent/'data/tmp'/(candidate.name+'-acceptance')/'dispatcher.json'
+        if not receipt.is_file() or json.loads(receipt.read_text(encoding='utf8')) != dict(
+                anchor=str(anchor), candidate=str(candidate), files=checks):
+            return '缺少匹配的跨版本调度验收回执 ' + checks[0]
     a, b = (json.loads((root / 'interpreter.json').read_text()) for root in (anchor, candidate))
     for key in ('base_sha256', 'packages', 'version'):
         if a[key] != b[key]:
