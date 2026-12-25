@@ -557,13 +557,21 @@ def has_stage_application_difference(behavior):
                for gap in behavior.get('event_differences', ()))
 
 
-def application_mismatch_evidence(executions, *, check_shared=False):
+def _behavior_comparisons(executions):
     for execution in executions:
         for part in (execution, *execution.get('fragment_comparisons', ())):
             behavior = part.get('behavior')
-            if behavior and (check_shared or behavior['application_difference'] or any(
-                    gap.get('actual_applications') for gap in behavior['event_differences'])):
-                yield part
+            # Legacy fragments with only captures contribute observations in _application_comparisons.
+            if not behavior or (part is not execution and behavior.keys() == {'captures'}):
+                continue
+            yield part, behavior
+
+
+def application_mismatch_evidence(executions, *, check_shared=False):
+    for part, behavior in _behavior_comparisons(executions):
+        if check_shared or behavior['application_difference'] or any(
+                gap.get('actual_applications') for gap in behavior['event_differences']):
+            yield part
 
 
 async def review_application_name(operation, executions, settings, check):
@@ -818,9 +826,8 @@ def render_behavior(executions, *, application_checks=None, comparison_details=N
                     qualification = []
                 suffix = '，'+'、'.join(qualification) if qualification else ''
                 checks.append(f'<li>{prefix}{detail}{suffix}。</li>')
-    for item in (part for execution in executions for part in (execution, *execution.get('fragment_comparisons', ()))):
-        behavior = item.get('behavior')
-        if not behavior or item.get('reason') == 'application_mismatch':
+    for item, behavior in _behavior_comparisons(executions):
+        if item.get('reason') == 'application_mismatch':
             continue
         execution = escape(item['execution_id'] or '')
         if (occurrence := item.get('occurrence')) is not None:
