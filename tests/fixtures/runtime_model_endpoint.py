@@ -6,7 +6,10 @@ import sys
 request,output=sys.argv[1:3]
 value=json.loads(Path(request).read_text(encoding='utf8'))
 assert value['observation_id']=='frame'
-assert Path(value['trace']['path']).read_bytes()==b'synthetic original'
+trace=value['trace']
+assert trace['context_scoped'] and Path(trace['path']).name=='frame-context.ftrace'
+assert Path(trace['original_path']).read_bytes()==b'worker-42 (42) [000] .... 0.010000000: print: C|42|synthetic original|1\n'
+assert Path(trace['path']).read_bytes()==b'# tracer: nop\n'+Path(trace['original_path']).read_bytes()
 if len(sys.argv)>3 and sys.argv[3]=='slow':
     import subprocess,time
     subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])

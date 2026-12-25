@@ -70,7 +70,7 @@ def _arguments(endpoint,packet,html_path,md_path,request_path):
 
 def _invoke(endpoint,directory,packet,timeout,cancelled):
     from .agent_report import invoke_report
-    from perfsage.codrax_capacity import endpoint_pool_slot
+    from perfsage.codrax_capacity import agent_call,endpoint_pool_slot
     from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY
     import time
     started=time.monotonic()
@@ -80,7 +80,7 @@ def _invoke(endpoint,directory,packet,timeout,cancelled):
             raise TimeoutError('startup agent capacity wait exceeded %.1f seconds'%timeout)
         return False
     endpoints=[endpoint] if isinstance(endpoint,dict) else endpoint
-    with endpoint_pool_slot(endpoints,ENDPOINT_CONCURRENCY,waiting_check) as selected:
+    with endpoint_pool_slot(endpoints,ENDPOINT_CONCURRENCY,waiting_check) as selected,agent_call(selected):
         remaining=None if timeout is None else max(0,timeout-(time.monotonic()-started))
         return invoke_report(selected,directory,packet,remaining,cancelled,
             argument_builder=_arguments,task_name="startup",endpoint_admitted=True)

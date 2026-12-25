@@ -1,4 +1,4 @@
-"""Admission follows live OS-slot load, not executable configuration order."""
+"""Historical agent performance, live OS-slot load and admission constraints."""
 from contextlib import ExitStack
 import subprocess
 import sys
@@ -10,6 +10,94 @@ from perfsage.codrax_capacity import endpoint_pool_slot,endpoint_slot
 
 def programs(tmp_path):
     return [dict(id=name,path=str(tmp_path/('codrax-'+name))) for name in ('a','b','c')]
+
+
+@pytest.mark.parametrize('deep',[False,True])
+def test_history_beats_cold_start_and_load_but_never_capacity(tmp_path,deep):
+    from perfsage import codrax_capacity as capacity
+    cold,slow,fast=programs(tmp_path)
+    for agent,seconds in ((slow,20),(fast,2)):
+        capacity._record_outcome(tmp_path/(capacity.endpoint_key(agent)+'.deep-health.json'),'succeeded',seconds)
+    with ExitStack() as held:
+        held.enter_context(endpoint_slot(fast,2,directory=tmp_path))
+        with endpoint_pool_slot([cold,slow,fast],1 if deep else 2,directory=tmp_path,deep=deep) as choice:
+            assert choice is (slow if deep else fast)
+        held.enter_context(endpoint_slot(fast,2,directory=tmp_path))
+        held.enter_context(endpoint_slot(slow,2,directory=tmp_path))
+        held.enter_context(endpoint_slot(slow,2,directory=tmp_path))
+        with endpoint_pool_slot([cold,slow,fast],directory=tmp_path,deep=deep) as choice:
+            assert choice is cold
+
+
+def test_success_rate_counts_errors_and_timeouts_and_history_expires(tmp_path,monkeypatch):
+    from perfsage import codrax_capacity as capacity
+    now=2_000_000
+    monkeypatch.setattr(capacity.time,'time',lambda:now)
+    fast,reliable,cold=programs(tmp_path)
+    for agent,outcomes,seconds in ((fast,['succeeded','failed'],1),(reliable,['succeeded']*4+['timeout'],8)):
+        for outcome in outcomes:
+            capacity._record_outcome(tmp_path/(capacity.endpoint_key(agent)+'.deep-health.json'),outcome,seconds)
+    now+=24*3600
+    with endpoint_pool_slot([cold,fast,reliable],directory=tmp_path) as choice:
+        assert choice is reliable
+    now+=6*24*3600+1
+    with endpoint_pool_slot([cold,fast,reliable],directory=tmp_path) as choice:
+        assert choice is cold
+
+
+def test_foreground_and_startup_share_history_with_deep(tmp_path,monkeypatch):
+    from pathlib import Path
+    from perfsage.workbench.codrax_dispatch import CodraxDispatch
+    from perfsage.vnext.startup_agent import _invoke
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path))
+    a,b=programs(tmp_path)[:2]
+    for endpoint in (a,b):Path(endpoint['path']).touch()
+    monkeypatch.setattr('perfsage.vnext.agent_report.invoke_report',lambda endpoint,*a,**k:endpoint)
+    assert _invoke([b],tmp_path,{},30,lambda:False) is b
+    pool=CodraxDispatch(tmp_path);turn=pool.admit('user')
+    pool.ready(turn,[a,b])
+    try:assert pool._poll(turn) is b
+    finally:pool.release(turn)
+    assert _invoke([a,b],tmp_path,{},30,lambda:False) is b
+    with endpoint_pool_slot([a,b],directory=tmp_path,deep=True) as choice:
+        assert choice is b
+
+
+def test_parallel_completion_keeps_both_samples_and_cancellation_is_neutral(tmp_path,monkeypatch):
+    from perfsage import codrax_capacity as capacity
+    from perfsage.vnext.codrax_runner import CodraxCancelled
+    import json
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path))
+    agent=programs(tmp_path)[0]
+    code=('from perfsage.codrax_capacity import record_agent_outcome\n'
+          'print("ready",flush=True)\ninput()\n'
+          'record_agent_outcome('+repr(agent)+',"succeeded",2)')
+    with subprocess.Popen([sys.executable,'-c',code],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child:
+        assert child.stdout.readline().strip()=='ready'
+        child.stdin.write('\n');child.stdin.flush()
+        capacity.record_agent_outcome(agent,'failed',3)
+        assert child.wait(timeout=10)==0
+    with pytest.raises(CodraxCancelled):
+        with capacity.agent_call(agent):raise CodraxCancelled()
+    path,=tmp_path.glob('*.agent-health.json')
+    assert sorted(row[1] for row in json.loads(path.read_bytes()))==['failed','succeeded']
+
+
+def test_only_latest_128_calls_rank_and_only_recent_deep_timeouts_trip_circuit(tmp_path,monkeypatch):
+    from perfsage import codrax_capacity as capacity
+    import json
+    now=2_000_000
+    monkeypatch.setattr(capacity.time,'time',lambda:now)
+    a,b=programs(tmp_path)[:2]
+    key=capacity.endpoint_key(a)
+    path=tmp_path/(key+'.deep-health.json')
+    path.write_text(json.dumps([[now-86400,'timeout',3]]*3+[[now-1,'timeout',1]]))
+    capacity.record_agent_outcome(a,'timeout',1)
+    with endpoint_pool_slot([a],deep=True,directory=tmp_path) as chosen:assert chosen is a
+    path.write_text(json.dumps([[now-10,'failed',1]]+[[now-5,'succeeded',2]]*64))
+    (tmp_path/(key+'.agent-health.json')).write_text(json.dumps([[now,'succeeded',2]]*64))
+    capacity.record_agent_outcome(b,'succeeded',4)
+    with endpoint_pool_slot([b,a],directory=tmp_path) as chosen:assert chosen is a
 
 
 def test_two_slot_pool_spreads_first_wave_before_filling_any_program(tmp_path,monkeypatch):

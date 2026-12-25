@@ -2908,7 +2908,7 @@
         "high: native milestone phases -> existing agent-owned HTML answer",
         "prompt: complete preanalysis, source/side identity, threads, bounds, diagnostics",
         "single Trace uses --htrace; multiple independent Trace paths are explicitly named in prompt, never flattened attachments",
-        "reuse least-loaded endpoint_pool_slot + ProcessTree + PublicationGate; two slots per program; timeout includes admission; validate and resume reports",
+        "reuse history-ranked endpoint_pool_slot + ProcessTree + PublicationGate; two slots per program; timeout includes admission; validate and resume reports",
         "startup-agent-report/1: agent HTML/Markdown; no local root reduce"
       ],
       "implementation": "src/perfsage/vnext/startup_agent.py"
@@ -2920,7 +2920,8 @@
         "app-owned bounded foreground queue: 32 waiting total, 2 per authenticated user; FIFO/user round robin; one running per user",
         "overlapping waiters on the same event loop join one shielded queue scan; each observes its own grant, session and deadline",
         "optional deadline: foreground uses None across queue/preparation; cancellation, session validation and bounded admission remain active",
-        "compatible configured endpoints: least occupied live OS slots first; rotation breaks ties; nonblocking admission; same capacity_key shares existing quota",
+        "all compatible agent pools share 7 days / latest 128 calls per capacity key, ordered by success rate, successful P95, live occupancy and caller order",
+        "proven successes before unseen agents before all failures; nonblocking foreground admission rotates ties; same capacity_key shares quota and history",
         "queue timeout/revocation/disconnect: join probes before release; no replay, task records, new background process or preemption",
         "per-turn verified Trace scope/history remains session-owned; started failures do not retry another endpoint",
         "two existing preparation readers only; queued preparations consume no executor thread or Trace bytes"
@@ -3194,7 +3195,7 @@
         "frame requests include saved evidence inline or in a full request file and pass through configured pipeline step limits; SYS export receipt aggregates escaped events",
         "selected version operations may widen to verified whole-operation windows and add compact native frame/event observations plus source-local startup evidence",
         "publish saved paired thread-state evidence with native statistics and attach compact timing observations before Codrax completes",
-        "one deep OS slot per executable; shared recent timeout rate, other failure rate and success P95 precede occupied slots; timeout cooldown excludes unhealthy executables",
+        "one deep OS slot per executable; shared agent history ranking; deep-only cooldown uses 6 hours / 32 calls independently",
         "only program execution and stall timeouts affect cooldown; local timeouts do not update health; parser and endpoint slots share publication lock contention classification",
         "deep CLI progress watchdog terminates the owned process tree after 12 minutes without advancing milestones; retry a timeout once on a different executable within the existing deadline",
         "one original Codrax HTML/Markdown answer per target investigation; single-frame receipts restored without redispatch; version rollup preserves historical shared answers"

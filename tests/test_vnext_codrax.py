@@ -83,7 +83,7 @@ def test_one_endpoint_runs_two_calls_and_keeps_outputs_separate(tmp_path,monkeyp
         gate.wait(timeout=5)
         with lock:active-=1
         return dict(result={'status':'unknown','conclusions':[]},endpoint_id=endpoint['id'],elapsed_ms=1)
-    monkeypatch.setattr(codrax_runner,'_execute',execute)
+    monkeypatch.setattr(codrax_runner,'_execute_owned',execute)
     config={'enabled':True,'semantic_version':'synthetic','executables':[{'id':'one','path':sys.executable}]}
     summary,_=delegate(run,findings,[{'source_id':'s1','path':str(trace),'format':'text_ftrace','sha256':'a'*64}],config,
                        total_target_jank=40)
@@ -94,7 +94,8 @@ def test_one_endpoint_runs_two_calls_and_keeps_outputs_separate(tmp_path,monkeyp
     assert progress['successful']==4 and progress['failed']==0
 
 
-def test_one_endpoint_starts_two_real_cli_processes(tmp_path):
+def test_one_endpoint_starts_two_real_cli_processes(tmp_path,monkeypatch):
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'pool'))
     script=tmp_path/'synthetic_agent.py'
     script.write_text('import json,sys,time\nfrom pathlib import Path\n'
         'output=Path(sys.argv[1]);root=Path(sys.argv[2])\n'
@@ -114,8 +115,30 @@ def test_one_endpoint_starts_two_real_cli_processes(tmp_path):
                        total_target_jank=20)
     assert summary['failed']==0 and summary['unknown']==2
     assert len(list(tmp_path.glob('*.started')))==2
+    history,=(tmp_path/'pool').glob('*.agent-health.json')
+    assert [row[1] for row in json.loads(history.read_bytes())]==['succeeded','succeeded']
     for finding in findings:
         assert (run/'codrax'/finding['observation_id']/'result.json').is_file()
+
+
+def test_legacy_batch_and_tool_dispatch_use_actual_best_agent(tmp_path,monkeypatch):
+    from perfsage import codrax_capacity as capacity
+    from perfsage.vnext import codrax_runner
+    from perfsage.codrax_runtime import progress_path
+    monkeypatch.delenv('PERFSAGE_CODRAX_CAPACITY_DIR',raising=False)
+    monkeypatch.setattr(capacity.tempfile,'gettempdir',lambda:str(tmp_path))
+    a,b=[dict(id=name,path=sys.executable,capacity_key=name) for name in ('first','best')]
+    capacity.record_agent_outcome(b,'succeeded',1)
+    trace=tmp_path/'capture.ftrace';trace.write_text(TRACE_EVENT)
+    run=tmp_path/'run';run.mkdir()
+    def invoke(endpoint,*args):
+        return dict(result={'status':'unknown','conclusions':[]},endpoint_id=endpoint['id'],elapsed_ms=1)
+    monkeypatch.setattr(codrax_runner,'_execute_owned',invoke)
+    assert codrax_runner._execute(a,run,{},30,alternatives=[b])['endpoint_id']=='best'
+    summary,_=delegate(run,[eligibility_finding()],[dict(source_id='s1',path=str(trace),format='text_ftrace',sha256='a'*64)],
+        dict(enabled=True,semantic_version='synthetic',executables=[a,b]),total_target_jank=10)
+    assert summary['results'][0]['endpoint_id']=='best'
+    assert json.loads(progress_path(run/'codrax','best').read_bytes())['successful']==1
 
 
 def test_codrax_only_accepts_large_low_explanation_residual_after_complete_deep_analysis():
@@ -355,7 +378,7 @@ def test_codrax_runs_beneath_trace_directory_and_writes_absolute_artifact(tmp_pa
         received=json.loads(result['result']['reason_code'])
         assert Path(received['trace']).name=='frame-context.ftrace'
         assert Path(received['cwd'])==Path(received['trace']).parent
-        assert Path(received['trace']).read_bytes()==current.read_bytes()
+        assert Path(received['trace']).read_bytes()==b'# tracer: nop\n'+current.read_bytes()
         assert 'TID=10' in received['prompt'] and '100..200' in received['prompt']
         assert (tmp_path/'perfsage-output'/'codrax'/request['observation_id']/'result.json').is_file()
 

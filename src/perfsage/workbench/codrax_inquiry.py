@@ -736,12 +736,13 @@ async def _export_trace(prepared, target, deadline, check_session, cancelled, *,
 
 async def _execute(endpoint, timeout, prepared, message, history, directory, check_session, cancelled, *, capacity_root=None, slot_owned=False):
     from .processes import ProcessTree
-    from ..codrax_capacity import endpoint_slot
+    from ..codrax_capacity import endpoint_slot,record_agent_outcome
     from ..codrax_runtime import ENDPOINT_CONCURRENCY, invocation_environment, invocation_timeout_seconds
     generic = 'investigation_scope' in prepared
     frame = prepared.get('frame', {})
     output, report = directory / 'result.json', directory / 'answer.md'
     tree = None
+    outcome = None
     started = time.monotonic()
     deadline = None if timeout is None else time.monotonic() + timeout
     from contextlib import nullcontext
@@ -819,7 +820,8 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
         if remaining is not None and remaining <= 0:
             raise WorkbenchError('codrax_timeout', 504, message='codrax 调用前预算已耗尽；原任务未重跑。')
         call_timeout = invocation_timeout_seconds(remaining)
-        deadline = time.monotonic() + call_timeout
+        launched = time.monotonic()
+        deadline = launched + call_timeout
         tree = ProcessTree(command, log_path=directory / 'process.log', cwd=str(directory), memory_bytes=8 * 1024**3,
                            env=invocation_environment())
         LOG.info('codrax_inquiry_budget endpoint=%s timeout_s=%s timezone=UTC+08:00', endpoint['id'], call_timeout)
@@ -828,8 +830,10 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
         while tree.process.poll() is None:
             check_session()
             if deadline is not None and time.monotonic() >= deadline:
+                outcome = 'timeout'
                 raise WorkbenchError('codrax_timeout', 504, message='codrax agent 调查超时，本轮已停止；原任务不受影响。')
             await asyncio.sleep(.2)
+        outcome = 'failed'
         if tree.process.returncode:
             reason = _failure_reason(directory / 'process.log')
             LOG.error('codrax_inquiry_failed stage=cli endpoint=%s returncode=%s elapsed_s=%.3f reason=%s',
@@ -837,7 +841,9 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
             raise WorkbenchError('codrax_failed', 503, message='codrax agent 执行失败（退出码 %s）；原任务未重跑。' % tree.process.returncode)
         if 'replay_request' in prepared:
             from .frame_issue_replay import read_receipt
-            return read_receipt(output,prepared['replay_request'])
+            answer = read_receipt(output,prepared['replay_request'])
+            outcome = 'succeeded'
+            return answer
         receipt = None
         if not generic and output.is_file():
             from ..vnext.summary_investigation_json import read_investigation
@@ -850,7 +856,9 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
                 prepared['partial_reason'] = receipt['reason_code']
                 return '调查证据超过成文请求容量，未生成最终答复。这里只列工作台按原始窗口取得的量测，整帧根因尚未确认。'
         try:
-            return _answer(report, prepared['source'])
+            answer = _answer(report, prepared['source'])
+            outcome = 'succeeded'
+            return answer
         except WorkbenchError as error:
             reason = (receipt or {}).get('reason_code') or ''
             LOG.warning('codrax_inquiry_failed stage=public_answer endpoint=%s error_code=%s report_bytes=%s receipt=%s elapsed_s=%.3f',
@@ -860,6 +868,8 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
     except asyncio.TimeoutError as error:
         raise WorkbenchError('codrax_timeout', 504, message='等待 codrax agent 槽位超时；原任务未重跑。') from error
     finally:
+        if outcome:
+            elapsed = time.monotonic() - launched
         cancelled.set()
         with anyio.CancelScope(shield=True):
             try:
@@ -872,6 +882,8 @@ async def _execute(endpoint, timeout, prepared, message, history, directory, che
             finally:
                 if acquired:
                     await asyncio.to_thread(slot.__exit__, None, None, None)
+                if outcome:
+                    await asyncio.to_thread(record_agent_outcome, endpoint, outcome, elapsed, directory=capacity_root)
                 LOG.info('codrax_inquiry_stage stage=cleanup endpoint=%s elapsed_s=%.3f', endpoint['id'], time.monotonic()-started)
 
 

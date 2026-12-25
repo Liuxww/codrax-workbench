@@ -10,12 +10,12 @@ import tempfile
 import time
 
 from .codrax_runtime import ENDPOINT_CONCURRENCY
-from .vnext.task_publication import open_slot
+from .vnext.task_publication import PublicationGate, open_slot
 
 
 SUMMARY_ENDPOINT_CONCURRENCY=1
-_HEALTH_WINDOW_SECONDS=6*3600
-_HEALTH_SAMPLE_LIMIT=32
+_HEALTH_WINDOW_SECONDS=7*24*3600
+_HEALTH_SAMPLE_LIMIT=128
 _TIMEOUT_COOLDOWN_SECONDS=15*60
 LOG=logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ def _recent_outcomes(path, now):
     except FileNotFoundError:
         return []
     except (OSError,ValueError,TypeError,IndexError):
-        LOG.warning('stage=codrax_deep_health status=unreadable endpoint=%s',path.stem)
+        LOG.warning('stage=codrax_health status=unreadable endpoint=%s',path.stem)
         return []
 
 
@@ -45,20 +45,68 @@ def _record_outcome(path, outcome, elapsed):
     try:
         atomic_json(path,rows[-_HEALTH_SAMPLE_LIMIT:],ensure_ascii=False,allow_nan=False)
     except OSError:
-        LOG.warning('stage=codrax_deep_health status=write_failed endpoint=%s',path.stem,exc_info=True)
+        LOG.warning('stage=codrax_health status=write_failed endpoint=%s',path.stem,exc_info=True)
 
 
-def _deep_health(rows, now):
-    if not rows:
-        return False,(0,0,0)
+def _pool_root(directory=None):
+    root=directory or os.environ.get('PERFSAGE_CODRAX_CAPACITY_DIR')
+    return Path(root) if root else Path(tempfile.gettempdir())/('perfsage-codrax-pool-'+str(getattr(os,'getuid',lambda:0)()))
+
+
+def record_agent_outcome(endpoint,outcome,elapsed,*,directory=None):
+    root=_pool_root(directory)
+    key=endpoint_key(endpoint)
+    # Both general-purpose slots may complete at once. Serialize only the update.
+    try:
+        with PublicationGate(root,'history',filename=key+'.lock').hold(timeout_seconds=1):
+            _record_outcome(root/(key+'.agent-health.json'),outcome,elapsed)
+    except OSError:
+        LOG.warning('stage=codrax_health status=lock_failed endpoint=%s',key,exc_info=True)
+
+
+@contextmanager
+def agent_call(endpoint,*,deep_path=None):
+    from subprocess import TimeoutExpired
+    from .native_unit import NativeUnitCancelled
+    from .vnext.agent_report import CodraxExecutionTimeout
+    from .vnext.codrax_runner import CodraxCancelled
+    started=time.monotonic()
+    outcome=None
+    try:
+        yield
+    except (CodraxExecutionTimeout,TimeoutExpired):
+        outcome='timeout'
+        raise
+    except (NativeUnitCancelled,CodraxCancelled,TimeoutError):
+        # Local IO and caller deadlines say nothing about the program.
+        raise
+    except Exception:
+        outcome='failed'
+        raise
+    else:
+        outcome='succeeded'
+    finally:
+        if outcome:
+            elapsed=time.monotonic()-started
+            if deep_path is not None:_record_outcome(deep_path,outcome,elapsed)
+            else:record_agent_outcome(endpoint,outcome,elapsed)
+
+
+def _deep_cooling(rows, now):
+    # Retain the original short circuit window independently of ranking.
+    rows=[row for row in rows[-32:] if now-row[0]<=6*3600]
     timeouts=sum(row[1]=='timeout' for row in rows)
-    failures=sum(row[1]=='failed' for row in rows)
-    durations=sorted(row[2] for row in rows if row[1]=='succeeded')
-    p95=durations[math.ceil(.95*len(durations))-1] if durations else 0
-    timeout_rate=timeouts/len(rows)
-    opened=(timeouts>=3 and timeout_rate>=.5 and rows[-1][1]=='timeout'
+    return (timeouts>=3 and timeouts/len(rows)>=.5 and rows[-1][1]=='timeout'
             and now-rows[-1][0]<_TIMEOUT_COOLDOWN_SECONDS)
-    return opened,(timeout_rate,failures/len(rows),p95)
+
+
+def _history_rank(rows):
+    rows=sorted(rows,key=lambda row:row[0])[-_HEALTH_SAMPLE_LIMIT:]
+    durations=sorted(row[2] for row in rows if row[1]=='succeeded')
+    if not durations:
+        # Untried agents follow proven successes but precede all-failure records.
+        return (2 if rows else 1,0,0)
+    return (0,-len(durations)/len(rows),durations[math.ceil(.95*len(durations))-1])
 
 
 def endpoint_pool_capacity(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY):
@@ -70,17 +118,15 @@ def endpoint_pool_capacity(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY):
 @contextmanager
 def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_check=None,*,directory=None,
                        blocking=True,deep=False):
-    """Reserve the least occupied program using live cross-process slot locks."""
+    """Prefer reliable, fast available agents, breaking ties by live load."""
     endpoints=tuple(endpoints)
     if not endpoints:raise ValueError('Codrax endpoint pool is empty')
     if type(capacity) is not int or capacity<1:raise ValueError('Codrax capacity must be a positive integer')
     if deep and capacity!=SUMMARY_ENDPOINT_CONCURRENCY:
         raise ValueError('Deep Codrax health requires the exclusive investigation slot')
     _check_cancel(cancel_check)
-    root=directory or os.environ.get('PERFSAGE_CODRAX_CAPACITY_DIR')
-    if not root:
-        root=Path(tempfile.gettempdir())/('perfsage-codrax-pool-'+str(getattr(os,'getuid',lambda:0)()))
-    root=Path(root);root.mkdir(parents=True,exist_ok=True)
+    root=_pool_root(directory)
+    root.mkdir(parents=True,exist_ok=True)
     entries=[];seen=set();invalid=None
     for endpoint in endpoints:
         try:key=endpoint_key(endpoint)
@@ -104,19 +150,13 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                     yield None
                     return
                 loads=[];failure=invalid;paused=False;open_count=0
-                now=time.time() if deep else None
+                now=time.time()
                 for key,endpoint in entries:
                     _check_cancel(cancel_check)
                     try:
                         if endpoint_dispatch_paused(root,key):
                             paused=True
                             continue
-                        health=()
-                        if deep:
-                            opened,health=_deep_health(_recent_outcomes(root/(key+'.deep-health.json'),now),now)
-                            if opened:
-                                open_count+=1
-                                continue
                         free=0;occupied=0
                         # A caller with a lower limit still observes shared slots.
                         for index in range(max(capacity,ENDPOINT_CONCURRENCY)):
@@ -125,6 +165,11 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                                 if index<capacity:free+=1
                                 _release_slot(probe)
                             else:occupied+=1
+                        deep_rows=_recent_outcomes(root/(key+'.deep-health.json'),now) if deep or free else []
+                        if deep and _deep_cooling(deep_rows,now):
+                            open_count+=1
+                            continue
+                        health=_history_rank(deep_rows+_recent_outcomes(root/(key+'.agent-health.json'),now)) if free else ()
                         loads.append((occupied,free,key,endpoint,health))
                     except (OSError,ValueError,AttributeError) as error:
                         if failure is None:failure=error
@@ -136,7 +181,7 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                 if not loads and not paused and failure is not None:raise failure
                 # Stable ties retain the caller's order; foreground dispatch
                 # supplies its existing rotation without overriding load.
-                for occupied,free,key,endpoint,health in sorted(loads,key=lambda item:(*item[4],item[0])):
+                for occupied,free,key,endpoint,health in sorted(loads,key=lambda item:(item[4],item[0])):
                     if not free:continue
                     _check_cancel(cancel_check)
                     for index in range(capacity):
@@ -147,8 +192,7 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                             break
                         if deep:
                             now=time.time()
-                            opened,health=_deep_health(_recent_outcomes(root/(key+'.deep-health.json'),now),now)
-                            if opened:
+                            if _deep_cooling(_recent_outcomes(root/(key+'.deep-health.json'),now),now):
                                 _release_slot(held);held=None
                                 break
                         chosen=endpoint
@@ -165,25 +209,8 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
         if not deep:
             yield chosen
         else:
-            from subprocess import TimeoutExpired
-            from .native_unit import NativeUnitCancelled
-            from .vnext.agent_report import CodraxExecutionTimeout
-            from .vnext.codrax_runner import CodraxCancelled
-            path=root/(key+'.deep-health.json')
-            started=time.monotonic()
-            try:
+            with agent_call(chosen,deep_path=root/(key+'.deep-health.json')):
                 yield chosen
-            except (CodraxExecutionTimeout,TimeoutExpired):
-                _record_outcome(path,'timeout',time.monotonic()-started)
-                raise
-            except (NativeUnitCancelled,CodraxCancelled,TimeoutError):
-                # Local IO and caller deadlines say nothing about the program.
-                raise
-            except Exception:
-                _record_outcome(path,'failed',time.monotonic()-started)
-                raise
-            else:
-                _record_outcome(path,'succeeded',time.monotonic()-started)
     finally:
         if held is not None:_release_slot(held)
 

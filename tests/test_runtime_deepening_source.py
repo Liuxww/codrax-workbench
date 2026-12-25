@@ -9,12 +9,14 @@ from perfsage.runtime.deepening_source import DeepeningSource
 from perfsage.vnext.result_store import write_result
 from test_runtime_investigation_consumption import repository
 
+TRACE=b'worker-42 (42) [000] .... 0.010000000: print: C|42|synthetic original|1\n'
+
 
 def fixture(repository,tmp_path):
     objects=LocalArtifactStore(tmp_path/'objects')
     def put(value,schema):return objects.put(BytesIO(encode(value).encode()),schema_version=schema,access_domain='project')
-    source=objects.put(BytesIO(b'synthetic original'),schema_version='codrax-trace-source/1',access_domain='project')
-    request=put({'inputs':[dict(source_id='source-fixture',side='target',name='capture.sys',ref=asdict(source))],
+    source=objects.put(BytesIO(TRACE),schema_version='codrax-trace-source/1',access_domain='project')
+    request=put({'inputs':[dict(source_id='source-fixture',side='target',name='capture.ftrace',ref=asdict(source))],
         'configuration':{}},'codrax-trace-unit/3')
     task=repository.create_idempotent('parent',request)
     unit=WorkUnit(task.task_id,1,'trace','plan/1','trace-analysis',(request,))
@@ -47,7 +49,7 @@ def test_only_selected_source_copied_and_full_preanalysis_handed_to_request(repo
         from pathlib import Path
         request=prepare.request(current)
         assert request['observation_id']=='frame' and request['frame']['thread_id']==42
-        assert Path(request['trace']['path']).read_bytes()==b'synthetic original'
+        assert Path(request['trace']['path']).read_bytes()==TRACE
         assert request['preanalysis'] is not None
         return objects.put(BytesIO(b'{}'),schema_version='codrax-investigation-result/1',access_domain='project')
     result=DeepeningTasks(repository,objects).execute(unit,lease,prepare.prepare,invoke)

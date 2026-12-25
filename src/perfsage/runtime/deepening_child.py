@@ -35,7 +35,9 @@ def main(argv=None):
     # Existing prompt/result adapter and capacity gate; no new causal rules.
     deadline=min(float(timeout),config['timeout_seconds'])
     try:
-        result=_execute(config['executables'][0],directory/'model',request,deadline);status='candidate'
+        endpoints=config['executables']
+        result=_execute(endpoints[0],directory/'model',request,deadline,alternatives=endpoints[1:])
+        status='candidate'
     except TimeoutError:
         result=None;status='timeout'
     value=dict(schema='codrax-investigation-result/1',status=status,timeout_seconds=deadline,observation_id=request['observation_id'],

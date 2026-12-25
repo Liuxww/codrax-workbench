@@ -11,10 +11,15 @@ from perfsage.workbench.processes import ProcessTree
 from test_runtime_deepening_source import fixture,repository
 
 
-def test_owned_model_process_commits_with_preanalysis_and_cleans_private_bytes(repository,tmp_path):
+def test_owned_model_process_commits_with_preanalysis_and_cleans_private_bytes(repository,tmp_path,monkeypatch):
+    from perfsage.codrax_capacity import record_agent_outcome
+    monkeypatch.setenv('PERFSAGE_CODRAX_CAPACITY_DIR',str(tmp_path/'slots'))
     objects,source,plan,_,_=fixture(repository,tmp_path)
     profile=dict(enabled=True,semantic_version='transport-fixture/1',executables=[dict(id='fixture',path=sys.executable,
         args=[str(Path('tests/fixtures/runtime_model_endpoint.py').resolve()),'{request_json}','{output_json}'])])
+    preferred=dict(profile['executables'][0],id='preferred',capacity_key='preferred')
+    profile['executables'].append(preferred)
+    record_agent_outcome(preferred,'succeeded',2)
     profile_ref=objects.put(BytesIO(encode(profile).encode()),schema_version='codrax-model-profile/1',access_domain='project')
     task,units=DeepeningTasks(repository,objects).register(plan,profile_ref)
     executor=DeepeningExecutor(repository,objects,plan,tmp_path/'node',sys.executable,ProcessTree,timeout_seconds=20)
@@ -23,6 +28,7 @@ def test_owned_model_process_commits_with_preanalysis_and_cleans_private_bytes(r
     commit=worker.execute(units[0].unit_id)
     result=read_descriptor(objects,commit.artifacts[0],access_domain='project',max_bytes=8*1024*1024)
     assert result['status']=='candidate' and result['output']['result']['status']=='unknown'
+    assert result['output']['endpoint_id']=='preferred'
     assert worker.execute(units[0].unit_id)==commit
     assert repository.finalize_if_current(task.task_id,1).status=='completed'
     assert not list(executor.sources.workspaces.root.iterdir())

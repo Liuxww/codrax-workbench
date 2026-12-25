@@ -232,6 +232,9 @@ def test_dialogue_deadline_returns_measurements_after_tree_cleanup(investigation
             selected_frame=selected,investigation_deadline=time.monotonic()+30)
     result=asyncio.run(run())
     assert result['partial'] and 'VSync 500' in result['reply']
+    history, = pool.directory.glob('*.agent-health.json')
+    sample, = json.loads(history.read_bytes())
+    assert sample[1] == 'timeout'
     row=json.loads(case['record'].read_text('utf8'))
     assert row['child']
     assert_exited(row['pid'],row['child'])
@@ -498,6 +501,13 @@ def test_configured_pool_uses_second_endpoint_without_new_tasks(investigation, u
         response = invoke(case)
     assert response.status_code == 200, response.text
     assert second_record.exists() and not case['record'].exists()
+    if unavailable == 'busy':
+        # Both are now idle and rotation points back at the first agent.
+        # The completed foreground call must win over an untried endpoint.
+        response = invoke(case)
+        assert response.status_code == 200, response.text
+        assert len(second_record.read_text('utf-8').splitlines()) == 2
+        assert not case['record'].exists()
     assert not case['app'].state.codrax_dispatch._active
     assert not case['app'].state.codrax_dispatch._waiting
     with case['store'].db() as db:
@@ -580,6 +590,10 @@ def test_failure_timeout_cleanup_does_not_retry_or_fallback(investigation, name,
     # Verify actual process cleanup independently of that child-side marker.
     assert len(calls) <= 1 if name == 'slow' else len(calls) == 1
     assert len(spawned) <= 1 and all(process.poll() is not None for process in spawned)
+    if spawned:
+        history, = (case['store'].root / 'codrax-capacity').glob('*.agent-health.json')
+        sample, = json.loads(history.read_text('utf-8'))
+        assert sample[1] == ('timeout' if code == 'codrax_timeout' else 'failed')
     for call in calls:
         assert_exited(call['pid'], call['child'])
     if name == 'fail':
@@ -644,7 +658,8 @@ def test_disconnect_cancels_owned_cli_and_descendants(investigation, generic):
     directory.mkdir()
     async def run():
         from threading import Event
-        task = asyncio.create_task(inquiry._execute(endpoint, None, prepared, '为什么供给不足', [], directory, lambda: None, Event()))
+        task = asyncio.create_task(inquiry._execute(endpoint, None, prepared, '为什么供给不足', [], directory, lambda: None, Event(),
+                                                     capacity_root=directory))
         ready = case['record'].with_suffix('.ready')
         for _ in range(500):
             if ready.exists():
@@ -655,6 +670,7 @@ def test_disconnect_cancels_owned_cli_and_descendants(investigation, generic):
         with pytest.raises(asyncio.CancelledError):
             await task
     asyncio.run(run())
+    assert not list(directory.glob('*.agent-health.json'))
     call = json.loads(case['record'].read_text('utf-8').splitlines()[0])
     assert_exited(call['pid'], call['child'])
 

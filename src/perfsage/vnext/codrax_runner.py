@@ -525,13 +525,10 @@ def _prompt(request,*,attached_preanalysis=False):
 
 
 def _execute(endpoint,task_dir,request,timeout,cancel_check=None,*,alternatives=()):
-    from ..codrax_capacity import endpoint_pool_slot,endpoint_slot
+    from ..codrax_capacity import endpoint_pool_slot
     from ..codrax_runtime import ENDPOINT_CONCURRENCY
-    if alternatives and os.environ.get('PERFSAGE_CODRAX_CAPACITY_DIR'):
-        with endpoint_pool_slot((endpoint,*alternatives),ENDPOINT_CONCURRENCY,cancel_check) as selected:
-            return _execute_owned(selected,task_dir,request,timeout,cancel_check)
-    with endpoint_slot(endpoint,ENDPOINT_CONCURRENCY,cancel_check):
-        return _execute_owned(endpoint,task_dir,request,timeout,cancel_check)
+    with endpoint_pool_slot((endpoint,*alternatives),ENDPOINT_CONCURRENCY,cancel_check) as selected:
+        return _execute_owned(selected,task_dir,request,timeout,cancel_check)
 
 
 def _execute_owned(endpoint,task_dir,request,timeout,cancel_check=None):
@@ -589,52 +586,66 @@ def _execute_owned(endpoint,task_dir,request,timeout,cancel_check=None):
     timeout=invocation_timeout_seconds(timeout)
     LOG.info('stage=codrax_call_budget endpoint=%s observation_id=%s timeout_seconds=%s timezone=UTC+08:00',
         endpoint['id'],identity,timeout)
-    started=perf_counter();process=subprocess.Popen([endpoint['path']]+arguments,
-        cwd=str(working_dir),stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False,env=invocation_environment())
-    from ..codrax_runtime import running
-    with running(directory,endpoint,getattr(process,'pid',None)):
-        deadline=started+timeout
-        while True:
-            if cancel_check is not None and cancel_check():
-                process.kill();process.communicate()
-                raise CodraxCancelled('Codrax execution cancelled by workbench run request')
-            remaining=deadline-perf_counter()
-            if remaining<=0:
-                process.kill();process.communicate()
-                raise TimeoutError('Codrax execution exceeded %.1f seconds' % timeout)
-            try:
-                stdout,stderr=process.communicate(timeout=min(1.0,remaining));break
-            except subprocess.TimeoutExpired:
-                continue
-    elapsed=(perf_counter()-started)*1000
-    (directory/'agent.stdout.log').write_bytes(stdout)
-    (directory/'agent.stderr.log').write_bytes(stderr)
-    answer = None
-    if public_answer and answer_path.is_file() and 0 < answer_path.stat().st_size <= 32*1024*1024:
-        from perfsage.startup_report_projection import without_request_markdown
-        answer = without_request_markdown(answer_path.read_text(encoding='utf-8-sig', errors='replace')).strip()
-    if process.returncode and not answer and not output_path.is_file():
-        detail=stderr.decode('utf-8','replace')[-2000:]
-        raise RuntimeError('Codrax exited with code %d: %s' % (process.returncode,detail))
-    rejected = []
+    from ..codrax_capacity import record_agent_outcome
+    started=perf_counter()
+    outcome='failed'
     try:
-        payload=json.loads(output_path.read_text(encoding='utf-8-sig'))
-        result=_normalize_result(payload,request,on_rejection=lambda index, reason: rejected.append(
-            dict(rank=index+1, reason=reason)))
-    except (OSError, ValueError) as error:
-        if not answer:
-            raise
-        result=dict(schema=RESULT_SCHEMA,status='unknown',conclusions=[],summary=None,
-                    reason_code='structured_result_unavailable',structured_error=str(error))
-    if rejected:
-        result['rejected_roots']=rejected
-    if answer:
-        result['answer_markdown']=answer
-    elif public_answer:
-        result['report_status']='unavailable'
-    if process.returncode:
-        result['agent_exit_code']=process.returncode
-    return dict(result=result,endpoint_id=endpoint['id'],elapsed_ms=round(elapsed,3))
+        process=subprocess.Popen([endpoint['path']]+arguments,cwd=str(working_dir),
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,shell=False,env=invocation_environment())
+        from ..codrax_runtime import running
+        with running(directory,endpoint,getattr(process,'pid',None)):
+            deadline=started+timeout
+            while True:
+                if cancel_check is not None and cancel_check():
+                    process.kill();process.communicate()
+                    raise CodraxCancelled('Codrax execution cancelled by workbench run request')
+                remaining=deadline-perf_counter()
+                if remaining<=0:
+                    outcome='timeout'
+                    process.kill();process.communicate()
+                    raise TimeoutError('Codrax execution exceeded %.1f seconds' % timeout)
+                try:
+                    stdout,stderr=process.communicate(timeout=min(1.0,remaining));break
+                except subprocess.TimeoutExpired:
+                    continue
+        elapsed=(perf_counter()-started)*1000
+        (directory/'agent.stdout.log').write_bytes(stdout)
+        (directory/'agent.stderr.log').write_bytes(stderr)
+        answer = None
+        if public_answer and answer_path.is_file() and 0 < answer_path.stat().st_size <= 32*1024*1024:
+            from perfsage.startup_report_projection import without_request_markdown
+            answer = without_request_markdown(answer_path.read_text(encoding='utf-8-sig', errors='replace')).strip()
+        if process.returncode and not answer and not output_path.is_file():
+            detail=stderr.decode('utf-8','replace')[-2000:]
+            raise RuntimeError('Codrax exited with code %d: %s' % (process.returncode,detail))
+        rejected = []
+        try:
+            payload=json.loads(output_path.read_text(encoding='utf-8-sig'))
+            result=_normalize_result(payload,request,on_rejection=lambda index, reason: rejected.append(
+                dict(rank=index+1, reason=reason)))
+        except (OSError, ValueError) as error:
+            if not answer:
+                if isinstance(error,FileNotFoundError):
+                    raise FileNotFoundError(f'Codrax did not create {output_path}: {error}') from error
+                raise
+            result=dict(schema=RESULT_SCHEMA,status='unknown',conclusions=[],summary=None,
+                        reason_code='structured_result_unavailable',structured_error=str(error))
+        if rejected:
+            result['rejected_roots']=rejected
+        if answer:
+            result['answer_markdown']=answer
+        elif public_answer:
+            result['report_status']='unavailable'
+        if process.returncode:
+            result['agent_exit_code']=process.returncode
+        elif not result.get('report_status') and 'structured_error' not in result and not rejected:
+            outcome='succeeded'
+        return dict(result=result,endpoint_id=endpoint['id'],elapsed_ms=round(elapsed,3))
+    except (NativeUnitCancelled,CodraxCancelled):
+        outcome=None
+        raise
+    finally:
+        if outcome:record_agent_outcome(endpoint,outcome,perf_counter()-started)
 
 
 def delegate(run_dir,findings,sources,config,cancel_check=None,total_target_jank=None):
@@ -698,8 +709,9 @@ def delegate(run_dir,findings,sources,config,cancel_check=None,total_target_jank
     from ..codrax_runtime import EndpointProgress,ENDPOINT_CONCURRENCY
     telemetry_by_endpoint={endpoint['id']:EndpointProgress(task_dir,endpoint['id'])
                            for endpoint in config['executables']}
-    def worker(endpoint):
-        telemetry=telemetry_by_endpoint[endpoint['id']]
+    from ..codrax_capacity import endpoint_pool_slot,endpoint_pool_capacity
+    endpoints=config['executables']
+    def worker():
         rows=[]
         while True:
             if cancel_check is not None and cancel_check():
@@ -708,11 +720,14 @@ def delegate(run_dir,findings,sources,config,cancel_check=None,total_target_jank
                 if progress['circuit_open']:break
                 try:finding,request=queue.get_nowait()
                 except Empty:break
-                progress['active'][finding['observation_id']]=endpoint['id']
+            endpoint=None
             task_status='running'
             timed_out=False
             try:
-                value=_execute(endpoint,task_dir,request,float(config['timeout_seconds']),cancel_check)
+                with endpoint_pool_slot(endpoints,ENDPOINT_CONCURRENCY,cancel_check) as endpoint:
+                    with progress_lock:
+                        progress['active'][finding['observation_id']]=endpoint['id']
+                    value=_execute_owned(endpoint,task_dir,request,float(config['timeout_seconds']),cancel_check)
                 rows.append((finding,request,dict(observation_id=finding['observation_id'],status='succeeded',cache_hit=False,**value)))
                 task_status='succeeded'
             except CodraxCancelled:
@@ -721,10 +736,10 @@ def delegate(run_dir,findings,sources,config,cancel_check=None,total_target_jank
             except Exception as exc:
                 timed_out=isinstance(exc,(TimeoutError,subprocess.TimeoutExpired)) and float(config['timeout_seconds'])>=1200
                 rows.append((finding,request,dict(observation_id=finding['observation_id'],status='failed',cache_hit=False,
-                    endpoint_id=endpoint['id'],error_type=type(exc).__name__,error=str(exc))))
+                    endpoint_id=endpoint['id'] if endpoint else None,error_type=type(exc).__name__,error=str(exc))))
                 task_status='failed'
             finally:
-                telemetry.finished(task_status)
+                if endpoint:telemetry_by_endpoint[endpoint['id']].finished(task_status)
                 queue.task_done()
                 with progress_lock:
                     progress['finished']+=1;progress['active'].pop(finding['observation_id'],None)
@@ -733,13 +748,13 @@ def delegate(run_dir,findings,sources,config,cancel_check=None,total_target_jank
                         progress['circuit_open']=True
                     finished=progress['finished']
                 LOG.warning('run_id=%s stage=codrax_single_frame progress=%d/%d endpoint=%s observation_id=%s status=%s',
-                    Path(run_dir).name,finished,len(pending),endpoint['id'],finding['observation_id'],task_status)
+                    Path(run_dir).name,finished,len(pending),endpoint['id'] if endpoint else None,finding['observation_id'],task_status)
         return rows
     executed=[]
     cancelled=None
-    with ThreadPoolExecutor(max_workers=len(config['executables'])*ENDPOINT_CONCURRENCY) as pool:
-        remaining={pool.submit(worker,endpoint) for endpoint in config['executables']
-                   for _ in range(ENDPOINT_CONCURRENCY)}
+    workers=endpoint_pool_capacity(endpoints,ENDPOINT_CONCURRENCY)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        remaining={pool.submit(worker) for _ in range(min(len(pending),workers))}
         while remaining:
             done,remaining=wait(remaining,timeout=30,return_when=FIRST_COMPLETED)
             if not done:
