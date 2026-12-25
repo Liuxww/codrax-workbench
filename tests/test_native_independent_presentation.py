@@ -179,15 +179,17 @@ def test_actual_report_keeps_primary_and_projects_hint_and_evidence(tmp_path):
     from perfsage.vnext.legacy_report_adapter import adapt
     from test_native_parallel_1_sources_scopes import _config
     payload=adapt(trace_result(analysis,dict(run_id='presentation-report',config=_config('jank_event_sync'),sources=[])))
-    target=payload['frame']['items'][0]['target']
+    card=payload['frame']['items'][0]
+    target=card['target']
     cause=next(row for row in target['analysis_results'] if row.get('presentation_claim'))
     assert cause['root_cause']==hints[0]['root_cause']
     assert target['analysis_results'][0]['root_cause_id']!=cause['root_cause_id']
     assert '可能没有明显感知卡顿' in cause['evidence']
     issues=payload['overview']['issue_list']
-    assert any(row['root_cause']==cause['root_cause'] for row in issues)
+    assert [row['root_cause'] for row in issues]==[card['ledger_heads']['single']['label']]
+    assert cause['root_cause'] not in {row['root_cause'] for row in issues}
     assert cause['root_cause'] not in {row['root_cause'] for row in payload['overview']['root_cause_distribution']}
-    chart=payload['frame']['items'][0]['trace_evidence']['target']
+    chart=card['trace_evidence']['target']
     markers=[mark for mark in chart['evidence_causes'] if mark['rank']==cause['rank']]
     assert markers and not any(mark.get('unlocated') for mark in markers)
     assert {102,301,302,303}.issubset({mark['thread_id'] for mark in chart['evidence_events'] if mark['rank']==cause['rank']})

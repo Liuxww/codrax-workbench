@@ -291,10 +291,10 @@ def test_strict_decoder_skips_outside_payload_and_separates_windows(tmp_path):
 def test_sys_marker_body_preserves_alias_priority(tmp_path,aliases):
     winner=next(key for key in ('buf','buffer','str') if key in aliases)
     path=capture(tmp_path/'aliases.sys',[
-        (10,'print',1,{key:'B|1|'+key for key in aliases}),
-        (20,'print',1,{key:'E' for key in aliases}),
+        (10_000,'print',1,{key:'B|1|'+key for key in aliases}),
+        (20_000,'print',1,{key:'E' for key in aliases}),
     ])
-    facts,_=strict_store(path,[(1_000_000_000,1_000_000_030)])
+    facts,_=strict_store(path,[(1_000_000_000,1_000_030_000)])
     assert [row['name'] for row in facts['functions']['1']]==[winner]
 
 
@@ -365,11 +365,12 @@ def test_sys_switch_ninfo_reaches_incoming_thread_facts(tmp_path,layout,expected
         fields['cg']='foreground'
     if layout=='explicit':
         fields['next_info']=expected
-    path=capture(tmp_path/'switch.sys',[(10,'sched_switch',1,fields)])
+    path=capture(tmp_path/'switch.sys',[(10_010,'sched_switch',1,fields)])
     path.write_bytes(path.read_bytes().replace(b'long ninfo[8]',b'char ninfo[8]'))
     for backend in ('python','cpp'):
         [(line,record)]=iter_event_records(path,backend=backend)
         assert record[6]['next_info']==expected
         assert 'next_info='+expected in record[5].split()
-    facts,_=strict_store(path,[(1_000_000_000,1_000_000_020)])
-    assert facts['next_info']=={'2':[[1_000_000_010,expected,line]]}
+    facts,_=strict_store(path,[(1_000_000_000,1_000_020_000)])
+    # The fact clock truncates the 10 ns remainder while retaining the original record.
+    assert facts['next_info']=={'2':[[1_000_010_000,expected,line]]}

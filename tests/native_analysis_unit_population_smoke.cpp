@@ -176,7 +176,7 @@ int main() {
     EvidenceSet evidence;
     for(std::size_t i=0;i<plan.scopes.size();++i) {
         auto row=std::make_shared<ScopeEvidence>();row->scope=plan.scopes[i];
-        row->states_ns={{i==0?190:i==1?220:100,20,0,0,0}};
+        row->states_ns={{i==0?190000:i==1?220000:100000,20000,0,0,0}};
         row->unknown_ns=0;evidence.scopes.push_back(row);
     }
     Value context=Object{{"matched_pairs",Array{
@@ -198,9 +198,9 @@ int main() {
 
     std::array<std::string,1> function_names{{"render"}};
     std::array<std::array<I,6>,4> function_loads{{
-        {2,40,30,15,20,1},{3,60,50,25,30,1},{1,20,10,5,10,1},{1,30,20,10,15,1}}};
+        {2,40000,30000,15000,20000,1},{3,60000,50000,25000,30000,1},{1,20000,10000,5000,10000,1},{1,30000,20000,10000,15000,1}}};
     std::array<std::array<I,6>,4> decision_loads{{
-        {1,8,20,30,40,1},{1,18,30,50,60,1},{1,5,10,10,20,1},{1,9,15,20,30,1}}};
+        {1,8000,20000,30000,40000,1},{1,18000,30000,50000,60000,1},{1,5000,10000,10000,20000,1},{1,9000,15000,20000,30000,1}}};
     const I uncovered=0;
     for(std::size_t i=0;i<evidence.scopes.size();++i) {
         auto& row=*std::const_pointer_cast<ScopeEvidence>(evidence.scopes[i]);
@@ -212,10 +212,10 @@ int main() {
     }
     comparisons=plan_comparisons(sources,plan,evidence,comparison_input,policy,budget,control);
     assert(comparisons.items[0].comparison.at("measurement_coverage").text()=="complete");
-    assert(comparisons.items[0].comparison.at("state_delta_ns").at("running").integer()==90);
-    assert(comparisons.items[0].comparison.at("function_deltas").items().front().at("running_delta_ns").integer()==20);
-    assert(comparisons.items[0].function_deltas.front().equivalent_exclusive_running_delta_ns==3);
-    assert(comparisons.items[0].comparison.at("function_deltas").items().front().at("equivalent_exclusive_running_delta_ns").integer()==3);
+    assert(comparisons.items[0].comparison.at("state_delta_ns").at("running").integer()==90000);
+    assert(comparisons.items[0].comparison.at("function_deltas").items().front().at("running_delta_ns").integer()==20000);
+    assert(comparisons.items[0].function_deltas.front().equivalent_exclusive_running_delta_ns==3000);
+    assert(comparisons.items[0].comparison.at("function_deltas").items().front().at("equivalent_exclusive_running_delta_ns").integer()==3000);
     assert(comparisons.items[0].comparison.at("function_deltas").items().front().at("call_delta").integer()==1);
     assert(comparisons.items[0].comparison.at("resource_delta_status").text()=="unavailable");
     assert(comparisons.items[0].comparison.at("resource_delta").at("io_duration_delta_ns").null());

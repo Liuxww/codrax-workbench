@@ -155,7 +155,7 @@ int main() {
         using perfsage::facts::Object;
         Array locations;
         for(std::size_t i=0;i<64;++i)locations.emplace_back(Object{
-            {"source_id",std::to_string(i)},{"start",0},{"end",100}});
+            {"source_id",std::to_string(i)},{"start",0},{"end",100},{"unit","us"}});
         const Value metrics=Array{Object{{"metric_id","metric"},{"locations",locations}}};
         const auto associations=locate_probe_metrics(sources,metrics,ControlView{});
         assert(associations.items().size()==1);
@@ -165,6 +165,11 @@ int main() {
             assert(location.at("source_id").text()==std::to_string(i));
             assert(location.at("status").text()=="matched");
         }
+        // Sub-microsecond ranges collapse to empty intervals without opening a Store.
+        const Value tiny=Array{Object{{"metric_id","tiny"},{"locations",Array{
+            Object{{"source_id","0"},{"start",0},{"end",999}}}}}};
+        const auto short_range=locate_probe_metrics(sources,tiny,ControlView{});
+        assert(short_range.items()[0].at("status").text()=="missing_range");
         assert(reopens==0);
         ScopePlan demand_plan;demand_plan.frames=std::make_shared<FrameDirectory>();
         operation_analysis::apply_frame_detail_demand(demand_plan,sources,Object{},ControlView{});

@@ -369,7 +369,7 @@ struct BufferTrace {
     Store store;
     I consumer=100,releaser=101;
     explicit BufferTrace(I pid=50) {
-        store.last=1000000;
+        store.last=1000000000;
         store.processes[consumer]=pid;store.processes[releaser]=pid;
     }
     static perfsage::facts::Function call(I tid,I start,I end,I line,I parent,std::string name) {
@@ -381,13 +381,13 @@ struct BufferTrace {
     void acquire(I queue,I sequence,I sequence_line,I at) {
         auto& functions=store.functions[consumer];
         const auto parent=I(functions.size());
-        functions.push_back(call(consumer,at,at+100,sequence_line+1,-1,
+        functions.push_back(call(consumer,at,at+100000,sequence_line+1,-1,
             "AcquireBuffer name: SurfaceView queueId: "+std::to_string(queue)));
-        functions.push_back(call(consumer,at,at+10,sequence_line,parent,
+        functions.push_back(call(consumer,at,at+10000,sequence_line,parent,
             "acquire buffer sequence: "+std::to_string(sequence)));
     }
     void release(I queue,I sequence,I line,I at) {
-        store.functions[releaser].push_back(call(releaser,at,at+10,line,-1,
+        store.functions[releaser].push_back(call(releaser,at,at+10000,line,-1,
             "ReleaseBuffer name: SurfaceView queueId: "+std::to_string(queue)+
             " seq: "+std::to_string(sequence)));
     }
@@ -428,11 +428,11 @@ std::string submission_for(const Value& value,I acquire_ns) {
 
 void test_buffer_lifecycle_reuse_generations() {
     BufferTrace trace;
-    trace.acquire(7,3,11,1000);trace.release(7,3,21,1500);
-    trace.acquire(7,3,31,3000);trace.release(7,3,41,3500);
-    trace.lifecycles(100,1,0,100000);trace.lifecycles(101,1,0,100000);
+    trace.acquire(7,3,11,1000000);trace.release(7,3,21,1500000);
+    trace.acquire(7,3,31,3000000);trace.release(7,3,41,3500000);
+    trace.lifecycles(100,1,0,100000000);trace.lifecycles(101,1,0,100000000);
     const BufferDependencyIndex index(trace.store,ControlView{},"source-a");
-    const Value value=query_lifecycle(index,900,4000);
+    const Value value=query_lifecycle(index,900000,4000000);
     assert(value.at("status").text()=="observed");
     assert(value.at("eligible_rows").integer()==2);
     assert(!flag_value(value.at("truncated")));
@@ -441,12 +441,12 @@ void test_buffer_lifecycle_reuse_generations() {
     // A release then a re-acquire of the same queue/sequence is two submission
     // generations; each keeps the release that actually belongs to it.
     assert(rows[0].at("fact_kind").text()=="generation");
-    assert(rows[0].at("acquire_ns").integer()==1000);
+    assert(rows[0].at("acquire_ns").integer()==1000000);
     assert(rows[0].at("acquire_row").integer()==11);
-    assert(rows[0].at("release_ns").integer()==1500);
+    assert(rows[0].at("release_ns").integer()==1500000);
     assert(rows[0].at("release_row").integer()==21);
-    assert(rows[1].at("acquire_ns").integer()==3000);
-    assert(rows[1].at("release_ns").integer()==3500);
+    assert(rows[1].at("acquire_ns").integer()==3000000);
+    assert(rows[1].at("release_ns").integer()==3500000);
     assert(rows[1].at("release_row").integer()==41);
     const std::string first=rows[0].at("submission_instance").text();
     const std::string second=rows[1].at("submission_instance").text();
@@ -455,9 +455,9 @@ void test_buffer_lifecycle_reuse_generations() {
     // Resource, layer anchor and submission are separate identities; the
     // layer anchor is the observed first (pid,queue) row, never a (0,0) default.
     assert(rows[0].at("resource_id").text()==rows[1].at("resource_id").text());
-    assert(rows[0].at("layer_anchor_ns").integer()==1000);
+    assert(rows[0].at("layer_anchor_ns").integer()==1000000);
     assert(rows[0].at("layer_anchor_row").integer()==11);
-    assert(rows[1].at("layer_anchor_ns").integer()==1000);
+    assert(rows[1].at("layer_anchor_ns").integer()==1000000);
     assert(rows[1].at("layer_anchor_row").integer()==11);
     assert(rows[0].at("incarnation_status").text()=="unique");
     assert(rows[0].at("layer_identity_status").text()=="candidate");
@@ -470,32 +470,32 @@ void test_buffer_lifecycle_reuse_generations() {
 
 void test_buffer_lifecycle_half_open_window() {
     BufferTrace trace;
-    trace.acquire(5,1,10,1000);trace.release(5,1,20,5000);
-    trace.lifecycles(100,1,0,100000);trace.lifecycles(101,1,0,100000);
+    trace.acquire(5,1,10,1000000);trace.release(5,1,20,5000000);
+    trace.lifecycles(100,1,0,100000000);trace.lifecycles(101,1,0,100000000);
     const BufferDependencyIndex index(trace.store,ControlView{},"source-a");
-    assert(lifecycle_rows(query_lifecycle(index,1000,1100)).size()==1);
+    assert(lifecycle_rows(query_lifecycle(index,1000000,1100000)).size()==1);
     // acquire before the window start and release after the window end: the
-    // resource is still held during [2000,3000), so the generation is retained.
-    const Value open=query_lifecycle(index,2000,3000);
+    // resource is still held during [2000000,3000000) ns, so the generation is retained.
+    const Value open=query_lifecycle(index,2000000,3000000);
     const auto& open_rows=lifecycle_rows(open);
     assert(open_rows.size()==1);
-    assert(open_rows[0].at("acquire_ns").integer()==1000);
-    assert(open_rows[0].at("release_ns").integer()==5000);
+    assert(open_rows[0].at("acquire_ns").integer()==1000000);
+    assert(open_rows[0].at("release_ns").integer()==5000000);
     // Strict half-open boundaries: a release at exactly the window start is a
     // fact of the later window, and no fact leaks past the window end.
-    assert(lifecycle_rows(query_lifecycle(index,5001,6000)).empty());
-    assert(lifecycle_rows(query_lifecycle(index,5000,6000)).size()==1);
-    assert(lifecycle_rows(query_lifecycle(index,5000,5000)).empty());
-    const Value empty=query_lifecycle(index,1000,1000);
+    assert(lifecycle_rows(query_lifecycle(index,5001000,6000000)).empty());
+    assert(lifecycle_rows(query_lifecycle(index,5000000,6000000)).size()==1);
+    assert(lifecycle_rows(query_lifecycle(index,5000000,5000000)).empty());
+    const Value empty=query_lifecycle(index,1000000,1000000);
     assert(lifecycle_rows(empty).empty());
     assert(empty.at("status").text()=="unavailable");
     assert(empty.at("eligible_rows").integer()==0);
     // One open generation keeps one identity while it spans several windows.
     const std::string open_id=open_rows[0].at("submission_instance").text();
     assert(!open_id.empty());
-    const auto& later=lifecycle_rows(query_lifecycle(index,4000,5000));
+    const auto& later=lifecycle_rows(query_lifecycle(index,4000000,5000000));
     assert(later.size()==1&&later[0].at("submission_instance").text()==open_id);
-    const auto& release_window=lifecycle_rows(query_lifecycle(index,5000,6000));
+    const auto& release_window=lifecycle_rows(query_lifecycle(index,5000000,6000000));
     assert(release_window.size()==1&&release_window[0].at("submission_instance").text()==open_id);
 }
 
@@ -503,27 +503,27 @@ void test_buffer_lifecycle_bounded_omission() {
     BufferTrace trace;
     // Both generations have acquire and release inside one window; a unique
     // fact must be counted once, not once per index pass.
-    trace.acquire(2,1,11,1000);trace.release(2,1,21,1500);
-    trace.acquire(2,2,31,1100);trace.release(2,2,41,1600);
-    trace.lifecycles(100,1,0,100000);trace.lifecycles(101,1,0,100000);
+    trace.acquire(2,1,11,1000000);trace.release(2,1,21,1500000);
+    trace.acquire(2,2,31,1100000);trace.release(2,2,41,1600000);
+    trace.lifecycles(100,1,0,100000000);trace.lifecycles(101,1,0,100000000);
     const BufferDependencyIndex index(trace.store,ControlView{},"source-a");
-    const Value none=query_lifecycle(index,900,2000,0);
+    const Value none=query_lifecycle(index,900000,2000000,0);
     assert(lifecycle_rows(none).empty());
     assert(none.at("eligible_rows").integer()==2);
     assert(none.at("omitted_rows").integer()==2);
     assert(flag_value(none.at("truncated")));
     assert(none.at("status").text()=="partial");
-    const Value one=query_lifecycle(index,900,2000,1);
+    const Value one=query_lifecycle(index,900000,2000000,1);
     assert(lifecycle_rows(one).size()==1);
     assert(one.at("omitted_rows").integer()==1);
     assert(flag_value(one.at("truncated")));
-    const Value two=query_lifecycle(index,900,2000,2);
+    const Value two=query_lifecycle(index,900000,2000000,2);
     assert(lifecycle_rows(two).size()==2);
     assert(two.at("omitted_rows").integer()==0);
     assert(!flag_value(two.at("truncated")));
     assert(two.at("status").text()=="observed");
     // A limit larger than the eligible set is not a truncation.
-    const Value roomy=query_lifecycle(index,900,2000,8);
+    const Value roomy=query_lifecycle(index,900000,2000000,8);
     assert(lifecycle_rows(roomy).size()==2);
     assert(!flag_value(roomy.at("truncated")));
     assert(roomy.at("omitted_rows").integer()==0);
@@ -531,25 +531,25 @@ void test_buffer_lifecycle_bounded_omission() {
 
 void test_buffer_lifecycle_release_only_facts() {
     BufferTrace trace;
-    trace.release(11,5,80,4000);   // no acquire observed for this resource
-    trace.release(12,6,90,5000);   // release before the first observed acquire
-    trace.acquire(12,6,95,6000);   // acquire without a later release
-    trace.lifecycles(101,1,0,100000);
+    trace.release(11,5,80,4000000);   // no acquire observed for this resource
+    trace.release(12,6,90,5000000);   // release before the first observed acquire
+    trace.acquire(12,6,95,6000000);   // acquire without a later release
+    trace.lifecycles(101,1,0,100000000);
     const BufferDependencyIndex index(trace.store,ControlView{},"source-a");
-    const auto& rows=lifecycle_rows(query_lifecycle(index,3500,6500));
+    const auto& rows=lifecycle_rows(query_lifecycle(index,3500000,6500000));
     assert(rows.size()==3);
     assert(rows[0].at("fact_kind").text()=="release_only");
     assert(rows[0].at("queue_id").text()=="11");
     assert(rows[0].at("acquire_ns").null());
-    assert(rows[0].at("release_ns").integer()==4000);
+    assert(rows[0].at("release_ns").integer()==4000000);
     assert(rows[0].at("submission_instance").null());
     assert(rows[0].at("generation_status").text()=="unresolved");
     // An unbound/early release is not dropped and is not force-paired.
     assert(rows[1].at("fact_kind").text()=="release_only");
     assert(rows[1].at("queue_id").text()=="12");
-    assert(rows[1].at("release_ns").integer()==5000);
+    assert(rows[1].at("release_ns").integer()==5000000);
     assert(rows[2].at("fact_kind").text()=="generation");
-    assert(rows[2].at("acquire_ns").integer()==6000);
+    assert(rows[2].at("acquire_ns").integer()==6000000);
     assert(rows[2].at("release_ns").null());
     assert(rows[2].at("generation_status").text()=="unresolved");
     // The acquire thread has no lifecycle rows in this fixture.
@@ -562,48 +562,48 @@ void test_buffer_lifecycle_same_instant_order() {
     // release stays a fact but the generation is explicitly ambiguous.
     BufferTrace sqlite;
     sqlite.store.metadata["source_ref_kind"]="sqlite_row_id";
-    sqlite.acquire(9,4,60,2000);sqlite.release(9,4,70,2000);
-    sqlite.lifecycles(100,1,0,100000);sqlite.lifecycles(101,1,0,100000);
+    sqlite.acquire(9,4,60,2000000);sqlite.release(9,4,70,2000000);
+    sqlite.lifecycles(100,1,0,100000000);sqlite.lifecycles(101,1,0,100000000);
     {
         const BufferDependencyIndex index(sqlite.store,ControlView{},"source-a");
-        const auto& rows=lifecycle_rows(query_lifecycle(index,1900,2100));
+        const auto& rows=lifecycle_rows(query_lifecycle(index,1900000,2100000));
         assert(rows.size()==1);
-        assert(rows[0].at("release_ns").integer()==2000);
+        assert(rows[0].at("release_ns").integer()==2000000);
         assert(flag_value(rows[0].at("release_ambiguous")));
         assert(rows[0].at("generation_status").text()=="ambiguous");
     }
     // Raw source-line references do order equal timestamps on one thread.
     BufferTrace raw;
-    raw.acquire(9,4,60,2000);raw.release(9,4,70,2000);
-    raw.lifecycles(100,1,0,100000);raw.lifecycles(101,1,0,100000);
+    raw.acquire(9,4,60,2000000);raw.release(9,4,70,2000000);
+    raw.lifecycles(100,1,0,100000000);raw.lifecycles(101,1,0,100000000);
     const BufferDependencyIndex index(raw.store,ControlView{},"source-a");
-    const auto& rows=lifecycle_rows(query_lifecycle(index,1900,2100));
+    const auto& rows=lifecycle_rows(query_lifecycle(index,1900000,2100000));
     assert(rows.size()==1);
-    assert(rows[0].at("release_ns").integer()==2000);
+    assert(rows[0].at("release_ns").integer()==2000000);
     assert(!flag_value(rows[0].at("release_ambiguous")));
     assert(rows[0].at("generation_status").text()=="observed");
 }
 
 void test_buffer_lifecycle_lifecycle_metadata() {
     BufferTrace missing;
-    missing.acquire(3,1,11,1000);missing.release(3,1,21,1500);
+    missing.acquire(3,1,11,1000000);missing.release(3,1,21,1500000);
     {
         const BufferDependencyIndex index(missing.store,ControlView{},"source-a");
-        const auto& rows=lifecycle_rows(query_lifecycle(index,900,1600));
+        const auto& rows=lifecycle_rows(query_lifecycle(index,900000,1600000));
         assert(rows.size()==1);
         // Missing lifecycle metadata is unavailable, never a proven unique
         // incarnation, while the observed anchor itself stays real.
         assert(rows[0].at("incarnation_status").text()=="unavailable");
         assert(rows[0].at("layer_identity_status").text()=="unavailable");
-        assert(rows[0].at("layer_anchor_ns").integer()==1000);
+        assert(rows[0].at("layer_anchor_ns").integer()==1000000);
         assert(rows[0].at("layer_anchor_row").integer()==11);
     }
     BufferTrace unique;
-    unique.acquire(3,1,11,1000);unique.release(3,1,21,1500);
-    unique.lifecycles(100,1,0,100000);unique.lifecycles(101,1,0,100000);
+    unique.acquire(3,1,11,1000000);unique.release(3,1,21,1500000);
+    unique.lifecycles(100,1,0,100000000);unique.lifecycles(101,1,0,100000000);
     {
         const BufferDependencyIndex index(unique.store,ControlView{},"source-a");
-        const auto& rows=lifecycle_rows(query_lifecycle(index,900,1600));
+        const auto& rows=lifecycle_rows(query_lifecycle(index,900000,1600000));
         assert(rows.size()==1);
         assert(rows[0].at("incarnation_status").text()=="unique");
         // A (pid,queue) anchor cannot prove layer continuity even with one
@@ -611,12 +611,12 @@ void test_buffer_lifecycle_lifecycle_metadata() {
         assert(rows[0].at("layer_identity_status").text()=="candidate");
     }
     BufferTrace reused;
-    reused.acquire(3,1,11,1000);reused.release(3,1,21,1500);
-    reused.lifecycles(100,1,0,1200);reused.lifecycles(100,2,1100,100000);
-    reused.lifecycles(101,1,0,100000);
+    reused.acquire(3,1,11,1000000);reused.release(3,1,21,1500000);
+    reused.lifecycles(100,1,0,1200000);reused.lifecycles(100,2,1100000,100000000);
+    reused.lifecycles(101,1,0,100000000);
     {
         const BufferDependencyIndex index(reused.store,ControlView{},"source-a");
-        const auto& rows=lifecycle_rows(query_lifecycle(index,900,1600));
+        const auto& rows=lifecycle_rows(query_lifecycle(index,900000,1600000));
         assert(rows.size()==1);
         assert(rows[0].at("incarnation_status").text()=="ambiguous");
         assert(rows[0].at("layer_identity_status").text()=="ambiguous");
@@ -625,24 +625,24 @@ void test_buffer_lifecycle_lifecycle_metadata() {
 
 void test_buffer_lifecycle_cross_window_identity() {
     BufferTrace trace;
-    trace.acquire(7,3,11,1000);trace.release(7,3,21,1500);
-    trace.acquire(7,3,31,3000);trace.release(7,3,41,3500);
-    trace.lifecycles(100,1,0,100000);trace.lifecycles(101,1,0,100000);
+    trace.acquire(7,3,11,1000000);trace.release(7,3,21,1500000);
+    trace.acquire(7,3,31,3000000);trace.release(7,3,41,3500000);
+    trace.lifecycles(100,1,0,100000000);trace.lifecycles(101,1,0,100000000);
     const BufferDependencyIndex index(trace.store,ControlView{},"source-a");
-    const std::string wide=submission_for(query_lifecycle(index,900,4000),1000);
-    const std::string acquired=submission_for(query_lifecycle(index,1000,1100),1000);
-    const std::string released=submission_for(query_lifecycle(index,1200,1600),1000);
+    const std::string wide=submission_for(query_lifecycle(index,900000,4000000),1000000);
+    const std::string acquired=submission_for(query_lifecycle(index,1000000,1100000),1000000);
+    const std::string released=submission_for(query_lifecycle(index,1200000,1600000),1000000);
     assert(!wide.empty());
     assert(wide==acquired&&wide==released);
-    const std::string second=submission_for(query_lifecycle(index,900,4000),3000);
-    const std::string second_acquired=submission_for(query_lifecycle(index,3000,3100),3000);
+    const std::string second=submission_for(query_lifecycle(index,900000,4000000),3000000);
+    const std::string second_acquired=submission_for(query_lifecycle(index,3000000,3100000),3000000);
     assert(!second.empty()&&second==second_acquired&&second!=wide);
 }
 
 void test_buffer_lifecycle_cancellation() {
     BufferTrace trace;
-    trace.acquire(7,3,11,1000);trace.release(7,3,21,1500);
-    trace.lifecycles(100,1,0,100000);trace.lifecycles(101,1,0,100000);
+    trace.acquire(7,3,11,1000000);trace.release(7,3,21,1500000);
+    trace.lifecycles(100,1,0,100000000);trace.lifecycles(101,1,0,100000000);
     std::uint32_t cancelled=1;
     const ControlView stopped{&cancelled};
     bool constructor_stopped=false;
@@ -659,15 +659,15 @@ void test_buffer_lifecycle_cancellation() {
     // publish nothing, so the next uncancelled query sees every fact.
     cancelled=1;
     bool query_stopped=false;
-    try {(void)query_lifecycle(index,900,1600,64,stopped);}
+    try {(void)query_lifecycle(index,900000,1600000,64,stopped);}
     catch(const std::runtime_error& error) {
         query_stopped=std::string(error.what()).find("cancelled")!=std::string::npos;
     }
     assert(query_stopped);
     cancelled=0;
-    const auto& rows=lifecycle_rows(query_lifecycle(index,900,1600,64,stopped));
+    const auto& rows=lifecycle_rows(query_lifecycle(index,900000,1600000,64,stopped));
     assert(rows.size()==1);
-    assert(rows[0].at("release_ns").integer()==1500);
+    assert(rows[0].at("release_ns").integer()==1500000);
     assert(!rows[0].at("submission_instance").text().empty());
 }
 }

@@ -815,8 +815,8 @@ int main(int argc,char** argv){
             V(O{{"local_scopes",operations}}),ControlView{});
         assert(inventory.operations.size()==3);
         for(const auto& operation:inventory.operations){
-            assert(operation.start_ns&&*operation.start_ns==1000000101);
-            assert(operation.end_ns&&*operation.end_ns==1060000101);
+            assert(operation.start_ns&&*operation.start_ns==1000000000);
+            assert(operation.end_ns&&*operation.end_ns==1060000000);
         }
         assert(inventory.frame_operation_keys.size()==3);
         for(const auto& key:inventory.frame_operation_keys)assert(!inventory.operation_key(key.first).empty());

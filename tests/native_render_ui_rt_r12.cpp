@@ -8,9 +8,9 @@ using perfsage::facts::Array;using perfsage::facts::Object;
 Value finding() {
     Array witnesses;
     for(const auto* id:{"aosp_render_sync_wait","aosp_render_state_sync","oh_ui_layout_execution","oh_ui_render_task_execution"})
-        witnesses.emplace_back(Object{{"mechanism",id},{"impact_ns",I(20)},
+        witnesses.emplace_back(Object{{"mechanism",id},{"impact_ns",I(20000)},
             {"evidence_kind","stage_measurement"},{"baseline_digest",perfsage_public_mechanisms_baseline()}});
-    return Object{{"thread_id",I(100)},{"start_ns",I(0)},{"end_ns",I(100)},
+    return Object{{"thread_id",I(100)},{"start_ns",I(0)},{"end_ns",I(100000)},
         {"scope_identity",Object{{"source_index",I(0)}}},{"observation_id","o"},
         {"query_coverage",Object{{"complete",true},{"unknown_ns",I(0)}}},
         {"evidence",Object{{"public_mechanisms",witnesses}}},
@@ -31,9 +31,9 @@ Value function(const char* name,I a,I b) {
 int main() {
     auto f=finding();const auto before=f.json();auto r=project(f);
     assert(f.json()==before);assert(stage(r,0).at("impact_duration_ns").null());
-    assert(stage(r,1).at("impact_duration_ns").integer()==20);
-    assert(stage(r,2).at("impact_duration_ns").integer()==20);
-    assert(stage(r,3).at("impact_duration_ns").integer()==20);
+    assert(stage(r,1).at("impact_duration_ns").integer()==20000);
+    assert(stage(r,2).at("impact_duration_ns").integer()==20000);
+    assert(stage(r,3).at("impact_duration_ns").integer()==20000);
     assert(!std::get<bool>(r.at("mechanisms_fully_checked").data));
     f["frame_responsibility"]=Object{{"status","linked"},{"accounting","responsibility_path"}};
     r=project(f);assert(stage(r,0).at("status").text()=="replaced_by_render_responsibility");
@@ -47,18 +47,18 @@ int main() {
     assert(stage(r,1).at("local_duration_ns").null());
     f=finding();f["evidence"]["public_mechanisms"].items()[2]["baseline_digest"]="wrong";
     assert(stage(project(f),2).at("impact_duration_ns").null());
-    // The shared frame policy is ceil(5% of the scope): 5 ns here.
-    f=finding();f["evidence"]["public_mechanisms"].items()[2]["impact_ns"]=I(4);
+    // The shared frame policy is ceil(5% of the scope): 5 us here.
+    f=finding();f["evidence"]["public_mechanisms"].items()[2]["impact_ns"]=I(4000);
     assert(stage(project(f),2).at("impact_duration_ns").null());
-    f["evidence"]["public_mechanisms"].items()[2]["impact_ns"]=I(5);
-    assert(stage(project(f),2).at("impact_duration_ns").integer()==5);
+    f["evidence"]["public_mechanisms"].items()[2]["impact_ns"]=I(5000);
+    assert(stage(project(f),2).at("impact_duration_ns").integer()==5000);
     f=finding();auto duplicate=f.at("evidence").at("public_mechanisms").items()[2];
     f["evidence"]["public_mechanisms"].push(duplicate);
     assert(stage(project(f),2).at("status").text()=="conflicting_witnesses");
     f=finding();f["native_frame_work_facts"]["functions"]=Array{
-        function("CustomNodeUpdate name:X,id:1",0,20),function("SkipMeasure [X][self:1]",20,30),
-        function("CreateTaskMeasure[X][self:1]",30,40),function("RenderTask",100,110),
-        function("MeasureFake",40,50),function("FlushRenderTask 3",40,50)};
+        function("CustomNodeUpdate name:X,id:1",0,20000),function("SkipMeasure [X][self:1]",20000,30000),
+        function("CreateTaskMeasure[X][self:1]",30000,40000),function("RenderTask",100000,110000),
+        function("MeasureFake",40000,50000),function("FlushRenderTask 3",40000,50000)};
     auto local=project(f).at("records").items()[0].at("local_work");
     assert(local.at("rows").items().size()==4);
     assert(local.at("rows").items()[0].items()[7].integer()==1);

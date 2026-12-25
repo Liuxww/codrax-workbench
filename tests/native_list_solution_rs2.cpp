@@ -23,15 +23,15 @@ Value function(const char* name,I start,I end) {
         {"state_intervals_ns",Object{{"running",Array{Array{I(start),I(end)}}}}}};
 }
 Value finding_with(Array functions) {
-    return Object{{"thread_id",I(7)},{"start_ns",I(0)},{"end_ns",I(1000)},
+    return Object{{"thread_id",I(7)},{"start_ns",I(0)},{"end_ns",I(1000000)},
         {"native_frame_work_facts",Object{{"functions",std::move(functions)}}}};
 }
-// Two complete RV calls inside the admitted invalidation: 300ns of the 1000ns
+// Two complete RV calls inside the admitted invalidation: 300 us of the 1000 us
 // scope, above the shared exact-10% threshold.
 Value finding() {
-    return finding_with(Array{function("RV FullInvalidate",100,900),
-        function("RV onBindViewHolder type=0x1",200,400),
-        function("RV onCreateViewHolder type=0x1",500,600)});
+    return finding_with(Array{function("RV FullInvalidate",100000,900000),
+        function("RV onBindViewHolder type=0x1",200000,400000),
+        function("RV onCreateViewHolder type=0x1",500000,600000)});
 }
 std::string hash(int n) {
     static const char digits[]="0123456789abcdef";
@@ -44,7 +44,7 @@ Value snapshot(const Array& source) {return Value(source);}
 Value contract(bool structural,const Array& old,const Array& next) {
     Object v{{"schema",structural?"list-update-contract/2":"list-update-contract/1"},
         {"evidence_ref","reviewed-list-snapshot"},
-        {"full_invalidate",Object{{"name","RV FullInvalidate"},{"start_ns",I(100)},{"end_ns",I(900)}}},
+        {"full_invalidate",Object{{"name","RV FullInvalidate"},{"start_ns",I(100000)},{"end_ns",I(900000)}}},
         {"snapshot_semantics","immutable_complete_bind_inputs"},
         {"notification_semantics","same_adapter_notifyDataSetChanged_caused_this_full_invalidate"},
         {"observer_semantics","range_change_equivalent_no_full_refresh_side_effects"},
@@ -148,9 +148,9 @@ int main() {
     // Work outside the admitted invalidation never contributes.
     {
         Array next=eight.items();next[2]["bind_sha256"]=hash(20);
-        const auto outside=finding_with(Array{function("RV FullInvalidate",100,900),
-            function("RV onBindViewHolder type=0x1",20,40),
-            function("RV onCreateViewHolder type=0x1",950,990)});
+        const auto outside=finding_with(Array{function("RV FullInvalidate",100000,900000),
+            function("RV onBindViewHolder type=0x1",20000,40000),
+            function("RV onCreateViewHolder type=0x1",950000,990000)});
         const auto out=perfsage::unit::prepare_list_change(outside,7,context(contract(true,eight.items(),next)),control);
         assert(!out.ready&&out.reason=="list_bind_create_work_not_core_inside_invalidation");
     }

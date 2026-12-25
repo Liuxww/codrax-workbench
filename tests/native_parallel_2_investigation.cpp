@@ -192,52 +192,53 @@ void assert_fence_scope_identity_fingerprint() {
 }
 
 void assert_resource_contract() {
+    constexpr I us=1000;
     facts::Store store;store.names[10]="app.main";store.processes[10]=100;
-    store.states[10]={{0,1000,1,1,0,1}};store.names[20]="RenderThread";
-    store.processes[20]=100;store.states[20]={{0,400,2,2,0,1}};
+    store.states[10]={{0,1000*us,1,1,0,1}};store.names[20]="RenderThread";
+    store.processes[20]=100;store.states[20]={{0,400*us,2,2,0,1}};
     store.timelines["cpu_frequencies"][0]={{0,1200000,0,1,0}};
     store.timelines["cpu_frequency_limits"][0]={{0,300000,1800000,1,0}};
-    store.metadata["interrupt_intervals"]=Array{Object{{"start_ns",I(100)},
-        {"end_ns",I(200)},{"cpu",I(0)},{"family","hwirq"},{"vector",I(44)}}};
-    store.metadata["cpu_idle_intervals"]=Array{Object{{"start_ns",I(800)},
-        {"end_ns",I(900)},{"cpu",I(0)}}};
+    store.metadata["interrupt_intervals"]=Array{Object{{"start_ns",I(100*us)},
+        {"end_ns",I(200*us)},{"cpu",I(0)},{"family","hwirq"},{"vector",I(44)}}};
+    store.metadata["cpu_idle_intervals"]=Array{Object{{"start_ns",I(800*us)},
+        {"end_ns",I(900*us)},{"cpu",I(0)}}};
     store.metadata["io_intervals"]=Array{Object{{"issuer_tid",I(10)},
-        {"start_ns",I(400)},{"end_ns",I(500)}}};
-    store.metadata["blocked_reasons"]=Object{{"10",Array{Object{{"timestamp_ns",I(650)},
-        {"wait_start_ns",I(600)},{"wait_end_ns",I(700)},{"caller","Mutex::wait"}}}}};
+        {"start_ns",I(400*us)},{"end_ns",I(500*us)}}};
+    store.metadata["blocked_reasons"]=Object{{"10",Array{Object{{"timestamp_ns",I(650*us)},
+        {"wait_start_ns",I(600*us)},{"wait_end_ns",I(700*us)},{"caller","Mutex::wait"}}}}};
     store.metadata["binder_pairs"]=Object{{"status","observed"},{"pairs",Array{Object{
-        {"sender_tid",I(10)},{"receiver_tid",I(20)},{"start_ns",I(710)},{"end_ns",I(760)}}}}};
+        {"sender_tid",I(10)},{"receiver_tid",I(20)},{"start_ns",I(710*us)},{"end_ns",I(760*us)}}}}};
     for(const auto* family:{"scheduler","cpu_frequency","cpu_frequency_limits","interrupts",
             "cpu_idle","io_intervals","blocked_reasons","binder"})
         family_coverage(store,family,"available",true);
     family_coverage(store,"file_io","unavailable",false);
     family_coverage(store,"bio_latency","unavailable",false);
 
-    const auto value=analysis::resource_measurements(store,10,{{0,1000}});
+    const auto value=analysis::resource_measurements(store,10,{{0,1000*us}});
     require(value.at("schema").text()=="native-resource-measurements/1","resource schema");
     const auto& summary=value.at("summary");const auto& coverage=value.at("coverage");
     for(const auto* key:{"median_cpu_frequency","median_cpu_max_limit","competing_running_ns",
             "interrupt_ns","cpu_idle_ns","io_duration_ns","blocked_callers","binder_pair_count"}) {
         require(!summary.at(key).null(),"resource summary key missing");
-        require(coverage.at(key).at("requested_ns").integer()==1000,"resource requested coverage");
-        require(coverage.at(key).at("known_ns").integer()==1000,"resource known coverage");
+        require(coverage.at(key).at("requested_ns").integer()==1000*us,"resource requested coverage");
+        require(coverage.at(key).at("known_ns").integer()==1000*us,"resource known coverage");
         require(coverage.at(key).at("unknown_ns").integer()==0,"resource unknown coverage");
         require(std::get<bool>(coverage.at(key).at("complete").data),"resource coverage completeness");
     }
     require(summary.at("median_cpu_frequency").data.index()==6,"frequency should be numeric");
-    require(summary.at("competing_running_ns").at("RenderThread").integer()==400,"competing Running");
-    require(summary.at("interrupt_ns").at("hwirq:44").integer()==100,"interrupt attribution");
-    require(summary.at("cpu_idle_ns").at("cpu:0").integer()==100,"CPU idle attribution");
-    require(summary.at("io_duration_ns").integer()==100,"I/O duration");
+    require(summary.at("competing_running_ns").at("RenderThread").integer()==400*us,"competing Running");
+    require(summary.at("interrupt_ns").at("hwirq:44").integer()==100*us,"interrupt attribution");
+    require(summary.at("cpu_idle_ns").at("cpu:0").integer()==100*us,"CPU idle attribution");
+    require(summary.at("io_duration_ns").integer()==100*us,"I/O duration");
     require(summary.at("blocked_callers").at("Mutex::wait").integer()==1,"blocked caller");
     require(summary.at("binder_pair_count").integer()==1,"Binder pair count");
 
-    facts::Store missing;missing.states[10]={{0,1000,1,1,0,1}};
-    const auto unavailable=analysis::resource_measurements(missing,10,{{0,1000}});
+    facts::Store missing;missing.states[10]={{0,1000*us,1,1,0,1}};
+    const auto unavailable=analysis::resource_measurements(missing,10,{{0,1000*us}});
     require(unavailable.at("summary").at("median_cpu_frequency").null(),"missing frequency must stay null");
     require(unavailable.at("coverage").at("median_cpu_frequency").at("known_ns").integer()==0,
         "missing frequency must not claim known coverage");
-    require(unavailable.at("coverage").at("median_cpu_frequency").at("unknown_ns").integer()==1000,
+    require(unavailable.at("coverage").at("median_cpu_frequency").at("unknown_ns").integer()==1000*us,
         "missing frequency must remain unknown");
 }
 void assert_constraints_and_complete_finding() {
@@ -622,24 +623,24 @@ JointFixture joint_fixture(std::size_t ordinal,std::size_t source_index,const ch
     auto store=std::make_shared<facts::Store>();
     store->names[10]="app.main";store->names[11]="RenderThread";
     store->processes[10]=200;store->processes[11]=200;
-    store->states[10]={{100,150,1,1,0,1},{150,220,2,2,0,3},{220,300,3,3,0,1}};
-    store->states[11]={{100,300,4,4,0,1}};
-    store->functions[10]={facts::Function{100,300,1,1,10,0,200,-1,
+    store->states[10]={{100000,150000,1,1,0,1},{150000,220000,2,2,0,3},{220000,300000,3,3,0,1}};
+    store->states[11]={{100000,300000,4,4,0,1}};
+    store->functions[10]={facts::Function{100000,300000,1,1,10,0,200,-1,
             "Choreographer#doFrame 7",{},false,true},
-        facts::Function{150,220,2,2,10,0,200,0,"postAndWait",{},false,true}};
-    store->functions[11]={facts::Function{100,300,3,3,11,0,200,-1,
+        facts::Function{150000,220000,2,2,10,0,200,0,"postAndWait",{},false,true}};
+    store->functions[11]={facts::Function{100000,300000,3,3,11,0,200,-1,
             "syncAndDrawFrame 7",{},false,true},
-        facts::Function{155,render_work_end,4,4,11,0,200,0,"RenderWork",{},false,true}};
-    ScopeDescriptor scope=simple_scope(ordinal,source_index,10,100,300,id);
-    scope.frame_links.push_back({10,7,100,300,"observed_frame"});
+        facts::Function{155000,render_work_end,4,4,11,0,200,0,"RenderWork",{},false,true}};
+    ScopeDescriptor scope=simple_scope(ordinal,source_index,10,100000,300000,id);
+    scope.frame_links.push_back({10,7,100000,300000,"observed_frame"});
     scope.observation["side"]=side;
     return {store,scope};
 }
 void assert_joint_cohort_is_recomputed() {
     SourceSet sources;ScopePlan plan;
-    auto target=joint_fixture(0,0,"target-joint","target",210);
-    auto baseline_one=joint_fixture(1,1,"baseline-joint-1","baseline",205);
-    auto baseline_two=joint_fixture(2,2,"baseline-joint-2","baseline",180);
+    auto target=joint_fixture(0,0,"target-joint","target",210000);
+    auto baseline_one=joint_fixture(1,1,"baseline-joint-1","baseline",205000);
+    auto baseline_two=joint_fixture(2,2,"baseline-joint-2","baseline",180000);
     sources.entries.push_back(source_entry(target.store,"target-joint-source","target"));
     sources.entries.push_back(source_entry(baseline_one.store,"baseline-one-source","baseline"));
     sources.entries.push_back(source_entry(baseline_two.store,"baseline-two-source","baseline"));
@@ -662,7 +663,7 @@ void assert_joint_cohort_is_recomputed() {
     require(target_finding.at("frame_responsibility_status").text()=="linked",
         "target responsibility linked");
     const auto& responsibility=target_finding.at("frame_responsibility");
-    require(responsibility.at("total_owned_ns").integer()==200,
+    require(responsibility.at("total_owned_ns").integer()==200000,
         "main wait is replaced by render work rather than added twice");
     require(responsibility.at("main_owned_ns").integer()+
         responsibility.at("render_owned_ns").integer()==responsibility.at("total_owned_ns").integer(),

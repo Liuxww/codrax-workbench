@@ -758,7 +758,8 @@ def test_default_codrax_does_not_gate_deterministic_admission_or_mutate_profile(
     base='/api/workbench/v1/projects/'+project['id']
     uploaded=client.post(base+'/uploads?name=synthetic.ftrace',content=b'synthetic',headers=headers).json()
     profile=client.get(base+'/profiles').json()['items'][0]['id']
-    request=dict(request_key='codrax-default',dataset_ids=[uploaded['id']],profile_id=profile,kind='trace')
+    request=dict(request_key='codrax-default',dataset_ids=[uploaded['id']],profile_id=profile,
+                 kind='trace',analysis_intensity='low')
     connect_defaults(app.state.store,lambda name:None)
     accepted_without_tool=client.post(base+'/jobs',json=request,headers=headers)
     assert accepted_without_tool.status_code==202
@@ -1236,6 +1237,10 @@ def test_structured_windows_reuse_validation_without_duplicate_asset(service,kin
     profile=client.get(base+'/profiles').json()['items'][0]['id']
     window={'asset_id':uploaded['asset_id'],'start_ms':1,'end_ms':2,'application_name':'app'}
     request={'request_key':kind,'dataset_ids':[uploaded['id']],'profile_id':profile,'kind':kind,'windows':[window]}
+    if kind=='startup':
+        rejected=client.post(base+'/jobs',json=request,headers=headers)
+        assert rejected.status_code==422 and rejected.json()['error_code']=='invalid_startup_codrax_profile'
+        request['analysis_intensity']='low'
     accepted=client.post(base+'/jobs',json=request,headers=headers)
     assert accepted.status_code==202
     with app.state.store.db() as db:frozen=json.loads(db.execute('SELECT request FROM jobs WHERE id=?',(accepted.json()['id'],)).fetchone()[0])

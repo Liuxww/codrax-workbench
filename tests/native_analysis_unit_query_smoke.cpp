@@ -22,6 +22,7 @@
 using namespace perfsage;
 using namespace perfsage::unit;
 using I=std::int64_t;
+constexpr I us=1000;
 
 // Frozen pre-guard regexes exercise the production EvidencePacket path.
 #include <regex>
@@ -85,19 +86,19 @@ void test_mechanism_guards_preserve_evidence() {
         for(unsigned int j=0,n=random()%40;j<n;++j)name+=static_cast<char>(random()%256);
         names.push_back(std::move(name));
     }
-    facts::Store store;store.states[31]={{100,200,1,1,0,3}};
+    facts::Store store;store.states[31]={{100*us,200*us,1,1,0,3}};
     std::vector<I> calls,states;std::vector<std::pair<I,I>> expected_network,expected_supplementary;
     for(std::size_t i=0;i<names.size();++i) {
-        store.functions[31].push_back(facts::Function{100,200,I(i+1),I(i+1),31,0,300,-1,names[i],{},false,true});
-        calls.insert(calls.end(),{100,200,0,1,0,I(i),I(i),1,1});
-        states.insert(states.end(),{0,100,0,0,0,0});
+        store.functions[31].push_back(facts::Function{100*us,200*us,I(i+1),I(i+1),31,0,300,-1,names[i],{},false,true});
+        calls.insert(calls.end(),{100*us,200*us,0,1,0,I(i),I(i),1,1});
+        states.insert(states.end(),{0,100*us,0,0,0,0});
         const auto kind=original_network_kind(names[i]);
         const auto mask=original_supplementary_mask(names[i]);
         if(kind>=0)expected_network.emplace_back(I(i),kind);
         if(mask)expected_supplementary.emplace_back(I(i),mask);
     }
-    analysis::EvidencePacket packet(store,31,100,200,calls,names,states,0,
-        std::vector<std::pair<I,I>>{{100,200}},true);
+    analysis::EvidencePacket packet(store,31,100*us,200*us,calls,names,states,0,
+        std::vector<std::pair<I,I>>{{100*us,200*us}},true);
     assert(packet.network_functions.size()==expected_network.size()*9);
     assert(packet.supplementary_functions.size()==expected_supplementary.size()*6);
     for(std::size_t i=0;i<expected_network.size();++i) {
@@ -119,41 +120,41 @@ namespace {
 void test_runnable_origins_and_same_cpu_witnesses() {
     auto store=std::make_shared<facts::Store>();
     store->names[10]="target";store->names[20]="worker";store->names[21]="other_cpu";
-    store->states[10]={{0,10,1,2,0,1},{10,30,2,3,0,2},{30,40,3,4,0,1},
-        {40,50,4,5,-1,3},{50,70,5,6,0,2},{70,90,6,7,0,1}};
-    store->states[20]={{10,30,8,9,0,1},{50,70,12,13,0,1}};
-    store->states[21]={{0,90,10,11,1,1}};
+    store->states[10]={{0,10*us,1,2,0,1},{10*us,30*us,2,3,0,2},{30*us,40*us,3,4,0,1},
+        {40*us,50*us,4,5,-1,3},{50*us,70*us,5,6,0,2},{70*us,90*us,6,7,0,1}};
+    store->states[20]={{10*us,30*us,8,9,0,1},{50*us,70*us,12,13,0,1}};
+    store->states[21]={{0,90*us,10,11,1,1}};
     // Match Store's parser contract: sched_wakeup=1, wakeup_new=2, waking=3.
     // Kind 0 is not a recorded ready endpoint and must not confirm a wakeup.
-    store->wakes[10]={{50,20,10,40,4,5,3,1,false}};
+    store->wakes[10]={{50*us,20,10,40*us,4,5,3,1,false}};
     SourceSet sources;SourceEntry source;source.owner=store;source.store=store.get();
     source.descriptor=Value::object();source.descriptor["source_id"]="runnable-observations";
     sources.entries.push_back(source);Value policy=Value::object(),budget=Value::object();
     std::uint32_t cancelled=0;ControlView control{&cancelled};
     auto query=make_scope_queries(sources,policy,budget,control);
     ScopeRequest request;request.source_index=0;request.tid=10;request.profile="all";
-    request.ranges={{10,0,90}};
+    request.ranges={{10,0,90*us}};
     auto result=query->query(request);assert(result);
     const auto& detail=result->metadata.at("runnable_observations");
-    assert(detail.at("measured_runnable_ns").integer()==40);
-    assert(detail.at("same_cpu_running_union_ns").integer()==40);
+    assert(detail.at("measured_runnable_ns").integer()==40*us);
+    assert(detail.at("same_cpu_running_union_ns").integer()==40*us);
     assert(!std::get<bool>(detail.at("causal_claim").data));
     const auto& episodes=detail.at("episodes").items();assert(episodes.size()==2);
     assert(episodes[0].at("ready_origin").text()=="switch_out_runnable");
     assert(episodes[1].at("ready_origin").text()=="wakeup");
     assert(episodes[1].at("waker_tid").integer()==20);
     for(const auto& episode:episodes) {
-        assert(episode.at("ready_to_run_ns").integer()==20);
+        assert(episode.at("ready_to_run_ns").integer()==20*us);
         assert(episode.at("preemption_status").text()=="unresolved");
         for(const auto& witness:episode.at("same_cpu_running").items())
             assert(witness.at("thread_id").integer()==20);
     }
-    request.ranges={{10,55,70}};
+    request.ranges={{10,55*us,70*us}};
     const auto clipped=query->query(request);
     const auto& partial=clipped->metadata.at("runnable_observations").at("episodes").items();
     assert(partial.size()==1&&partial[0].at("ready_to_run_ns").null());
     assert(partial[0].at("ready_origin").text()=="scope_started_after_ready");
-    request.ranges={{10,0,20},{10,20,90}};
+    request.ranges={{10,0,20*us},{10,20*us,90*us}};
     const auto divided=query->query(request);
     assert(divided->metadata.at("runnable_observations").json()==detail.json());
     request.profile="none";
@@ -164,7 +165,7 @@ void test_runnable_origins_and_same_cpu_witnesses() {
         else changed->wakes[10].front().kind=3; // sched_waking is not a ready endpoint.
         SourceSet altered;auto entry=source;entry.owner=changed;entry.store=changed.get();
         altered.entries.push_back(entry);auto altered_query=make_scope_queries(altered,policy,budget,control);
-        request.profile="all";request.ranges={{10,50,90}};
+        request.profile="all";request.ranges={{10,50*us,90*us}};
         const auto result=altered_query->query(request);
         const auto& episode=result->metadata.at("runnable_observations").at("episodes").items().front();
         assert(episode.at("ready_origin").text()==(duplicate?"ambiguous_wakeup":"waking_only"));
@@ -172,14 +173,14 @@ void test_runnable_origins_and_same_cpu_witnesses() {
     }
     auto limited=std::make_shared<facts::Store>(*store);limited->states.clear();limited->wakes.clear();
     for(I i=0;i<66;++i) {
-        limited->states[10].push_back({3*i,3*i+1,1,1,0,1});
-        limited->states[10].push_back({3*i+1,3*i+2,2,2,0,2});
-        limited->states[10].push_back({3*i+2,3*i+3,3,3,0,1});
+        limited->states[10].push_back({(3*i)*us,(3*i+1)*us,1,1,0,1});
+        limited->states[10].push_back({(3*i+1)*us,(3*i+2)*us,2,2,0,2});
+        limited->states[10].push_back({(3*i+2)*us,(3*i+3)*us,3,3,0,1});
     }
     SourceSet limited_sources;auto entry=source;entry.owner=limited;entry.store=limited.get();
     limited_sources.entries.push_back(entry);
     auto limited_query=make_scope_queries(limited_sources,policy,budget,control);
-    request.ranges={{10,0,198}};const auto capped=limited_query->query(request);
+    request.ranges={{10,0,198*us}};const auto capped=limited_query->query(request);
     const auto& cap=capped->metadata.at("runnable_observations");
     assert(cap.at("episodes").items().size()==64&&std::get<bool>(cap.at("truncated").data));
 
@@ -314,17 +315,17 @@ void result_transport_codec_cases() {
 }
 
 int main() {
+    try {
     test_mechanism_guards_preserve_evidence();
     test_runnable_origins_and_same_cpu_witnesses();
     test_complete_drawing_directory_is_independent_of_preview_cap();
     result_transport_codec_cases();
-    try {
     auto store=std::make_shared<facts::Store>();
     store->names[10]="app.main";store->processes[10]=100;
-    store->states[10]={{100,160,1,1,0,1},{160,200,2,2,0,2},{200,300,3,3,0,5}};
+    store->states[10]={{100*us,160*us,1,1,0,1},{160*us,200*us,2,2,0,2},{200*us,300*us,3,3,0,5}};
     store->functions[10]={
-        facts::Function{100,150,1,1,10,0,100,-1,"doFrame",{},false,true},
-        facts::Function{170,250,2,2,10,0,100,0,"Render",{},false,true}
+        facts::Function{100*us,150*us,1,1,10,0,100,-1,"doFrame",{},false,true},
+        facts::Function{170*us,250*us,2,2,10,0,100,0,"Render",{},false,true}
     };
     SourceSet sources;SourceEntry source;source.owner=store;source.store=store.get();
     source.descriptor=Value::object();source.descriptor["platform"]="aosp";
@@ -340,9 +341,9 @@ int main() {
             {"trace_id","query-smoke-trace"},{"investigation_plan",facts::Object{}}});
     };
     ScopeRequest request;request.source_index=0;request.tid=10;request.profile="all";
-    request.ranges={{10,100,150},{10,180,300}};
+    request.ranges={{10,100*us,150*us},{10,180*us,300*us}};
     auto measured=query->query(request);assert(measured);
-    assert((measured->states_ns==std::array<I,5>{{50,20,0,0,100}}));
+    assert((measured->states_ns==std::array<I,5>{{50*us,20*us,0,0,100*us}}));
     assert(measured->unknown_ns==0);
     assert(measured->calls.size%9==0);
     assert(measured->call_states.size==measured->calls.size/9*6);
@@ -362,26 +363,26 @@ int main() {
     auto priority_store=std::make_shared<facts::Store>();
     priority_store->names[40]="app.main";priority_store->names[41]="BusyWorker";
     priority_store->processes[40]=400;priority_store->processes[41]=400;
-    priority_store->states[40]={{0,50,1,1,0,1},{50,100,2,2,0,2}};
-    priority_store->states[41]={{0,100,3,3,0,1}};
+    priority_store->states[40]={{0,50*us,1,1,0,1},{50*us,100*us,2,2,0,2}};
+    priority_store->states[41]={{0,100*us,3,3,0,1}};
     priority_store->timelines["priorities"][41]={{0,123,0,0,0}};
     SourceSet priority_sources;SourceEntry priority_source;priority_source.owner=priority_store;
     priority_source.store=priority_store.get();priority_sources.entries.push_back(priority_source);
     auto priority_query=make_scope_queries(priority_sources,policy,budget,control);
     ScopeRequest priority_request;priority_request.source_index=0;priority_request.tid=40;
-    priority_request.profile="all";priority_request.ranges={{40,0,100}};
+    priority_request.profile="all";priority_request.ranges={{40,0,100*us}};
     auto priority_evidence=priority_query->query(priority_request);assert(priority_evidence);
     const auto& competitors=priority_evidence->metadata.at("runnable_running_threads").items();
     assert(competitors.size()==1);
     assert(competitors[0].at("thread_id").integer()==41);
     assert(competitors[0].at("thread_name").text()=="BusyWorker");
-    assert(competitors[0].at("running_ns").integer()==50);
+    assert(competitors[0].at("running_ns").integer()==50*us);
     assert(competitors[0].at("scheduler_priority").integer()==123);
     const auto& priority_families=priority_evidence->metadata.at("fact_family_status");
     assert(priority_families.at("competing_running").text()=="queried");
     assert(priority_families.at("priority_samples").text()=="queried");
 
-    ScopeRequest invalid=request;invalid.ranges={{10,100,210},{10,200,300}};
+    ScopeRequest invalid=request;invalid.ranges={{10,100*us,210*us},{10,200*us,300*us}};
     bool overlap_rejected=false;try{(void)query->query(invalid);}catch(const std::invalid_argument&){overlap_rejected=true;}
     assert(overlap_rejected);
 
@@ -390,7 +391,7 @@ int main() {
     assert(cancellation_observed);
 
     cancelled=0;ScopePlan plan;ScopeDescriptor scope;scope.ordinal=0;scope.source_index=0;
-    scope.tid=10;scope.start_ns=100;scope.end_ns=300;scope.observation=observation("synthetic");
+    scope.tid=10;scope.start_ns=100*us;scope.end_ns=300*us;scope.observation=observation("synthetic");
     plan.scopes.push_back(scope);
     auto measured_scopes=measure_scopes(plan,*query,control);
     assert(measured_scopes.scopes.size()==1&&measured_scopes.scopes[0]);
@@ -415,8 +416,8 @@ int main() {
     assert(!investigated.explanation_receipts.items().empty());
     for(const auto& receipt:investigated.explanation_receipts.items()) {
         const auto& coverage=receipt.at("coverage");
-        assert(coverage.at("requested_ns").integer()==200);
-        assert(coverage.at("known_ns").integer()==200);
+        assert(coverage.at("requested_ns").integer()==200*us);
+        assert(coverage.at("known_ns").integer()==200*us);
         assert(coverage.at("unknown_ns").integer()==0);
         assert(std::holds_alternative<facts::Object>(receipt.at("budget").data));
     }
@@ -437,7 +438,7 @@ int main() {
     assert(paired_measurement_gap);
 
     auto partial_store=std::make_shared<facts::Store>(*store);
-    partial_store->states[10]={{100,150,1,1,0,1}};
+    partial_store->states[10]={{100*us,150*us,1,1,0,1}};
     SourceSet partial_sources;SourceEntry partial_source;partial_source.owner=partial_store;
     partial_source.store=partial_store.get();partial_source.descriptor=Value::object();
     partial_source.descriptor["platform"]="aosp";partial_sources.entries.push_back(partial_source);
@@ -457,15 +458,15 @@ int main() {
         assert(status!="supported");
         assert(status!="candidate");
         assert(status=="insufficient"||status=="not_applicable"||status=="not_checked");
-        assert(receipt.at("coverage").at("known_ns").integer()==50);
-        assert(receipt.at("coverage").at("unknown_ns").integer()==150);
+        assert(receipt.at("coverage").at("known_ns").integer()==50*us);
+        assert(receipt.at("coverage").at("unknown_ns").integer()==150*us);
     }
 
     auto dependency_store=std::make_shared<facts::Store>(*store);
-    dependency_store->states[10]={{100,150,1,1,0,3},{150,200,2,2,0,1}};
-    dependency_store->states[11]={{100,150,3,3,0,2}};
+    dependency_store->states[10]={{100*us,150*us,1,1,0,3},{150*us,200*us,2,2,0,1}};
+    dependency_store->states[11]={{100*us,150*us,3,3,0,2}};
     dependency_store->names[11]="blocker";dependency_store->processes[11]=100;
-    dependency_store->wakes[10]={{150,11,10,100,1,2,3,3,false}};
+    dependency_store->wakes[10]={{150*us,11,10,100*us,1,2,3,3,false}};
     SourceSet dependency_sources;SourceEntry dependency_source;
     dependency_source.owner=dependency_store;dependency_source.store=dependency_store.get();
     dependency_source.descriptor=Value::object();dependency_source.descriptor["platform"]="aosp";
@@ -476,8 +477,8 @@ int main() {
     dependency_sources.entries.push_back(dependency_source);
     auto dependency_query=make_scope_queries(dependency_sources,policy,budget,control);
     ScopePlan dependency_plan;ScopeDescriptor dependency_scope;dependency_scope.ordinal=0;
-    dependency_scope.source_index=0;dependency_scope.tid=10;dependency_scope.start_ns=100;
-    dependency_scope.end_ns=200;dependency_scope.observation=observation("dependency-smoke");
+    dependency_scope.source_index=0;dependency_scope.tid=10;dependency_scope.start_ns=100*us;
+    dependency_scope.end_ns=200*us;dependency_scope.observation=observation("dependency-smoke");
     dependency_plan.scopes.push_back(dependency_scope);
     auto dependency_evidence=measure_scopes(dependency_plan,*dependency_query,control);
     Value dependency_policy=Value::object();dependency_policy["wake_minimum_ns"]=I(0);
@@ -594,13 +595,13 @@ int main() {
     }
     assert(database_query_decision&&database_query_receipt);
 
-    facts::Store gc_store;gc_store.states[31]={{100,200,1,1,0,3}};
-    gc_store.functions[31]={facts::Function{100,200,77,77,31,0,300,-1,"WaitForGC",{},false,true}};
-    std::vector<I> gc_calls{100,200,0,1,0,0,0,1,1};
-    std::vector<I> gc_call_states{0,100,0,0,0,0};
-    analysis::EvidencePacket gc_packet(gc_store,31,100,200,gc_calls,{"WaitForGC"},gc_call_states,0,
-        std::vector<std::pair<I,I>>{{100,200}},true);
-    std::array<I,3> gc_intervals{{0,110,190}};
+    facts::Store gc_store;gc_store.states[31]={{100*us,200*us,1,1,0,3}};
+    gc_store.functions[31]={facts::Function{100*us,200*us,77,77,31,0,300,-1,"WaitForGC",{},false,true}};
+    std::vector<I> gc_calls{100*us,200*us,0,1,0,0,0,1,1};
+    std::vector<I> gc_call_states{0,100*us,0,0,0,0};
+    analysis::EvidencePacket gc_packet(gc_store,31,100*us,200*us,gc_calls,{"WaitForGC"},gc_call_states,0,
+        std::vector<std::pair<I,I>>{{100*us,200*us}},true);
+    std::array<I,3> gc_intervals{{0,110*us,190*us}};
     std::array<I,3> gc_selected_markers{{0,0,0}};
     PerfsageFrameOutput gc_output{};gc_output.java_index=-1;gc_output.mechanism_columns[0]=gc_intervals.data();
     gc_output.mechanism_sizes[0]=gc_intervals.size();gc_output.mechanism_columns[1]=gc_selected_markers.data();
@@ -614,8 +615,8 @@ int main() {
     assert(gc_marker.at("evidence_refs").items()[0].text()=="trace-line:77");
 
     auto sqlite_gc_store=gc_store;sqlite_gc_store.metadata["source_ref_kind"]="sqlite_row_id";
-    analysis::EvidencePacket sqlite_gc_packet(sqlite_gc_store,31,100,200,gc_calls,{"WaitForGC"},
-        gc_call_states,0,std::vector<std::pair<I,I>>{{100,200}},true);
+    analysis::EvidencePacket sqlite_gc_packet(sqlite_gc_store,31,100*us,200*us,gc_calls,{"WaitForGC"},
+        gc_call_states,0,std::vector<std::pair<I,I>>{{100*us,200*us}},true);
     const auto sqlite_gc_projection=sqlite_gc_packet.project(gc_output);
     assert(sqlite_gc_projection.at("gc").items()[0].at("markers").items()[0]
         .at("evidence_refs").items()[0].text()=="trace-event:77");
@@ -630,7 +631,7 @@ int main() {
     gc_sources.entries.push_back(gc_source);
     auto gc_query=make_scope_queries(gc_sources,policy,budget,control);
     ScopePlan gc_plan;ScopeDescriptor gc_scope;gc_scope.ordinal=0;gc_scope.source_index=0;
-    gc_scope.tid=31;gc_scope.start_ns=100;gc_scope.end_ns=200;gc_scope.observation=observation("gc-smoke");
+    gc_scope.tid=31;gc_scope.start_ns=100*us;gc_scope.end_ns=200*us;gc_scope.observation=observation("gc-smoke");
     gc_plan.scopes.push_back(gc_scope);
     auto gc_measurement=measure_scopes(gc_plan,*gc_query,control);
     auto gc_result=investigate_scopes(gc_sources,gc_plan,gc_measurement,comparisons,
@@ -650,23 +651,23 @@ int main() {
     }
     assert(gc_decision&&gc_receipt);
 
-    facts::Store io_store;io_store.states[30]={{100,200,1,1,0,5}};
+    facts::Store io_store;io_store.states[30]={{100*us,200*us,1,1,0,5}};
     io_store.metadata["filemap_events"]=facts::Array{facts::Value(facts::Object{
-        {"timestamp_ns",I(150)},{"issuer_tid",I(30)},{"dev","123:456"},
+        {"timestamp_ns",I(150*us)},{"issuer_tid",I(30)},{"dev","123:456"},
         {"ino",Value()},{"ino_text","0xfedcba9876543210"},{"page_count",I(1)}})};
     analysis::IoSourceIndex io_index(io_store);
-    assert(io_index.query(30,100,200,{{100,150}}).empty()); // Filemap timestamps use half-open scopes.
-    const auto in_scope_filemap=io_index.query(30,100,200,{{150,160}});
-    assert(in_scope_filemap.size()==1&&in_scope_filemap[0]->timestamp==150);
+    assert(io_index.query(30,100*us,200*us,{{100*us,150*us}}).empty()); // Filemap timestamps use half-open scopes.
+    const auto in_scope_filemap=io_index.query(30,100*us,200*us,{{150*us,160*us}});
+    assert(in_scope_filemap.size()==1&&in_scope_filemap[0]->timestamp==150*us);
     facts::Store unsorted_io_store;unsorted_io_store.metadata["filemap_events"]=facts::Array{
-        facts::Value(facts::Object{{"timestamp_ns",I(160)},{"issuer_tid",I(30)}}),
-        facts::Value(facts::Object{{"timestamp_ns",I(150)},{"issuer_tid",I(30)}})};
+        facts::Value(facts::Object{{"timestamp_ns",I(160*us)},{"issuer_tid",I(30)}}),
+        facts::Value(facts::Object{{"timestamp_ns",I(150*us)},{"issuer_tid",I(30)}})};
     analysis::IoSourceIndex unsorted_io_index(unsorted_io_store);
-    const auto ordered_filemaps=unsorted_io_index.query(30,100,200,{{150,170}});
-    assert(ordered_filemaps.size()==2&&ordered_filemaps[0]->timestamp==150&&
-        ordered_filemaps[1]->timestamp==160);
-    analysis::EvidencePacket io_packet(io_store,30,100,200,{}, {}, {},100,
-        std::vector<std::pair<I,I>>{{100,200}},true,nullptr,&io_index);
+    const auto ordered_filemaps=unsorted_io_index.query(30,100*us,200*us,{{150*us,170*us}});
+    assert(ordered_filemaps.size()==2&&ordered_filemaps[0]->timestamp==150*us&&
+        ordered_filemaps[1]->timestamp==160*us);
+    analysis::EvidencePacket io_packet(io_store,30,100*us,200*us,{}, {}, {},100*us,
+        std::vector<std::pair<I,I>>{{100*us,200*us}},true,nullptr,&io_index);
     std::array<I,4> io_rows{{0,1,500000,0}};
     PerfsageFrameOutput io_output{};io_output.java_index=-1;
     io_output.auxiliary_columns[3]=io_rows.data();io_output.auxiliary_sizes[3]=io_rows.size();
@@ -679,27 +680,27 @@ int main() {
 
     cancelled=1;bool evidence_cancelled=false;
     try {
-        analysis::EvidencePacket cancelled_packet(io_store,30,100,200,{}, {}, {},100,
-            std::vector<std::pair<I,I>>{{100,200}},true,&cancelled);
+        analysis::EvidencePacket cancelled_packet(io_store,30,100*us,200*us,{}, {}, {},100*us,
+            std::vector<std::pair<I,I>>{{100*us,200*us}},true,&cancelled);
     } catch(const std::runtime_error&) {evidence_cancelled=true;}
     assert(evidence_cancelled);cancelled=0;
 
     auto joint_store=std::make_shared<facts::Store>();
     joint_store->names[10]="app.main";joint_store->names[11]="RenderThread";
     joint_store->processes[10]=200;joint_store->processes[11]=200;
-    joint_store->states[10]={{100,150,1,1,0,1},{150,220,2,2,0,3},{220,330,3,3,0,1},
-        {330,350,6,6,0,3},{350,400,7,7,0,1}};
-    joint_store->states[11]={{100,400,8,8,0,1}};
+    joint_store->states[10]={{100*us,150*us,1,1,0,1},{150*us,220*us,2,2,0,3},{220*us,330*us,3,3,0,1},
+        {330*us,350*us,6,6,0,3},{350*us,400*us,7,7,0,1}};
+    joint_store->states[11]={{100*us,400*us,8,8,0,1}};
     joint_store->functions[10]={
-        facts::Function{100,300,1,1,10,0,200,-1,"Choreographer#doFrame 7",{},false,true},
-        facts::Function{150,220,2,2,10,0,200,0,"postAndWait",{},false,true},
-        facts::Function{300,400,3,3,10,0,200,-1,"Choreographer#doFrame 8",{},false,true},
-        facts::Function{330,350,6,6,10,0,200,2,"postAndWait",{},false,true}};
+        facts::Function{100*us,300*us,1,1,10,0,200,-1,"Choreographer#doFrame 7",{},false,true},
+        facts::Function{150*us,220*us,2,2,10,0,200,0,"postAndWait",{},false,true},
+        facts::Function{300*us,400*us,3,3,10,0,200,-1,"Choreographer#doFrame 8",{},false,true},
+        facts::Function{330*us,350*us,6,6,10,0,200,2,"postAndWait",{},false,true}};
     joint_store->functions[11]={
-        facts::Function{100,300,4,4,11,0,200,-1,"syncAndDrawFrame 7",{},false,true},
-        facts::Function{155,210,5,5,11,0,200,0,"RenderWork",{},false,true},
-        facts::Function{300,400,8,8,11,0,200,-1,"syncAndDrawFrame 8",{},false,true},
-        facts::Function{335,348,9,9,11,0,200,2,"RenderWork",{},false,true}};
+        facts::Function{100*us,300*us,4,4,11,0,200,-1,"syncAndDrawFrame 7",{},false,true},
+        facts::Function{155*us,210*us,5,5,11,0,200,0,"RenderWork",{},false,true},
+        facts::Function{300*us,400*us,8,8,11,0,200,-1,"syncAndDrawFrame 8",{},false,true},
+        facts::Function{335*us,348*us,9,9,11,0,200,2,"RenderWork",{},false,true}};
     SourceSet joint_sources;SourceEntry joint_source;joint_source.owner=joint_store;
     joint_source.store=joint_store.get();joint_source.descriptor["platform"]="aosp";
     joint_source.descriptor["source_id"]="joint";joint_source.descriptor["sha256"]=std::string(64,'d');
@@ -707,11 +708,11 @@ int main() {
     joint_source.descriptor["status"]="available";joint_sources.entries.push_back(joint_source);
     auto joint_query=make_scope_queries(joint_sources,policy,budget,control);
     ScopePlan joint_plan;ScopeDescriptor joint_scope;joint_scope.ordinal=0;joint_scope.source_index=0;
-    joint_scope.tid=10;joint_scope.start_ns=100;joint_scope.end_ns=300;
+    joint_scope.tid=10;joint_scope.start_ns=100*us;joint_scope.end_ns=300*us;
     joint_scope.observation=observation("joint-smoke");
-    joint_scope.frame_links.push_back({10,7,100,300,"observed_window_overlap_candidate"});
-    joint_scope.end_ns=400;
-    joint_scope.frame_links.push_back({10,8,300,400,"observed_window_overlap_candidate"});
+    joint_scope.frame_links.push_back({10,7,100*us,300*us,"observed_window_overlap_candidate"});
+    joint_scope.end_ns=400*us;
+    joint_scope.frame_links.push_back({10,8,300*us,400*us,"observed_window_overlap_candidate"});
     joint_plan.scopes.push_back(joint_scope);
     auto joint_measurement=measure_scopes(joint_plan,*joint_query,control);
     ComparisonPlan joint_comparison;
@@ -720,11 +721,11 @@ int main() {
     assert(joint_result.findings.items().size()==1);
     const auto& joint_finding=joint_result.findings.items()[0];
     assert(joint_finding.at("frame_responsibility_status").text()=="linked");
-    assert(joint_finding.at("frame_responsibility").at("main_owned_ns").integer()==210);
-    assert(joint_finding.at("frame_responsibility").at("render_owned_ns").integer()==90);
+    assert(joint_finding.at("frame_responsibility").at("main_owned_ns").integer()==210*us);
+    assert(joint_finding.at("frame_responsibility").at("render_owned_ns").integer()==90*us);
     // Display states retain the main thread; responsibility accounting uses
     // the existing separate analysis_states_ns field.
-    assert(joint_finding.at("states_ns").at("sleep").integer()==90);
+    assert(joint_finding.at("states_ns").at("sleep").integer()==90*us);
     assert(joint_finding.at("analysis_states_ns").at("sleep").integer()==0);
     assert(joint_finding.at("frame_components").items().size()==1);
     assert(joint_finding.at("frame_components").items()[0].at("thread_id").integer()==11);
@@ -733,17 +734,17 @@ int main() {
     // Display-only interval selection is bounded before allocating query facts.
     std::vector<I> preview_calls;
     for(I index=0;index<1000;++index)
-        preview_calls.insert(preview_calls.end(),{index*10,index*10+5,index,I(0),index,I(0),I(1),I(1)});
+        preview_calls.insert(preview_calls.end(),{index*10*us,(index*10+5)*us,index,I(0),index,I(0),I(1),I(1)});
     void* preview_handle=nullptr;
     assert(perfsage_trace_thread_register(preview_calls.data(),1000,nullptr,0,&preview_handle)==0);
-    const auto selected_preview=trace_preview_calls(preview_handle,10,5000,81,nullptr);
+    const auto selected_preview=trace_preview_calls(preview_handle,10*us,5000*us,81,nullptr);
     assert(selected_preview.size()==81&&selected_preview.front()==1&&selected_preview.back()==81);
     std::uint32_t preview_cancelled=1;bool preview_stopped=false;
-    try { (void)trace_preview_calls(preview_handle,10,5000,81,&preview_cancelled); }
+    try { (void)trace_preview_calls(preview_handle,10*us,5000*us,81,&preview_cancelled); }
     catch(const std::runtime_error&) {preview_stopped=true;}
     assert(preview_stopped);preview_cancelled=0;
-    assert(trace_preview_calls(preview_handle,10,20,81,&preview_cancelled)==std::vector<I>{1});
-    assert(trace_preview_calls(preview_handle,5,10,81,nullptr).empty());
+    assert(trace_preview_calls(preview_handle,10*us,20*us,81,&preview_cancelled)==std::vector<I>{1});
+    assert(trace_preview_calls(preview_handle,5*us,10*us,81,nullptr).empty());
     perfsage_trace_thread_free(preview_handle);
 
     std::cout<<"native analysis unit query smoke tests passed\n";

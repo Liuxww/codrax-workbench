@@ -57,7 +57,7 @@ void assert_caps_and_half_open() {
     s.timelines["cpu_frequency_limits"][0]={{0,100,1000,2,0},{20000000,100,1000,3,0},{60000000,100,3000,4,0}};
     CpuFrequencyDomains index(s);const auto result=index.supply(100,{{10000000,60000000}});
     require(result.at("active_limit_overlap_ns").integer()==50000000,"first/repeated cap must carry to sibling CPU");
-    require(result.at("limit_saved_ns").integer()==33333333,"cap impact is saved Running, not overlap");
+    require(result.at("limit_saved_ns").integer()==33333000,"cap impact is saved Running, not overlap");
     require(result.at("limit_intervals").items().size()==2,"repeat record retains source boundary");
     const auto after=index.supply(100,{{60000000,80000000}});
     require(after.at("active_limit_overlap_ns").integer()==0,"half-open cap end");
@@ -89,7 +89,7 @@ void assert_full_frame_and_references() {
     s.states[100].push_back({100000000,150000000,2,3,-1,3});
     s.timelines["cpu_frequencies"][0]={{0,1000,0,1,0}};
     const auto supported=decision(s,150000000,100000000);
-    require(supported[7]==1&&supported[5]==83333333&&supported[4]==66666667,"150ms frame includes 50ms non-Running");
+    require(supported[7]==1&&supported[5]==83334000&&supported[4]==66666000,"150ms frame includes 50ms non-Running");
     require(decision(s,150000000,80000000)[7]==0,"cannot drop non-Running to manufacture threshold crossing");
     s.timelines["cpu_frequencies"][0][0].stamp=21000000;
     require(decision(s,150000000,100000000)[7]==0,"frequency coverage below 80 percent is insufficient");
@@ -97,15 +97,15 @@ void assert_full_frame_and_references() {
     cross.states[100]={{0,50000000,1,2,0,1},{50000000,100000000,2,3,7,1},{100000000,150000000,3,4,-1,3}};
     cross.timelines["cpu_frequencies"][0]={{0,1000,0,1,0}};cross.timelines["cpu_frequencies"][7]={{0,1000,0,2,0}};
     const auto result=decision(cross,150000000,100000000);
-    require(result[7]==0&&result[5]==116666667,"each domain uses its own reference");
+    require(result[7]==0&&result[5]==116667000,"each domain uses its own reference");
 }
 void assert_disjoint_cap_ramp_and_unknown() {
     Store s;domain(s,{0},0,3000);running(s,0);
     s.timelines["cpu_frequencies"][0]={{0,1000,0,1,0},{40000000,3000,0,2,0},{60000000,1000,0,3,0}};
     s.timelines["cpu_frequency_limits"][0]={{0,100,1000,4,0},{20000000,100,3000,5,0}};
     const auto supply=CpuFrequencyDomains(s).supply(100,{{0,100000000}});
-    require(supply.at("limit_saved_ns").integer()==13333333,"binding cap portion");
-    require(supply.at("ramp_saved_ns").integer()==13333333,"only pre-rise uncapped Running");
+    require(supply.at("limit_saved_ns").integer()==13333000,"binding cap portion");
+    require(supply.at("ramp_saved_ns").integer()==13333000,"only pre-rise uncapped Running");
     require(supply.at("unexplained_saved_ns").integer()>0,"later persistent low frequency remains unexplained");
     require(supply.at("limit_saved_ns").integer()+supply.at("ramp_saved_ns").integer()+supply.at("unexplained_saved_ns").integer()==supply.at("saved_ns").integer(),"decomposition cannot exceed total");
     for(const auto& a:supply.at("limit_intervals").items())for(const auto& b:supply.at("ramp_intervals").items())
@@ -140,10 +140,10 @@ void assert_partitioned_supply_accounting() {
             "ramp_saved_ns","unexplained_saved_ns","active_limit_overlap_ns"})
         require(whole.at(field).integer()==partitioned.at(field).integer(),
             "adjacent scope partitions must not change frequency attribution");
-    require(whole.at("saved_ns").integer()==46666667,"migration uses each domain reference once");
-    require(whole.at("limit_saved_ns").integer()==33333333,"repeated representative caps do not duplicate savings");
-    require(whole.at("ramp_saved_ns").integer()==13333333,"cap release precedes disjoint ramp benefit");
-    require(whole.at("unexplained_saved_ns").integer()==1,"rounded components conserve total exactly");
+    require(whole.at("saved_ns").integer()==46666000,"migration uses each domain reference once");
+    require(whole.at("limit_saved_ns").integer()==33333000,"repeated representative caps do not duplicate savings");
+    require(whole.at("ramp_saved_ns").integer()==13333000,"cap release precedes disjoint ramp benefit");
+    require(whole.at("unexplained_saved_ns").integer()==0,"microsecond components conserve total exactly");
     const auto gap=index.supply(100,{{0,10000000},{60000000,100000000}});
     require(gap.at("total_running_ns").integer()==50000000,"scope gaps cannot become Running contribution");
     require(gap.at("ramp_saved_ns").integer()==0,"scope gap cannot supply missing rise evidence");
@@ -200,7 +200,8 @@ void assert_equivalent_running_coverage() {
     migration.timelines["cpu_frequencies"][3]={{0,20000,0,1,0}};
     migration.states[100]={{0,50000000,1,2,1,1},{50000000,100000000,3,4,3,1}};
     const auto moved=CpuFrequencyDomains(migration).equivalent_running(100,{{0,100000000}});
-    require(std::abs(moved.at("equivalent_running_ns").integer()-66667500)<=1,"migration weights each CPU and frequency segment");
+    // Savings truncate to whole microseconds before subtraction from Running.
+    require(moved.at("equivalent_running_ns").integer()==66668000,"migration weights each CPU and frequency segment");
 }
 
 void assert_supply_output_rules() {
