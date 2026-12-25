@@ -132,6 +132,15 @@ def _project_operation_review(evidence):
 
 def _project_codrax_reports(overview, has_baseline, pack_answer, frame_links=None):
     projected=dict(overview)
+    if apps:=overview.get('application_comparison'):
+        # Keep the internal review record in analysis.json only.
+        rows=[]
+        for app in apps['rows']:
+            summary=app.get('application_summary') or {}
+            if 'review' in summary:
+                app=dict(app,application_summary={k:v for k,v in summary.items() if k!='review'})
+            rows.append(app)
+        projected['application_comparison']=dict(apps,rows=rows)
     if (summary:=overview.get('agent_version_summary')) and summary.get('html'):
         html=_without_codrax_appendices(summary['html'])
         # Retain the review receipt separately. Place its observation with the version conclusion.
@@ -256,6 +265,9 @@ def _project_codrax_reports(overview, has_baseline, pack_answer, frame_links=Non
                         projected_frames.append(frame)
                     analysis['frame_comparisons']=projected_frames
                 row=dict(row,agent_analysis=analysis)
+            if group=='operation_comparison' and overview.get('application_comparison'):
+                from .vnext.finding_evidence import operation_key
+                row=dict(row,operation_id=operation_key(row))
             rows.append(row)
         projected[group]=dict(section,**{rows_key:rows})
     return projected

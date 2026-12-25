@@ -13,6 +13,7 @@ from .operation_count_projection import application_aliases, operation_key
 from .frame_problem_index import project_index, version_problem_groups
 from .finding_evidence import with_supplemental_operations
 from .platform_scope import application_display_name, frame_application_label
+from .application_summary import ApplicationCounts, application_statistics
 from .completed_reports import CompletedReportSource
 from .external_rows import JsonRows
 from perfsage.native_unit import NativeUnitRejected
@@ -429,6 +430,11 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources),
                     threshold_counts=(row for row in threshold_counts
                                       if platform is None or row['report_platform']==platform))
+                if comparison['status']=='available' and app_rows:
+                    owners=ApplicationCounts(data['overview'],platform)
+                    for observation in by_id.values():
+                        owners.add(observation)
+                    data['overview']['application_comparison']=owners.comparison(data['overview'],has_baseline)
                 if manifest['config'].get('workbench_agent_policy') or manifest['config'].get('analysis_intent_id'):
                     data['overview']['version_problem_groups']=version_problem_groups(problem_index,by_id,comparison)
                 active={(r['app_name'],r['test_scene_name'],r['atom_scene_operation']) for r in comparison['rows']}
@@ -502,14 +508,17 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
 
 class FrameReportScan:
     """Collect the render inputs in the order findings are written."""
-    def __init__(self,result,*,index_rows=False,packed=None):
+    def __init__(self,result,*,index_rows=False,packed=None,platform=None):
         from .report_conclusions import PreanalysisDetails
         self.packed={} if packed is None else packed
-        self.platforms={platform:FrameReportScan({**result,**scoped,'platform_reports':{}},index_rows=index_rows,packed=self.packed)
+        self.platforms={platform:FrameReportScan({**result,**scoped,'platform_reports':{}},index_rows=index_rows,packed=self.packed,platform=platform)
             for platform,scoped in (result.get('platform_reports') or {}).items()}
         self.frame_offsets=[] if index_rows else None
         self.trace_members={}
         overview=with_supplemental_operations(result['overview'])
+        self.application_counts=(ApplicationCounts(overview,platform) if not self.platforms
+            and 'application_comparison' not in overview and overview.get('application_distribution')
+            and (overview.get('operation_comparison') or {}).get('status')=='available' else None)
         self.evidence_details=PreanalysisDetails(overview)
         from .baseline_trace_links import BaselineTraceLinks
         self.baseline_links=BaselineTraceLinks(result)
@@ -546,6 +555,8 @@ class FrameReportScan:
             scoped=self.platforms.get((row.get('scope') or {}).get('report_platform'))
             if scoped:scoped.add(index,row)
             return
+        if self.application_counts:
+            self.application_counts.add(row)
         side=row.get('side')
         card=row.get('frame_card')
         if side in ('target','baseline'):
@@ -765,6 +776,11 @@ def _render_scope(reader,meta,frame_scan,projection,transform,gap_collection_sta
         data['frame']['candidate_details']=frame_scan.candidate_details(reader,meta.get('sources') or [])
     if 'operation_comparison' in data['overview']:
         from .operation_count_projection import restore_count_deltas
+        if frame_scan.application_counts:
+            overview=data['overview']=dict(data['overview'])
+            paired=data['report_layout']['has_baseline']
+            apps=overview['application_comparison']=frame_scan.application_counts.comparison(overview,paired,rebuild=True)
+            apps['rows'],_=application_statistics(overview,paired)
         data['overview']=dict(data['overview'],operation_comparison=restore_count_deltas(data['overview']['operation_comparison']))
         data['overview']=frame_scan.evidence_details.project(data['overview'],data['frame'].get('candidate_details'))
     if projection:

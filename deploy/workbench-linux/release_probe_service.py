@@ -285,7 +285,8 @@ def verify_single_summary_phases(evidence,operations):
                 assert seen['frame-decision']>=seen[start],evidence
             assert seen[start]>=seen['single-select']>=seen['single-write'],evidence
         assert seen==expected,evidence
-    assert phases==['version-plan','version-write','version-audit'],evidence
+    assert phases==['version-plan','version-write','version-audit',
+                    'application-plan','application-verify','application-write','application-audit'],evidence
 
 
 def startup_discovery_trace():
@@ -391,6 +392,28 @@ def synthetic_summary_message(message):
     """Reply to the real saved-evidence tool protocol, without a model."""
     messages=message['messages']
     initial=json.loads(next(row['content'] for row in messages if row['role']=='user'))
+    if isinstance(initial,dict) and initial.get('scope')=='application':
+        assert not message.get('tools') and initial['facts']
+        assert all(item['text'] and item['operation'] for item in initial['facts'].values())
+        assert len(messages)==2
+        stage=initial['stage']
+        refs=list(initial['facts'])
+        if stage=='plan':
+            answer=dict(groups=[dict(question='界面测量是否重复出现',refs=refs)])
+        elif stage=='verify':
+            assert initial['groups']['G1']['refs']==refs
+            assert all(f['evidence'] for f in initial['facts'].values())
+            answer=dict(checks=dict(G1=dict(support=refs,counter=[],reason='已保存的测量负载')))
+        elif stage=='write':
+            assert initial['checks']['G1']['support']==refs
+            answer=dict(issues=dict(G1=dict(title='界面测量负载',text='SYNTHETIC_APPLICATION_SUMMARY')))
+        else:
+            assert stage=='audit' and 'checks' not in initial and 'groups' not in initial
+            assert initial['draft']['G1']['text']=='SYNTHETIC_APPLICATION_SUMMARY'
+            assert initial['draft']['G1']['support']==refs
+            assert all(f['evidence'] for f in initial['facts'].values())
+            answer=dict(decisions=dict(G1=dict(verdict='accept',reason='原操作测量支持')))
+        return dict(role='assistant',content=json.dumps(answer)),'application-'+stage
     if isinstance(initial,dict) and initial.get('scope')=='workbench_focus':
         # Keep the default candidate order and request no extra synthetic investigations.
         if initial.get('stage') in ('review','post_review'):
@@ -801,6 +824,11 @@ class ServiceProbe:
         model_entries=[row for row in self.summary_calls[model_before:] if row.get('action')=='summary_model']
         model_calls=len(model_entries)
         phases=[row.get('phase') for row in model_entries]
+        if 'version-audit' in phases:
+            expected=['application-plan','application-verify','application-write','application-audit']
+            assert phases[-5:]==['version-audit',*expected],phases
+            assert [p for p in phases if str(p).startswith('application-')]==expected,phases
+            assert b'SYNTHETIC_APPLICATION_SUMMARY' in html and 0<html.find(b'id="applicationComparisonPanel"')<html.find(b'id="operationComparisonPanel"'),name
         prose_calls=any(phase not in ('followup','compose','operation-first','operation-revised') for phase in phases)
         if 'single-write' in phases:assert b'SYNTHETIC_OPERATION_SUMMARY' in html, name
         if prose_calls:assert b'SYNTHETIC_DIRECT_SUMMARY' in html, dict(
@@ -926,6 +954,13 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 summary=analysis['overview']['agent_version_summary']
                 assert summary['status']=='succeeded',summary
                 operation_rows=analysis['overview'].get('operation_comparison',{}).get('rows',[])
+                app,=analysis['overview']['application_comparison']['rows']
+                assert app['target_count']==len(app['operations'])==2 and app['coverage_complete'],app
+                assert app['application_summary']['status']=='succeeded',app
+                review=app['application_summary']['review']
+                assert [t['stage'] for t in review['turns']]==['plan','verify','write','audit']
+                assert review['audits']==[dict(G1=dict(verdict='accept',reason='原操作测量支持'))]
+                assert {s['operation'] for s in app['application_summary']['issues'][0]['sources']}=={0,1}
                 if not paired:
                     from perfsage.vnext.single_version_summary import SCHEMA as SINGLE_VERSION_SCHEMA
                     assert summary['schema']==SINGLE_VERSION_SCHEMA
@@ -965,7 +1000,8 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 assert summary['generation_mode']=='langchain_verified_operations',summary
                 assert summary['input_coverage']=='saved_operation_findings',summary
                 assert summary['investigated_operation_count']==summary['operation_count']==2
-                assert evidence['summary_phases'][-3:]==['version-plan','version-write','version-audit'],evidence
+                assert evidence['summary_phases'][-7:]==['version-plan','version-write','version-audit',
+                    'application-plan','application-verify','application-write','application-audit'],evidence
                 intervals={frame.get('investigation_id') or frame['comparison_id']:frame for frame in frames}
                 assert evidence['agent_modes']==['frame_standard']*len(intervals),evidence
                 assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*len(intervals),evidence

@@ -3320,6 +3320,17 @@
         "new baseline candidate replacement and required bounded native pair recomputation remain unsupported"
       ]
     },
+    "ApplicationSummary": {
+      "kind": "service",
+      "implementation": "src/perfsage/vnext/application_summary.py; src/perfsage/vnext/application_graph.py",
+      "members": [
+        "ApplicationCounts binds observed application populations to scoped operation IDs using native count projection",
+        "application_statistics reuses saved operation coverage, root groups and frame balance",
+        "add_application_summaries publishes application-comparison/1 after version synthesis, with cited operation findings and no Trace tools",
+        "application-review/1 uses LangGraph plan -> verify -> write -> audit, with one local rewrite and fresh audit for disputed issues",
+        "Publish accepted drafts with original operation revision, finding IDs and counter_sources. Keep the review receipt outside the public report."
+      ]
+    },
     "VersionOperationSummary": {
       "kind": "service",
       "implementation": "src/perfsage/vnext/version_summary.py; src/perfsage/vnext/single_version_summary.py; src/perfsage/vnext/version_comparison_scope.py; src/perfsage/vnext/finding_evidence.py; src/perfsage/vnext/operation_summary.py; src/perfsage/vnext/version_graph.py; src/perfsage/vnext/version_pages.py",
@@ -5578,6 +5589,7 @@
       "nodes": [
         "OperationForecast",
         "CurrentOperationSummary",
+        "ApplicationSummary",
         "OrdinaryTraceFrameAnalysis",
         "FramewisePlan",
         "SummarySourceInputs",
@@ -5635,6 +5647,12 @@
           "VersionOperationSummary",
           "dependency",
           "saved execution flow, operation findings and evidence"
+        ],
+        [
+          "CurrentOperationSummary",
+          "ApplicationSummary",
+          "dependency",
+          "reuse finalized findings per application without changing selection or version inputs"
         ],
         [
           "FramewisePlan",

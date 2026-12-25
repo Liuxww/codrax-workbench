@@ -4,6 +4,42 @@ const code=fs.readFileSync(path.join(__dirname,'../static/report.js'),'utf8');
 const helpers=code.slice(code.indexOf('const displayNumber'),code.indexOf('  const uniq'));
 const start=code.indexOf('  function executionCoverageLabel(');
 const functionCode=code.slice(start,code.indexOf('  initOperationComparison();',start));
+test('应用表按稳定 ID 下钻并返回，跨页保留过滤范围和引用',()=>{
+ const actions={},elements={};
+ for(const id of ['applicationComparisonRows','applicationComparisonPager','applicationAnalysisDialog',
+   'applicationAnalysisBody','applicationAnalysisTitle','applicationAnalysisClose','operationAnalysisDialog']){
+   elements[id]={addEventListener(type,fn){actions[id+type]=fn;},
+     showModal(){this.open=true;},close(){this.open=false;}};
+ }
+ const operations=Array.from({length:6},(_,i)=>({operation_id:'op'+i,test_scene_name:'用例'+i,
+   atom_scene_operation:'操作'+i,operation_statistics:{}}));
+ const apps=operations.map((row,i)=>({app_name:'应用'+i,target_count:10,baseline_count:9,frame_count_delta:1,
+   coverage_complete:true,operations:[{operation_id:row.operation_id,whole_operation:true,target_count:10,
+   baseline_count:9,frame_count_delta:1}],application_summary:{issues:[{title:'<em>布局</em>',
+     text:'保存的证据',sources:[{operation:0}]}]}}));
+ apps[5].operations.push({...apps[4].operations[0]});
+ apps[5].application_summary.issues[0].counter_sources=[{operation:1}];
+ const context={document:{getElementById:id=>elements[id]},operationSummaryReturn:null,
+   ov:{application_comparison:{rows:apps,count_comparison_available:true},version_comparison:{target_frame_count:60}}};
+ vm.runInNewContext(helpers+functionCode,context);
+ let filter,opened;
+ context.initApplicationComparison([...operations].reverse(),true,a=>filter=a,op=>opened=op,elements.operationAnalysisDialog);
+ const click=(id,dataset)=>actions[id+'click']({target:{closest:()=>({dataset})}});
+ assert.doesNotMatch(elements.applicationComparisonRows.innerHTML,/应用5/);
+ click('applicationComparisonPager',{appPage:'1'});
+ assert.match(elements.applicationComparisonRows.innerHTML,/应用5/);
+ click('applicationComparisonRows',{appFilter:'5'});
+ assert.equal(filter,apps[5]);
+ click('applicationComparisonRows',{appAnalysis:'5'});
+ assert.match(elements.applicationAnalysisBody.innerHTML,/&lt;em&gt;布局/);
+ assert.match(elements.applicationAnalysisBody.innerHTML,/用例5 · 操作5/);
+ assert.match(elements.applicationAnalysisBody.innerHTML,/反例与限制 · .*用例4 · 操作4/);
+ click('applicationAnalysisBody',{appOperation:'0'});
+ assert.equal(opened,operations[5]);
+ assert.equal(elements.applicationAnalysisDialog.open,false);
+ actions.operationAnalysisDialogclose();
+ assert.equal(elements.applicationAnalysisDialog.open,true);
+});
 const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'))+
  code.slice(code.indexOf('  const scopedFrameKey='),code.indexOf('  const frameInvestigationKey='));
 function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[],groups=[],stages,savedEvidence){

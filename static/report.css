@@ -1333,6 +1333,21 @@ button,input,select{font:inherit}
 .operation-analysis-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 20px;border-bottom:1px solid var(--border)}
 .operation-analysis-header h2{margin:0;font-size:16px;overflow-wrap:anywhere}
 #operationAnalysisAnswer{flex:1;min-height:0;width:100%;border:0;background:#fff}
+#applicationAnalysisBody{overflow:auto;flex:1;padding:16px 22px 30px;font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+#applicationAnalysisBody h3{font-size:16px;margin:16px 0 8px}
+#applicationAnalysisBody h4{margin:0;font-size:15px}
+#applicationAnalysisBody p{margin:5px 0 9px;white-space:pre-line}
+#applicationAnalysisBody article{padding:12px 0;border-bottom:1px solid var(--border)}
+#applicationAnalysisBody details{margin-top:18px}
+#applicationAnalysisBody summary{cursor:pointer;font-weight:650;margin-bottom:10px}
+#applicationAnalysisBody .data-table{min-width:0}
+#applicationAnalysisBody .data-table td:first-child{white-space:normal;min-width:150px}
+#applicationAnalysisBody .data-table td:not(:first-child){white-space:nowrap}
+#applicationComparisonPanel{margin-bottom:18px}
+.app-analysis-link{background:none;border:none;padding:0;color:var(--primary,#245ac6);font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.app-analysis-link:hover{text-decoration:underline}
+#applicationAnalysisBody .app-counts{background:var(--surface-alt,#f4f7fc);border-radius:8px;padding:12px 14px;display:flex;gap:24px;flex-wrap:wrap}
+#applicationAnalysisBody .app-counts strong{font-size:19px;margin-left:6px}
 .frame-comparison-body{overflow:auto;padding:0 20px 20px;background:#fff;color:#172033;min-height:0;flex:1}
 .frame-comparison-result+ .frame-comparison-result{border-top:1px solid #dce2eb;margin-top:20px;padding-top:12px}
 .frame-comparison-result pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.75 system-ui;margin:0}
