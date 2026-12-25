@@ -33,8 +33,8 @@ def command(venv, *args):
     return [str(Path(venv)/'bin/python'),'-m','perfsage.workbench.cli',*map(str,args)]
 
 
-def retire_sources(project, stage):
-    """Archive exact retired source paths left by an overlaid source ZIP."""
+def retired_targets(project):
+    """Identify exact retired source paths left by an overlaid source ZIP."""
     project = Path(project).resolve()
     manifest = project/'deploy/workbench-linux/retired-source.json'
     if not manifest.is_file():
@@ -81,6 +81,11 @@ def retire_sources(project, stage):
             if not source.is_file():
                 raise ValueError('Retired source is not a file: '+relative)
             targets.append((relative, source))
+    return targets
+
+
+def retire_sources(project, stage):
+    targets = retired_targets(project)
     saved = []
     archive = Path(stage)/'retired-source'
     for relative, source in targets:

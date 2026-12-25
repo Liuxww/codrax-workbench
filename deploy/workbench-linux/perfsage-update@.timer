@@ -1,0 +1,10 @@
+[Unit]
+Description=Check local codrax workbench updates at %f
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

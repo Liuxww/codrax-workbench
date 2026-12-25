@@ -123,6 +123,62 @@ MCP 包获取和运行均在服务账户下，由 npx/uv 自身管理缓存，�
 tail -f runtime/logs/service.log
 ```
 
+## 服务器本地源码闲时自动更新
+
+此功能默认关闭。适用于 Linux 上已有的 systemd 固定代次部署。管理员把新源码或解压后的
+发布包放到原项目目录，保留整个 `runtime/`。无需 Git。定时任务以 root 身份执行项目中的
+更新代码，请仅在受信任的管理员可写入源码和部署脚本的目录启用。依赖仍使用现有 pip 配置，
+离线环境请配置下文的 wheelhouse。
+
+首次启用请确认没有运行或排队任务，在项目根目录执行
+
+```bash
+sudo python3 update.py --enable-auto
+```
+
+该命令立即执行一次完整更新，跳过工作区 ZIP，切换时服务短暂不可用。停服前验证候选版本和
+定时器模板。新版服务通过健康检查并确认支持闲时更新后，脚本安装模板、启动当前项目的定时器、
+设置开机自启并检查状态。看到“闲时自动更新已启用”即完成。重复执行会再次完整更新。
+如果更新成功但定时器启用失败，命令返回非零并打印日志路径，已通过健康检查的服务继续运行。
+
+离线环境可改用以下命令，将路径替换为服务器上已备齐依赖的目录
+
+```bash
+sudo python3 update.py --enable-auto --wheelhouse /srv/workbench-wheels
+```
+
+脚本将绝对路径保存到 `runtime/config/auto-update-wheelhouse`，后续检查沿用。
+再次执行 `--enable-auto` 时省略 `--wheelhouse` 会恢复默认 pip 配置。
+
+需要查看状态和日志时执行
+
+```bash
+timer=$(systemd-escape --path --template=perfsage-update@.timer "$(pwd -P)")
+systemctl list-timers "$timer"
+sudo journalctl -u "${timer%.timer}.service" -n 60 --no-pager
+```
+
+启用约 1 分钟后首次检查，此后每次检查结束约 5 分钟再查。可用
+`sudo python3 update.py --auto` 立即执行一轮相同检查。检查和手动更新共用部署锁。
+
+- 从本机 `/health` 读取实际提供服务的 `runtime_release`，包含热更新后的 Web 代次。
+  对比发布快照所含源码、原生源码、模板、静态资源、部署脚本、项目元数据和随包文档的
+  文件名与内容。缓存、旧构建产物、清单中已退役的文件和私人配置变化不会单独触发部署。
+- 有已接收、排队（含预约）、待执行、准备中、运行中、停止中任务，或待转任务的分析请求、
+  结果归档与恢复、总结回放时暂缓。连续两次空闲检查发现相同差异后，执行完整更新，
+  跳过工作区 ZIP。候选依赖、原生编译和发布验收期间仍可接收任务。
+- 停服前重新核对源码和任务。仍有写请求（含流式响应）或新任务时让本轮更新退出。
+  切换期间新写请求会收到可重试的 HTTP 503，重启时服务短暂不可用。健康检查通过后才记为成功。
+- 构建或验收失败保留运行服务。相同运行代次和源码组合发生更新错误后暂停重复构建，
+  查阅日志和 `runtime/build/auto-update.json` 中记录的目录。修复源码后自动重新观察，
+  若只修复环境，可手动执行 `sudo python3 update.py --full --no-backup`。
+  停服后的失败遵循下文完整更新的回退约定。保留配置与原 unit，未备份工作区数据。
+
+暂停或回退前执行 `sudo systemctl disable --now "$timer"`。这只停止后续触发，
+用 `systemctl status "${timer%.timer}.service"` 确认当前更新已结束后再替换源码。
+回退时恢复上一版配套源码并手动完整更新。仅恢复已安装的定时器可执行
+`sudo systemctl enable --now "$timer"`。新终端需在项目根目录重新执行上面的 `timer=...`。
+
 ## 已有 systemd 部署更新
 
 codrax agent 接线后的候选验收使用私有的 CLI 协议替身，验证三档分流、启动及版本/Fence

@@ -10,6 +10,8 @@ import time
 import asyncio
 import anyio
 import logging
+import os
+import sys
 from threading import Event
 from threading import BoundedSemaphore, Lock
 from pathlib import Path
@@ -32,6 +34,30 @@ ANALYSIS_FIELDS = ('request_key','dataset_ids','dataset_roles','profile_id','kin
                    'frame_platform_by_side','scheduled_at','duration_threshold_ms',
                    'frame_interval_threshold_ms','fence_gap_threshold_ms','radar_frames_gt',
                    'analysis_intensity','analysis_intent','test_case_name','test_case_names')
+
+
+class UpdateAdmission:
+    """Share the workspace directory lock through the last ASGI response chunk."""
+
+    def __init__(self, app, workspace):
+        self.app = app
+        self.workspace = workspace
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http' or scope['method'] in ('GET', 'HEAD', 'OPTIONS'):
+            return await self.app(scope, receive, send)
+        import fcntl
+        directory = os.open(self.workspace, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            try:
+                fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                response = JSONResponse(dict(error_code='update_in_progress', retryable=True,
+                    request_id=scope['state']['request_id'], message='服务正在更新，请稍后重试。'), status_code=503)
+                return await response(scope, receive, send)
+            await self.app(scope, receive, send)
+        finally:
+            os.close(directory)
 
 
 def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0.1:8765',), secure=False, scheduler=None, limits=None, assistant_model=None, version_source=None, shared_directories=None, result_archive_root=None, cluster_monitor=None, evolution_gap_collection=None, trace_open_url_prefix="", agent_chat=None, storage=None):
@@ -80,6 +106,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     versions = {'workbench': __version__, 'codrax_agent': agent_versions(store)}
     runtime_root=Path(__file__).resolve().parents[3]
     runtime_release=runtime_root.name if (runtime_root/'release.json').is_file() else None
+    update_admission=sys.platform=='linux' and runtime_release is not None
+    if update_admission:
+        app.add_middleware(UpdateAdmission,workspace=store.root)
     from ..vnext.window_tasks import _engine_revision
     analysis_revision = _engine_revision()
     app.state.store=store;app.state.auth=auth
@@ -414,7 +443,11 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
 
     @app.get('/health')
     @app.get(API+'/status')
-    def health():return {'status':'ok','release':release,'runtime_release':runtime_release}
+    def health():
+        value={'status':'ok','release':release,'runtime_release':runtime_release}
+        if update_admission:
+            value['idle_update']='busy' if operation_replays.pending or version_replays.pending else 'ready'
+        return value
 
     @app.get(API+'/codrax/slots')
     def codrax_slots(request:Request):

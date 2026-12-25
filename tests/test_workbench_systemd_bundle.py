@@ -4,6 +4,8 @@ from pathlib import Path
 import zipfile
 import ast
 import json
+import subprocess
+import sys
 
 
 def test_systemd_bundle_has_single_deployment_model(tmp_path):
@@ -15,6 +17,9 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
         names=set(archive.namelist())
         assert {'start.py','update.py','deploy/workbench-linux/install.sh','deploy/workbench-linux/perfsage.service','deploy/workbench-linux/nginx.conf.in'}<=names
         assert 'deploy/workbench-linux/native_deployment.py' in names
+        service=archive.read('deploy/workbench-linux/perfsage-update@.service')
+        assert b'WorkingDirectory=%f' in service and b'update.py --auto' in service
+        assert b'OnUnitInactiveSec=5min' in archive.read('deploy/workbench-linux/perfsage-update@.timer')
         assert 'tests/native_analysis_unit_query_smoke.cpp' in names
         assert 'tests/fixtures/native_parallel/population_groups.json' in names
         assert 'tests/fixtures/native_parallel/4/population_history.json' in names
@@ -55,6 +60,8 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
         assert all(hashlib.sha256(archive.read(name)).hexdigest()==digest
                    for name,digest in receipt['files_sha256'].items())
         extracted=tmp_path/'extracted';archive.extractall(extracted)
+    help_text=subprocess.check_output([sys.executable,'-I','-B','update.py','--help'],cwd=extracted,text=True)
+    assert '--enable-auto' in help_text and '--auto' in help_text
     # A real bundle must be snapshot-compatible, without rebuilding an ad hoc
     # test tree that accidentally supplies the missing deployment resources.
     import release_runtime

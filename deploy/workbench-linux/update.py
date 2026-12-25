@@ -1,5 +1,6 @@
 """Update an existing systemd installation from local code; never pulls Git."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import sqlite3
@@ -13,11 +14,11 @@ import shlex
 import re
 import shutil
 import tempfile
-from contextlib import closing
-from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command, retire_sources
+from contextlib import closing, contextmanager, nullcontext
+from source_runtime import source_root, source_environment, source_unit, ensure_dependencies, command, retire_sources, retired_targets
 from native_deployment import build_native
 from online_update import config_digest,incompatible,publish_online,retire_online
-from release_runtime import prepare_release,release_unit,launch_identity,verify_release,deployment_lock,native_environment
+from release_runtime import FILES,TREES,prepare_release,release_unit,launch_identity,verify_release,deployment_lock,native_environment,source_inventory
 
 HERE=Path(__file__).resolve().parent
 ACTIVE=('accepted','queued','ready','preparing','running','stopping')
@@ -92,7 +93,7 @@ def wait_ready(workspace,*,open_url=None,clock=time.monotonic,sleep=time.sleep,s
                 value=json.loads(response.read(1025))
             if (value.get('status')=='ok' and isinstance(value.get('release'),str) and value['release'] and
                     (expected_release is None or value['release']==expected_release) and
-                    (expected_runtime is None or value.get('runtime_release')==expected_runtime)):return
+                    (expected_runtime is None or value.get('runtime_release')==expected_runtime)):return value
             serving_old=value.get('status')=='ok' and value.get('runtime_release')==preparing_from
         except (OSError,ValueError,AttributeError):pass
         if preparing_from and not serving_old:
@@ -106,6 +107,95 @@ def wait_ready(workspace,*,open_url=None,clock=time.monotonic,sleep=time.sleep,s
 
 def perform(repo,*args,**kwargs):
     with deployment_lock(repo):return _perform(repo,*args,**kwargs)
+
+
+class UpdateDeferred(Exception):
+    """Normal timer outcome. The current service keeps accepting work."""
+
+
+class TimerSetupError(Exception):
+    """The new release is healthy, but its timer could not be confirmed."""
+
+
+def idle_tasks(database):
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
+        # One snapshot also covers the handoff from a request to a queued job.
+        return db.execute("""SELECT id,status FROM jobs WHERE status IN (%s)
+            UNION ALL SELECT id,'pending' FROM analysis_requests WHERE job_id IS NULL AND error_code IS NULL
+            UNION ALL SELECT job_id,state FROM result_archives WHERE state IN ('archiving','restoring')
+            LIMIT 1""" % ','.join('?' for _ in ACTIVE),ACTIVE).fetchall()
+
+
+def local_sources(repo):
+    sources=source_inventory(repo)
+    for relative,_ in retired_targets(repo):
+        sources.pop(relative,None)
+    return sources
+
+
+@contextmanager
+def idle_switch(workspace,expected):
+    import fcntl
+    directory=os.open(workspace,os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(directory,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise UpdateDeferred('写请求或流式响应仍在进行') from None
+        health=wait_ready(workspace,seconds=5,expected_runtime=expected)
+        if health.get('idle_update')!='ready':
+            raise UpdateDeferred('总结回放仍在进行或当前服务不支持闲时更新')
+        yield
+    finally:
+        os.close(directory)
+
+
+def auto_update(repo,stage,runner,wheelhouse):
+    runtime=repo/'runtime'
+    workspace=runtime/'data'
+    database=workspace/'service.sqlite'
+    with deployment_lock(repo):
+        if idle_tasks(database):
+            raise UpdateDeferred('存在活动或排队任务')
+        health=wait_ready(workspace,seconds=5)
+        name=health.get('runtime_release')
+        if not name or Path(name).name!=name or name=='..' or 'idle_update' not in health:
+            raise ValueError('当前服务不支持闲时更新，请先手动执行一次 --full --no-backup。')
+        if health['idle_update']!='ready':
+            raise UpdateDeferred('总结回放仍在进行')
+        live=runtime/'releases'/name
+        manifest=json.loads((live/'release.json').read_text(encoding='utf8'))
+        if manifest['schema']!='codrax-source-release/1' or manifest['root']!=str(live):
+            raise ValueError('运行代次与项目不匹配：'+name)
+        local=local_sources(repo)
+        # Compare the sealed release, even when the new version adds required files.
+        trees=tuple(tree+'/' for tree in TREES)
+        current={path:digest for path,digest in manifest['files'].items()
+                 if (path.startswith(trees) or path in FILES) and not path.endswith(('.pyc','.pyo'))}
+        state=runtime/'build/auto-update.json'
+        if local==current:
+            state.unlink(missing_ok=True)
+            print('本地源码与运行代次一致：'+name,flush=True)
+            return
+        digest=hashlib.sha256(json.dumps(local,sort_keys=True).encode()).hexdigest()
+        observed=dict(runtime=name,source=digest)
+        previous=json.loads(state.read_text(encoding='utf8')) if state.exists() else {}
+        if previous.get('failed')==observed:
+            raise ValueError('此版本上次更新失败，已暂停重复构建。请检查 '+previous['stage']+' 或手动更新。')
+        if previous!=observed:
+            state.write_text(json.dumps(observed),encoding='utf8')
+            changed=sorted(k for k in current.keys()|local.keys() if current.get(k)!=local.get(k))
+            raise UpdateDeferred(f'{name} 有 {len(changed)} 个文件变化，下次确认：{changed[:8]}')
+        try:
+            _perform(repo,stage,runtime/'venv',workspace,runtime/'backups',runner,check=idle_tasks,
+                     wheelhouse=wheelhouse,ready=wait_ready,backup_enabled=False,full=True,automatic=(name,local))
+        except UpdateDeferred:
+            raise
+        except Exception:
+            state.write_text(json.dumps(dict(failed=observed,stage=str(stage))),encoding='utf8')
+            raise
+        state.unlink()
+        print(f'闲时更新成功：{name} -> {stage.name}',flush=True)
 
 
 def migrate_marker_statistics(repo,workspace,runner,env):
@@ -128,7 +218,7 @@ def migrate_marker_statistics(repo,workspace,runner,env):
     finally:temporary.unlink(missing_ok=True)
 
 
-def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready,*,backup_enabled=True,initial=False,full=False):
+def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheelhouse=None,ready=wait_ready,*,backup_enabled=True,initial=False,full=False,automatic=None,enable_auto=False):
     if (repo/'runtime').is_symlink():raise ValueError('runtime must be a real directory inside the project.')
     def active():return check(workspace/'service.sqlite') if (workspace/'service.sqlite').exists() else []
     unit=repo/'runtime/config/perfsage.service'
@@ -150,9 +240,14 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         if config_digest(repo/'runtime')!=(old_root/'deployment.sha256').read_text():
             raise ValueError('部署配置已变更，请使用 --full 完整更新。')
         backup_enabled=False
-    if not online and active():raise ValueError('Active or queued tasks exist; wait for completion before updating.')
+    if not online and active():
+        if automatic:raise UpdateDeferred('出现新任务，暂不构建')
+        raise ValueError('Active or queued tasks exist; wait for completion before updating.')
     if not (old_venv/'bin/python').is_file() or (not initial and not (workspace/'service.sqlite').is_file()):
         raise ValueError('Existing systemd installation required; this is not an initial installer.')
+    if enable_auto:
+        timer=subprocess.check_output(['systemd-escape','--path','--template=perfsage-update@.timer',repo],
+                                      text=True).strip()
     stage.mkdir(parents=True,exist_ok=False,mode=0o700)
     temporary=stage/'tmp';temporary.mkdir(mode=0o700)
     env=source_environment(repo,dict(os.environ,TMPDIR=str(temporary),TMP=str(temporary),TEMP=str(temporary),PIP_CACHE_DIR=str(stage/'pip-cache')))
@@ -164,7 +259,10 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
                                           backup_enabled=backup_enabled,online_anchor=old_root if online else None)
     updated=release_unit(original,repo,venv,workspace,release)
     candidate_unit=stage/'perfsage.service';candidate_unit.write_text(updated,encoding='utf8')
-    runner(['systemd-analyze','verify',candidate_unit],candidate_env)
+    timer_units=[]
+    if enable_auto:
+        timer_units=[release/'deploy/workbench-linux'/name for name in ('perfsage-update@.service','perfsage-update@.timer')]
+    runner(['systemd-analyze','verify',candidate_unit,*timer_units],candidate_env)
     if online:
         verify_release(release)
         reason=incompatible(old_root,release)
@@ -178,12 +276,19 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         publish_online(old_root,release,workspace,ready)
         print('热更新成功',flush=True)
         return
-    if active():raise ValueError('Tasks arrived during preparation; service was not stopped.')
-    if unit.read_text(encoding='utf8')!=original:
-        raise ValueError('Service unit changed during preparation; service was not stopped.')
-    if configuration()!=original_config:
-        raise ValueError('Deployment configuration changed during preparation; service was not stopped.')
-    runner(['systemctl','stop','perfsage'],env)
+    if automatic:
+        expected,observed=automatic
+        if source_inventory(release)!=observed or local_sources(repo)!=observed:
+            raise UpdateDeferred('构建期间源码发生变化，未停服')
+    with idle_switch(workspace,expected) if automatic else nullcontext():
+        if active():
+            if automatic:raise UpdateDeferred('构建期间有任务到达，未停服')
+            raise ValueError('Tasks arrived during preparation; service was not stopped.')
+        if unit.read_text(encoding='utf8')!=original:
+            raise ValueError('Service unit changed during preparation; service was not stopped.')
+        if configuration()!=original_config:
+            raise ValueError('Deployment configuration changed during preparation; service was not stopped.')
+        runner(['systemctl','stop','perfsage'],env)
     if active():raise ValueError('Tasks arrived before shutdown; service remains stopped. Resolve them before updating.')
     if old_root.parent==repo/'runtime/releases':
         retire_online(old_root,workspace/'service.sqlite')
@@ -213,8 +318,8 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         if ready is wait_ready:
             receipt=root/'interpreter.json'
             identity=json.loads(receipt.read_text(encoding='utf8')) if receipt.is_file() else {}
-            ready(workspace,expected_release=identity.get('ui_release'),expected_runtime=identity.get('runtime_release'))
-        else:ready(workspace)
+            return ready(workspace,expected_release=identity.get('ui_release'),expected_runtime=identity.get('runtime_release'))
+        return ready(workspace)
     try:
         verify_release(release)
         if unit.read_text(encoding='utf8')!=original:
@@ -237,7 +342,9 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         runner(['systemctl','daemon-reload'],env)
         runner(['systemctl','start','perfsage'],env)
         runner(['systemctl','is-active','perfsage'],env)
-        healthy(release)
+        health=healthy(release)
+        if enable_auto and health.get('idle_update') not in ('ready','busy'):
+            raise ValueError('新服务未提供闲时更新保护，无法启用自动更新。')
         # Earlier standalone transitions may have disabled the owned unit.
         # Enable only after a successful health check, not merely Type=simple.
         runner(['systemctl','enable','perfsage'],env)
@@ -266,15 +373,36 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
         raise
     print('Updated. Backup: '+str(backup_dir/(stage.name+'.zip')) if backup_enabled else 'Updated. Workspace data backup skipped (--no-backup).')
     print('Check logs: sudo journalctl -u perfsage -n 100 --no-pager')
+    if enable_auto:
+        # Timer setup must not roll back a healthy service or interrupt new jobs.
+        try:
+            runner(['install','-m','0644',*timer_units,'/etc/systemd/system/'],env)
+            saved=repo/'runtime/config/auto-update-wheelhouse'
+            if wheelhouse:
+                saved.write_text(str(wheelhouse),encoding='utf8')
+            else:
+                saved.unlink(missing_ok=True)
+            runner(['systemctl','daemon-reload'],env)
+            runner(['systemctl','enable','--now',timer],env)
+            runner(['systemctl','is-enabled',timer],env)
+            runner(['systemctl','is-active',timer],env)
+        except (OSError,subprocess.CalledProcessError) as error:
+            raise TimerSetupError(f'{timer}：{error}') from error
+        print(f'闲时自动更新已启用：{timer}，约 1 分钟后首次检查，之后每轮间隔约 5 分钟。',flush=True)
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--auto',action='store_true',help='Check local release inputs once. After two identical observations, update when idle (--full --no-backup).')
+    mode.add_argument('--enable-auto',action='store_true',help='Run a full update without a workspace ZIP, then install and enable the idle update timer.')
     parser.add_argument('--full',action='store_true',help='Require a stopped update, including the normal backup policy')
     parser.add_argument('--build-dir',help='Retained build directory under project/runtime/build; default runtime/build/updates')
-    parser.add_argument('--wheelhouse',help='Offline dependencies including build requirements')
+    parser.add_argument('--wheelhouse',help='Offline dependencies including build requirements. Saved for timer checks with --enable-auto.')
     parser.add_argument('--no-backup',action='store_true',help='Skip workspace data ZIP backup; retain small configuration/native rollback copies')
     args=parser.parse_args()
+    if args.auto or args.enable_auto:
+        args.full=args.no_backup=True
     if sys.platform!='linux' or os.geteuid()!=0:
         parser.error('Run with sudo on the Linux systemd server.')
     if sys.version_info<(3,10):parser.error('Python 3.10 or newer required.')
@@ -292,7 +420,15 @@ def main():
         if not (runtime/'config/perfsage.service').is_file() or not (runtime/'data/service.sqlite').is_file():
             raise ValueError('Project runtime installation required. Legacy /etc and /var deployment must be migrated explicitly; no old files were changed.')
         unit=Path('/etc/systemd/system/perfsage.service')
-        ensure_project_registration(repo,unit)
+        if args.auto:
+            if not unit.is_symlink() or unit.resolve()!=(runtime/'config/perfsage.service').resolve():
+                raise ValueError('Automatic updates require the registered project service link. Run manual update first.')
+            subprocess.run(['systemctl','is-active','--quiet','perfsage'],check=True)
+            saved=runtime/'config/auto-update-wheelhouse'
+            if not args.wheelhouse and saved.is_file():
+                args.wheelhouse=saved.read_text(encoding='utf8')
+        else:
+            ensure_project_registration(repo,unit)
         wheelhouse=Path(args.wheelhouse).resolve() if args.wheelhouse else None
         if wheelhouse and not wheelhouse.is_dir():raise ValueError('Offline wheelhouse does not exist.')
         service_tmp=runtime/'data/tmp'
@@ -313,7 +449,17 @@ def main():
                 for line in process.stdout:
                     print(line,end='',flush=True);log.write(line);log.flush()
                 if process.wait():raise subprocess.CalledProcessError(process.returncode,command)
-        perform(repo,stage,runtime/'venv',runtime/'data',backup_dir,run,wheelhouse=wheelhouse,backup_enabled=not args.no_backup,full=args.full)
+        if args.auto:
+            auto_update(repo,stage,run,wheelhouse)
+        else:
+            perform(repo,stage,runtime/'venv',runtime/'data',backup_dir,run,wheelhouse=wheelhouse,
+                    backup_enabled=not args.no_backup,full=args.full,enable_auto=args.enable_auto)
+    except TimerSetupError as error:
+        print(f'完整更新已成功，自动更新未确认启用：{error}\n更新日志：{stage/"update.log"}',file=sys.stderr)
+        return 1
+    except UpdateDeferred as reason:
+        print('闲时更新暂缓：'+str(reason),flush=True)
+        return 0
     except (OSError,ValueError,KeyError,sqlite3.Error,subprocess.CalledProcessError) as error:
         print(('Update stopped: ' if args.full else '无法热更新：')+str(error)+'\nUpdate files: '+str(stage)+'\n'+
               ('Service stop/switch was attempted; inspect systemd status and the error before restarting.' if locals().get('stopped') else

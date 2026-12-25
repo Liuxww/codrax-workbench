@@ -58,6 +58,7 @@ class SummaryReplayRecords:
         self.root = store.root/directory
         self.settings = settings if settings and settings.get('enabled') else None
         self.slots = BoundedSemaphore(2)
+        self.pending = set()
         self.active_calls = {}
         self.receipts_lock = Lock()
         self.error_prefix = error_prefix
@@ -105,6 +106,7 @@ class SummaryReplayRecords:
         except BaseException:
             self.slots.release()
             raise
+        self.pending.add(replay_id)
         return record
 
     def read(self, job_id, replay_id, owner):
@@ -131,6 +133,7 @@ class SummaryReplayRecords:
             try:
                 self.write_receipt(path, _project(record))
             finally:
+                self.pending.discard(record['id'])
                 self.slots.release()
 
 

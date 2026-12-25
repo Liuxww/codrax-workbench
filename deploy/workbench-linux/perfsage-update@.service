@@ -1,0 +1,8 @@
+[Unit]
+Description=Check local codrax workbench sources at %f and update when idle
+After=perfsage.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%f
+ExecStart=/usr/bin/python3 -B update.py --auto

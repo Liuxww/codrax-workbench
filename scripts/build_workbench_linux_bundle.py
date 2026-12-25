@@ -13,9 +13,10 @@ ROOT=Path(__file__).resolve().parents[1]
 def build(wheel,output):
     wheel=Path(wheel) if wheel else None
     directory=ROOT/'deploy'/'workbench-linux'
+    timer_units=('perfsage-update@.service','perfsage-update@.timer')
     filenames=('install.sh','start.py','update.py','migrate.py','source_runtime.py','native_deployment.py',
                'release_runtime.py','release_probe.py','release_probe_service.py','install_mcp.py','diagnose_upload.py',
-               'acceptance-sys.json',
+               'acceptance-sys.json','online_update.py',*timer_units,
                'retired-source.json','render.py','verify.py','nginx.conf.in','perfsage.service','deployment-assistant.example.json')
     files={'README.md':(directory/'README.md').read_bytes()}
     # Exactly one deployment model: systemd supervises the loopback backend,
@@ -24,7 +25,7 @@ def build(wheel,output):
         files['deploy/workbench-linux/'+name]=(directory/name).read_bytes()
     for name in ('start.py','update.py'):
         files[name]=(ROOT/name).read_bytes()
-    for name in ('install.sh','nginx.conf.in','perfsage.service'):
+    for name in ('install.sh','nginx.conf.in','perfsage.service',*timer_units):
         if b'\r' in files['deploy/workbench-linux/'+name]:raise ValueError('Linux file must use LF: '+name)
     # Use the release's own resource contract, so a source bundle can actually
     # assemble a fixed generation without missing product documents.

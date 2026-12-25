@@ -419,3 +419,4 @@ def test_root_update_help_exposes_no_backup():
     result=subprocess.run([sys.executable,str(SCRIPT.parents[2]/'update.py'),'--help'],capture_output=True,text=True)
     assert result.returncode==0,result.stderr
     assert '--no-backup' in result.stdout
+    assert '--enable-auto' in result.stdout

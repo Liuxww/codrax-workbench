@@ -83,8 +83,7 @@ def inventory(root,*,ignore=None):
     return result
 
 
-def snapshot(project,destination):
-    project=Path(project).resolve();destination=Path(destination)
+def source_ignore(project):
     bytecode=shutil.ignore_patterns('__pycache__','*.pyc','*.pyo')
     def ignore(directory,names):
         ignored=set(bytecode(directory,names))
@@ -100,17 +99,27 @@ def snapshot(project,destination):
             ignored.update(name for name in names if name.endswith(
                 ('.o','.obj','.so','.dll','.lib','.a','.pdb','.exp','.ilk','.build.json')) or '.so.' in name)
         return ignored
-    def sources():
-        result={}
-        for relative in TREES:
-            for name,digest in inventory(project/relative,ignore=ignore).items():
-                result[relative+'/'+name]=digest
-        for relative in FILES:result[relative]=_digest(project/relative)
-        return result
+    return ignore
+
+
+def source_inventory(project):
+    """The exact inputs to snapshot, excluding runtime and compiler output."""
+    ignore=source_ignore(project)
     for relative in (*TREES,*FILES):
         if not (project/relative).exists():raise ValueError('release source missing: '+str(project/relative))
         if (project/relative).is_symlink():raise ValueError('release source link: '+str(project/relative))
-    before=sources()
+    result={}
+    for relative in TREES:
+        for name,digest in inventory(project/relative,ignore=ignore).items():
+            result[relative+'/'+name]=digest
+    for relative in FILES:result[relative]=_digest(project/relative)
+    return result
+
+
+def snapshot(project,destination):
+    project=Path(project).resolve();destination=Path(destination)
+    before=source_inventory(project)
+    ignore=source_ignore(project)
     destination.mkdir(parents=True,exist_ok=False,mode=0o755)
     for relative in (*TREES,*FILES):
         source=project/relative
@@ -124,7 +133,7 @@ def snapshot(project,destination):
         else:
             (destination/relative).parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(source,destination/relative)
-    if sources()!=before or inventory(destination)!=before:
+    if source_inventory(project)!=before or inventory(destination)!=before:
         raise ValueError('release source changed during snapshot: '+str(project))
     return destination
 
