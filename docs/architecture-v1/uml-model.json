@@ -13,6 +13,8 @@
         "Auth.set_admin: check revision, retain enabled administrator, revoke sessions and audit",
         "resource: shared project reads, creator or administrator for in-place mutations",
         "job_actions: share rerun and load-results, filter changes by creator",
+        "set_cleanup_exemption: creator or administrator selects datasets and analysis jobs independently",
+        "cleanup_exempt: maintenance, cascade deletion and completed run planning respect saved exemptions",
         "register_maintenance: admin preview and cleanup distinguish gate contention from execution timeout",
         "delete_job: batch cleanup skips locked datasets; safe_path checks ancestors and safe_target checks the deletion tree",
         "dataset_users: protect other users' task and evidence references"

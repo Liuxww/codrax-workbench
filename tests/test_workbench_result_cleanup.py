@@ -36,6 +36,18 @@ def test_unfinished_registration_retains_all_work(store,status):
     assert (run/'compact-indices/index.psidx').exists()
 
 
+def test_exemption_protects_completed_run_and_shared_cache(store):
+    from perfsage.workbench.result_cleanup import cleanup_completed
+    run,cache=legacy(store)
+    plan=completed_run_plans(store)[0]
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO settings VALUES('cleanup-exempt:jobs:done','true')")
+    assert completed_run_plans(store)==[] and completed_run_plans(store,'done')==[]
+    assert shared_cache_plan(store,plan) is None
+    cleanup_completed(store)
+    assert (run/'compact-indices/index.psidx').exists() and (cache/'parsed.db').exists()
+
+
 def test_owned_plan_is_read_only_and_bounded(store):
     run=published(store)
     plans=completed_run_plans(store);assert len(plans)==1

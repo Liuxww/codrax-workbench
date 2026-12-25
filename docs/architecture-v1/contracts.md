@@ -618,6 +618,19 @@ Python 的 `workbench.auth.Auth` 在服务端校验平台管理员和会话版�
 显式删除维持原等待策略。项目等上级目录仅检查路径和祖先，待删除目录仍检查全部子项的链接。
 这是三个平台共用的 Python 存储维护逻辑，不改变 Trace 分析、保留期限或删除授权。
 
+### 数据和分析结果的清理豁免
+
+创建人或管理员通过 `PUT /api/workbench/v1/datasets/{dataset_id}/cleanup-exemption`
+或 `PUT /api/workbench/v1/jobs/{job_id}/cleanup-exemption` 设置必填查询参数
+`enabled=true|false`，使用现有会话和 CSRF 校验。任务入口仅接受分析任务。
+接口、数据列表、任务列表和任务详情以布尔字段 `cleanup_exempt` 表示当前设置。
+豁免与审计在同一事务提交。批量维护占用清理锁时返回 409。
+
+两个开关独立，默认关闭。零点和手动批量维护（含预览）跳过豁免对象。
+数据豁免阻止 30 天清理和取消任务连带删除输入。结果豁免阻止取消任务清理、
+结果自动归档及相关工作目录清理。取消豁免不重置保留期限。单条手动删除、
+归档以及显式释放仍沿用原权限。以上规则由 Python 服务统一执行，适用于三平台。
+
 ### 已发布帧卡调查
 
 对话工具 `analyze_frames` 复用 `ReportQuerySession.read(document.frames)` 的任务授权、文件身份、取消和本轮读取预算。

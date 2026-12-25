@@ -180,6 +180,11 @@ class Maintenance(unittest.TestCase):
             db.execute("UPDATE jobs SET status='completed'")
             db.execute("INSERT INTO artifacts VALUES('html',?,'project','report.html',?,'text/html','internal',?,'published')",
                        (JOB,str(report),hashlib.sha256(report.read_bytes()).hexdigest()))
+            db.execute("INSERT INTO settings VALUES(?,'true')",('cleanup-exempt:jobs:'+JOB,))
+        protected=maintenance.run_cleanup(self.store,archives,categories=['archive'],dry_run=False)
+        assert protected['categories']['archive']['skipped']['cleanup_exempt']==1 and report.exists()
+        with self.store.db(write=True) as db:
+            db.execute("DELETE FROM settings WHERE key=?",('cleanup-exempt:jobs:'+JOB,))
         preview=maintenance.run_cleanup(self.store,archives,categories=['archive'])
         self.assertEqual(preview['candidate_files'],1,preview)
         self.assertTrue(report.exists())
@@ -331,6 +336,12 @@ class Maintenance(unittest.TestCase):
             db.execute("""UPDATE jobs SET request='{"dataset_ids":["d"]}',status='completed'""")
         files.admit(self.store,dict(self.job,attempt=1),[entry],unit_id='unit')
         path=self.file(files.object_directory(self.store,entry)/('b'*64+'.sys'))
+        with self.store.db(write=True) as db:
+            db.execute("INSERT INTO settings VALUES('cleanup-exempt:datasets:d','true')")
+        protected=maintenance.run_cleanup(self.store,dry_run=False,categories=['traces'])
+        assert protected['categories']['traces']['skipped']['cleanup_exempt']==1 and path.exists()
+        with self.store.db(write=True) as db:
+            db.execute("DELETE FROM settings WHERE key='cleanup-exempt:datasets:d'")
         for preview in (True,False):
             result=maintenance.run_cleanup(self.store,dry_run=preview,categories=['traces'])
             self.assertEqual(result['candidate_files'],1,result)

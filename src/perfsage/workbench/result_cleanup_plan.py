@@ -50,20 +50,26 @@ def _shared_targets(parent,protected):
     return [path for path in targets if (path.exists() or path.is_symlink()) and not protected.blocks(path)]
 
 
+_ANALYSIS_OWNERS="""SELECT jobs.*, EXISTS(
+    SELECT 1 FROM settings WHERE key='cleanup-exempt:jobs:' || jobs.id
+) AS cleanup_exempt FROM jobs WHERE kind='analysis'"""
+
+
 def completed_run_plans(store,job_id=None,*,protected_snapshot=None):
     with store.db() as db:
         if job_id is None:
-            jobs=[dict(row) for row in db.execute("SELECT * FROM jobs WHERE kind='analysis'")]
+            jobs=[dict(row) for row in db.execute(_ANALYSIS_OWNERS)]
             artifacts=[dict(row) for row in db.execute("SELECT * FROM artifacts WHERE media_type='text/html' AND state='published'")]
         else:
             owner=db.execute('SELECT project_id,engine_run_id FROM jobs WHERE id=?',(job_id,)).fetchone()
             if not owner:return []
-            jobs=[dict(row) for row in db.execute("SELECT * FROM jobs WHERE kind='analysis' AND project_id=? AND engine_run_id=?",tuple(owner))]
+            jobs=[dict(row) for row in db.execute(_ANALYSIS_OWNERS+" AND project_id=? AND engine_run_id=?",tuple(owner))]
             artifacts=[dict(row) for row in db.execute("SELECT * FROM artifacts WHERE media_type='text/html' AND state='published' AND job_id=?",(job_id,))]
         protected=protected_snapshot.read() if protected_snapshot is not None else _registered_paths(db)
     indexed={job['id']:job for job in jobs};plans={};roots={};shared={}
     live={job['id']:bool(_live(job)) for job in jobs}
-    blocked={(job['project_id'],job['engine_run_id']) for job in jobs if job['status']!='completed' or live[job['id']]}
+    blocked={(job['project_id'],job['engine_run_id']) for job in jobs
+             if job['cleanup_exempt'] or job['status']!='completed' or live[job['id']]}
     for artifact in artifacts:
         job=indexed.get(artifact['job_id'])
         if not job or job['status']!='completed' or not job['engine_run_id'] or live[job['id']]:continue
@@ -102,8 +108,8 @@ def shared_cache_plan(store,plan):
     if not manifest.is_file():return None
     value=json.loads(manifest.read_text(encoding='utf-8'))
     if value.get('schema')!='perfsage-vnext-import/1' or value.get('cache_scope')=='run':return None
-    with store.db() as db:jobs=db.execute("SELECT * FROM jobs WHERE kind='analysis' AND project_id=?",(plan['project_id'],)).fetchall()
-    if any(job['status']!='completed' or _live(job) for job in jobs):return None
+    with store.db() as db:jobs=db.execute(_ANALYSIS_OWNERS+" AND project_id=?",(plan['project_id'],)).fetchall()
+    if any(job['cleanup_exempt'] or job['status']!='completed' or _live(job) for job in jobs):return None
     protected=protected_index(plan['protected']);additional=[];catalogued=set()
     for directory in (parent,parent.parent):
         task_path=safe_target(task_database_path(directory),store.root)

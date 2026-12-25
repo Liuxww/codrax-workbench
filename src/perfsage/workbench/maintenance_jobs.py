@@ -122,6 +122,7 @@ def clean_cancelled(store,archives,report,stopped,actor):
             ORDER BY j.updated,j.id""",(report.now-14*DAY,)).fetchall()
     for job in jobs:
         if stopped and stopped():return
+        if report.protected(category,'jobs',job['id']):continue
         try:
             delete_job(store,job['id'],actor,archives,maintenance=report,expected=job)
         except TimeoutError:
@@ -154,6 +155,7 @@ def clean_jobs(store,archives,report,stopped,actor):
                 if category=='archive' and (job['kind']!='analysis' or job['status']!='completed'):continue
                 if job['status']=='cancelled':continue  # Retain the entire job for 14 days.
                 if category=='failed_work' and (job['status']!='failed' or not job['engine_run_id']):continue
+                if report.protected(category,'jobs',key):continue
                 try:
                     with ExitStack() as locks:
                         for lock in (PublicationGate(store.root/'task-deletions',key),gate(store,key)):

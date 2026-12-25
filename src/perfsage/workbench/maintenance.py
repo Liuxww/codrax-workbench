@@ -23,6 +23,7 @@ class Report:
         self.items = {name:dict(candidate_files=0,candidate_bytes=0,removed_files=0,
                                 removed_bytes=0,skipped=Counter()) for name in selected}
         self.errors = Counter()
+        self.exempt={'datasets':set(),'jobs':set()}
         self.opened = set()
         if os.name != 'nt':
             import psutil
@@ -34,6 +35,11 @@ class Report:
 
     def skip(self, category, reason):
         self.items[category]['skipped'][reason] += 1
+
+    def protected(self,category,kind,key):
+        if key not in self.exempt[kind]:return False
+        self.skip(category,'cleanup_exempt')
+        return True
 
     def plan(self, category, paths):
         size = 0
@@ -110,6 +116,7 @@ def _prepared_datasets(store, report, stopped, actor):
             (report.now-30*86400,)).fetchall()
     for row in rows:
         if stopped and stopped():return
+        if report.protected(category,'datasets',row['id']):continue
         try:
             delete_dataset(store,row['id'],actor or dict(id=None,admin=True),maintenance=report,expected=row)
         except TimeoutError:
@@ -130,6 +137,11 @@ def run_cleanup(store, archives=None, *, dry_run=True, categories=CATEGORIES, st
     started=time.monotonic()
     LOG.info('stage=storage_maintenance status=started dry_run=%s categories=%s',dry_run,categories)
     report = Report(categories,dry_run)
+    # Both maintenance entry points and exemption updates share the nightly gate.
+    with store.db() as db:
+        for (setting,) in db.execute("SELECT key FROM settings WHERE key GLOB 'cleanup-exempt:*'"):
+            _,kind,key=setting.split(':',2)
+            report.exempt[kind].add(key)
     actions = [('cancelled_jobs',lambda:clean_cancelled(store,archives,report,stopped,actor)),
                ('prepared_datasets',lambda:_prepared_datasets(store,report,stopped,actor)),
                ('traces',lambda:reconcile(store,stopped=stopped,report=report)),

@@ -186,6 +186,7 @@ def sweep_history(store, *, stopped=None, report=None):
         for row in rows:
             if stopped and stopped():
                 return
+            if report and report.protected('traces','datasets',row['id']):continue
             try:
                 directory = cache_directory(store, row['project_id'], row['id'], storage=storage)
                 root = Path(_native_path(directory))

@@ -168,6 +168,7 @@ def delete_dataset(store,dataset_id,actor,*,maintenance=None,expected=None):
                 if request.get('version_groups'):
                     request['version_cleanup']=dict(status='released',at=time.time())
                 db.execute("UPDATE datasets SET status='deleted',request=?,error_code=NULL,revision=revision+1 WHERE id=?",(encode(request),dataset_id))
+                db.execute('DELETE FROM settings WHERE key=?',('cleanup-exempt:datasets:'+dataset_id,))
                 audit(db,actor['id'],'dataset.deleted',dataset_id,data['project_id'],dict(retained_files=plan['retained']))
             if maintenance:
                 stats['removed_datasets']+=1

@@ -140,6 +140,10 @@ def encode(value):
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
 
 
+def cleanup_exempt(db,kind,key):
+    return db.execute('SELECT 1 FROM settings WHERE key=?',(f'cleanup-exempt:{kind}:{key}',)).fetchone() is not None
+
+
 def audit(db,actor,action,object_id=None,project_id=None,details=None):
     db.execute('INSERT INTO audit(actor,project_id,action,object_id,details,created) VALUES(?,?,?,?,?,?)',
                (actor,project_id,action,object_id,encode(details or {}),time.time()))

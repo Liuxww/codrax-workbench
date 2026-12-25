@@ -9,6 +9,46 @@ from perfsage.workbench.storage import encode
 
 API='/api/workbench/v1'
 
+def test_cleanup_exemptions_are_independent_and_reversible(service):
+    from perfsage.workbench.maintenance import run_cleanup
+    app,client,headers,project,_=service
+    store=app.state.store
+    job,dataset,asset,directory=task(service)
+    with store.db(write=True) as db:
+        db.execute("UPDATE datasets SET created=0 WHERE id=?",(dataset,))
+        db.execute("UPDATE jobs SET status='cancelled',updated=0 WHERE id=?",(job['id'],))
+    data_url=API+'/datasets/'+dataset+'/cleanup-exemption'
+    job_url=API+'/jobs/'+job['id']+'/cleanup-exemption'
+    for url in (data_url,job_url):
+        assert client.put(url+'?enabled=true').status_code==403
+        assert client.put(url+'?enabled=true',headers=headers).json()=={'cleanup_exempt':True}
+    assert client.get(API+'/datasets').json()['items'][0]['cleanup_exempt']
+    assert client.get(API+'/jobs/'+job['id']).json()['cleanup_exempt']
+    assert next(x for x in client.get(API+'/jobs').json()['items'] if x['id']==job['id'])['cleanup_exempt']
+    categories=['cancelled_jobs','prepared_datasets']
+    for preview in (True,False):
+        result=run_cleanup(store,categories=categories,dry_run=preview)
+        assert not result['errors'] and result['candidate_files']==0
+        for name in categories:assert result['categories'][name]['skipped']['cleanup_exempt']==1
+    assert asset.exists() and (directory/'codrax-report.html').exists()
+    assert client.put(job_url+'?enabled=false',headers=headers).json()=={'cleanup_exempt':False}
+    result=run_cleanup(store,categories=categories,dry_run=False)
+    assert result['categories']['cancelled_jobs']['removed_jobs']==1 and asset.exists()
+    assert client.put(data_url+'?enabled=false',headers=headers).json()=={'cleanup_exempt':False}
+    result=run_cleanup(store,categories=categories,dry_run=False)
+    assert result['categories']['prepared_datasets']['removed_datasets']==1 and not asset.exists()
+
+def test_cleanup_exemption_owner_or_admin_only(service):
+    app,client,headers,project,outsider=service
+    job,dataset,asset,directory=task(service)
+    with app.state.store.db(write=True) as db:
+        db.execute('UPDATE datasets SET creator=? WHERE id=?',(outsider['id'],dataset))
+        db.execute('UPDATE jobs SET creator=? WHERE id=?',(outsider['id'],job['id']))
+    urls=[API+'/'+kind+'/'+key+'/cleanup-exemption?enabled=true' for kind,key in [('datasets',dataset),('jobs',job['id'])]]
+    for url in urls:assert client.put(url,headers=headers).status_code==403
+    login=client.post(API+'/login',json={'username':'admin','password':'synthetic-password-1234'},headers={'Origin':'http://testserver'}).json()
+    for url in urls:assert client.put(url,headers={**headers,'X-CSRF-Token':login['csrf']}).status_code==200
+
 def test_nightly_prepared_cleanup_preserves_busy_inputs_and_reports(service,monkeypatch):
     from perfsage.workbench import maintenance,version_trace_retention
     app,client,headers,project,_=service

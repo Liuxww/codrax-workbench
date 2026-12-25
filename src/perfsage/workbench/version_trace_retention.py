@@ -150,6 +150,7 @@ def _collect(store, folder, stopped, expected=None, report=None):
                 dataset = data['dataset']
                 if dataset not in datasets:
                     raise ValueError('unverified version unit receipt')
+                if report and report.protected('traces','datasets',dataset):continue
                 with PublicationGate(store.root / 'dataset-deletions', dataset).hold(timeout_seconds=0):
                     target = _verified_target(store,row,path,data)
                     root = target.parent

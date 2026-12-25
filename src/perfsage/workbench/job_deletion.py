@@ -40,7 +40,9 @@ def _plan(store,db,job,archives):
     from .dataset_deletion import UNAVAILABLE
     unavailable={row['id'] for row in db.execute('SELECT id,status,creator FROM datasets')
                  if row['status'] in UNAVAILABLE or not job['creator'] or row['creator']!=job['creator']}
-    datasets=sorted(_ids(job)-used-unavailable)
+    from .storage import cleanup_exempt
+    exempt={key for key in _ids(job) if cleanup_exempt(db,'datasets',key)}
+    datasets=sorted(_ids(job)-used-unavailable-exempt)
     # Evidence may retain an asset independently of the submitted dataset list.
     datasets=[value for value in datasets if not db.execute(
         'SELECT 1 FROM evidence e JOIN assets a ON a.id=e.asset_id '
@@ -80,7 +82,7 @@ def _plan(store,db,job,archives):
         add(path,root)
     from .version_trace_files import cache_directories,trace_project_directory
     from .version_trace_retention import owned_downloads
-    for directory in owned_downloads(store,job,_ids(job)-set(datasets)):
+    for directory in owned_downloads(store,job,_ids(job)-set(datasets)-exempt):
         add(directory,project if project in directory.parents else trace_project_directory(store,job['project_id']))
     for dataset in datasets:
         for directory in cache_directories(store,job['project_id'],dataset):
@@ -264,6 +266,7 @@ def delete_job(store,job_id,actor,archives,*,maintenance=None,expected=None):
                     db.execute("UPDATE datasets SET request='{}',manifest=NULL,error_code=NULL WHERE id=?",(dataset,))
                     db.execute('DELETE FROM dataset_manifest_summaries WHERE dataset_id=?',(dataset,))
                 db.execute('DELETE FROM jobs WHERE id=?',(job_id,))
+                db.execute('DELETE FROM settings WHERE key=?',('cleanup-exempt:jobs:'+job_id,))
                 audit(db,actor['id'] if actor else None,'job.deleted',job_id,job['project_id'],
                       dict(cleaned_datasets=len(plan['datasets']),preserved_external_sources=True))
             if maintenance:

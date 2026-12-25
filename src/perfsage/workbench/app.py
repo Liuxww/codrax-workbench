@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 from .auth import Auth
 from .contracts import API_PREFIX as API, LIMITS, MODES, TASK_KINDS, WorkbenchError, fields, public_job as base_public_job, public_job_status, request_digest, runtime_limits
-from .storage import Store, audit, encode, identity, is_write_admission_timeout
+from .storage import Store, audit, cleanup_exempt, encode, identity, is_write_admission_timeout
 from .frame_issue_replay import has_replay_history
 from .job_names import artifact_name, display_name, catalog_version_name
 from .report_snapshots import revision_directory
@@ -308,6 +308,32 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         user(request)
         from .version_lifecycle import legacy_capacity
         with store.db() as db:return legacy_capacity(db)
+
+    def set_cleanup_exemption(request,kind,key,enabled):
+        from ..vnext.task_publication import PublicationGate
+        permission='dataset.write' if kind=='datasets' else 'task.submit'
+        actor,row=resource(request,kind,key,permission,True,owner_only=True)
+        if kind=='jobs' and row['kind']!='analysis':raise WorkbenchError('action_unavailable',409)
+        setting=f'cleanup-exempt:{kind}:{key}'
+        try:
+            with PublicationGate(store.root/'version-trace-recovery','nightly').hold(timeout_seconds=0),store.db(write=True) as db:
+                current=db.execute('SELECT status,error_code FROM '+kind+' WHERE id=?',(key,)).fetchone()
+                if not current or current['status'] in ('deleted','deleting','cleaned','deletion_failed') or current['error_code'] in ('task_deletion_pending','task_deletion_failed'):
+                    raise WorkbenchError('action_unavailable',409)
+                if enabled:db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,'true')",(setting,))
+                else:db.execute('DELETE FROM settings WHERE key=?',(setting,))
+                audit(db,actor['id'],kind+'.cleanup_exemption',key,row['project_id'],dict(enabled=enabled))
+        except TimeoutError as error:
+            raise WorkbenchError('maintenance_busy',409) from error
+        return dict(cleanup_exempt=enabled)
+
+    @app.put(API+'/datasets/{dataset_id}/cleanup-exemption')
+    def dataset_exemption(dataset_id:str,enabled:bool,request:Request):
+        return set_cleanup_exemption(request,'datasets',dataset_id,enabled)
+
+    @app.put(API+'/jobs/{job_id}/cleanup-exemption')
+    def job_exemption(job_id:str,enabled:bool,request:Request):
+        return set_cleanup_exemption(request,'jobs',job_id,enabled)
 
     @app.delete(API+'/datasets/{dataset_id}')
     async def dataset_delete(dataset_id:str,request:Request):
@@ -1794,6 +1820,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                             f'(SELECT summary FROM dataset_manifest_summaries WHERE dataset_id=datasets.id) AS manifest_summary '
                             f'{query}',(*args,limit+1)).fetchall()
             result=[public_dataset(db,row) for row in rows[:limit]]
+            for item in result:item['cleanup_exempt']=cleanup_exempt(db,'datasets',item['id'])
         return {'items':result,'next_cursor':next_cursor(rows,limit)}
 
     @app.get(API+'/datasets')
@@ -1857,6 +1884,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             result=[]
             for row in rows[:limit]:
                 item=public_job(row,job_actions(row,['read','analyze'],actor,catalog=db));item['creator_name']=row['creator_name']
+                item['cleanup_exempt']=cleanup_exempt(db,'jobs',row['id'])
                 try:frozen=json.loads(row['request']);projection=json.loads(row['projection'] or '{}')
                 except (ValueError,TypeError):frozen={};projection={}
                 datasets=frozen.get('dataset_ids',[]) if isinstance(frozen,dict) else []
@@ -2097,6 +2125,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         with store.db() as db:
             rows=db.execute('SELECT * FROM jobs WHERE project_id=? AND (created<? OR (created=? AND id<?)) ORDER BY created DESC,id DESC LIMIT ?',(project,cursor[0],cursor[0],cursor[1],limit+1)).fetchall()
             items=[public_job(row,job_actions(row,allowed,actor,catalog=db)) for row in rows[:limit]]
+            for item in items:item['cleanup_exempt']=cleanup_exempt(db,'jobs',item['id'])
         return conditional_page(request,{'items':items,'next_cursor':next_cursor(rows,limit)})
 
     shared_job_actions=('rerun','load-results')
@@ -2389,6 +2418,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
         if row['status']=='partial':result['progress']['incomplete_coverage']=True
         with store.db() as db:
             result['result_storage']=archive_summary(db,job_id)
+            result['cleanup_exempt']=cleanup_exempt(db,'jobs',job_id)
             frozen=json.loads(row['request'])
             datasets=list(frozen.get('dataset_ids') or ())
             if row['dataset_id']:datasets.append(row['dataset_id'])

@@ -659,6 +659,27 @@ async function completeDatasetPages() {
 }
 Object.assign(labels,{deleting:'正在删除',deletion_failed:'删除未完成',deleted:'已删除'});
 Object.assign(errors,{dataset_in_use:'数据正在准备或分析，请先停止相关任务再删除。',dataset_deleted:'数据已删除，请重新接入后创建分析任务。',dataset_deletion_failed:'本地文件清理失败，请检查服务目录权限后重试删除。'});
+errors.maintenance_busy='存储维护正在进行，请稍后重试。';
+function cleanupButton(kind,item) {
+  const dataset=kind==='datasets';
+  const label=dataset?'数据':'分析结果';
+  const enabled=!item.cleanup_exempt;
+  const control=button(enabled?'豁免清理':'取消豁免',async()=>{
+    const result=await request(`/${kind}/${encodeURIComponent(item.id)}/cleanup-exemption?enabled=${enabled}`,{method:'PUT'});
+    const current=state[kind].find(entry=>entry.id===item.id);
+    if(current) current.cleanup_exempt=result.cleanup_exempt;
+    if(dataset) renderDatasets();
+    else {
+      renderJobs();
+      if(state.detailJob===item.id && !$('job-detail').hidden) await showJob(item.id,{refresh:true});
+    }
+    notice(enabled?`${label}已豁免自动和批量清理。${dataset?'关联分析结果':'关联输入数据'}需单独设置。`:`${label}已取消豁免，下次清理将按原期限判断。`);
+  });
+  control.title=`仅保护此${label}，不影响手动单条删除。`;
+  control.className='cleanup-toggle';
+  control.setAttribute('aria-pressed',String(!enabled));
+  return control;
+}
 async function removeDataset(data) {
   await request(`/datasets/${encodeURIComponent(data.id)}`,{method:'DELETE'});
   resetAssistantVersionDataset(data.id);
@@ -729,6 +750,7 @@ function renderDatasetManager() {
     if(data.trace_selection?.missing_names?.length){const details=node('details');details.append(node('summary',`未找到 ${data.trace_selection.missing_names.length} 个文件名（已跳过）`),node('p',data.trace_selection.missing_names.join('、')));name.append(details);}
     const actions=node('td');const remove=button(data.status==='deletion_failed'?'重试删除':data.status==='deleting'?'继续删除':'删除',()=>deleteDataset(data));
     if(data.trace_selection?.mode==='excel'){const link=node('a','下载筛选明细');link.href=API+'/datasets/'+encodeURIComponent(data.id)+'/trace-selection';link.download='trace-selection.json';actions.append(link);}
+    if(data.cleanup_exempt) name.append(node('span','已豁免清理','cleanup-mark'));
     const canDelete=state.user && (state.user.admin || data.creator===state.user.id);
     const cell=node('td'),input=node('input');
     input.type='checkbox';input.value=data.id;input.setAttribute('aria-label','选择 '+datasetName(data));
@@ -740,6 +762,9 @@ function renderDatasetManager() {
     } else input.title=canDelete?'已豁免清理，可单条删除':'仅创建人和管理员可删除';
     cell.append(input);row.append(cell);
     if(canDelete) {
+      if(!['deleting','deletion_failed','cleaned'].includes(data.status)) {
+        const toggle=cleanupButton('datasets',data);toggle.disabled=busy;actions.append(toggle);
+      }
       remove.disabled=busy;
       actions.append(remove);
     }
@@ -1005,6 +1030,7 @@ function jobActions(job, only) {
     await loadJobs();if(state.detailJob===job.id && !$('job-detail').hidden) await showJob(job.id,{refresh:true});
     notice('新任务已接受，原任务及报告保留。重复点击返回同一新任务；再次分析可从新任务发起。');
   }));
+  if(canSetResultExemption(job)) row.append(cleanupButton('jobs',job));
   if(actions.includes('delete')) row.append(button('删除任务',async () => {
     if(!confirm('永久删除此任务、报告、归档副本和不再被其他任务使用的本地输入及过程数据。共享目录原文件不会删除。此操作不可撤销，是否继续？')) return;
     await request(`/jobs/${encodeURIComponent(job.id)}`,{method:'DELETE'});
@@ -1100,6 +1126,10 @@ function onlineReportLink(artifactId) {
   link.title='在新窗口查看报告';
   return link;
 }
+function canSetResultExemption(job) {
+  return job.kind==='analysis' && (state.user?.admin || state.user?.id===job.creator) &&
+    !['task_deletion_pending','task_deletion_failed'].includes(job.error_code);
+}
 function renderJobs() {
   const list = $('jobs-list'); list.replaceChildren();
   $('jobs-count').textContent = `已加载 ${state.jobs.length} 条记录`;
@@ -1119,7 +1149,8 @@ function renderJobs() {
       actions.append(onlineReportLink(job.report_artifact_id),download);
     }
     const available=job.allowed_actions || [];
-    if(available.length) {const more = node('details',undefined,'actions-menu');more.append(node('summary','更多'));const menu=jobActions(job);menu.className='action-options';more.append(menu);actions.append(more);}
+    if(job.cleanup_exempt) title.append(node('span','已豁免清理','cleanup-mark'));
+    if(available.length || canSetResultExemption(job)) {const more = node('details',undefined,'actions-menu');more.append(node('summary','更多'));const menu=jobActions(job);menu.className='action-options';more.append(menu);actions.append(more);}
     row.append(status,title,actor,created,elapsed,actions);list.append(row);
   }
 }
