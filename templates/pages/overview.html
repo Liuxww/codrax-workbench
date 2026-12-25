@@ -8,6 +8,23 @@
     </div>
   </div>
 
+  {% set core_summary_styles -%}
+    .op-core{color:#172a44;line-height:1.65;overflow-wrap:anywhere}
+    .op-core-heading{display:flex;justify-content:space-between;align-items:baseline;gap:6px 18px;flex-wrap:wrap}
+    .op-core .op-core-heading :is(h2,h3,.operation-statistics-totals){margin:0}
+    .op-core .op-core-heading h2{font-size:18px}
+    .op-core-heading h3{display:flex;align-items:baseline;gap:10px;flex:1 1 24em;font-size:16px;line-height:1.6}
+    .op-core-heading h3 strong{flex:none;white-space:nowrap;color:#24579e;background:#edf3fc;font-size:13px;border-radius:4px;padding:1px 7px}
+    .op-core-heading h3 span{min-width:0;text-wrap:pretty}
+    .op-core-heading>span,.op-core .operation-statistics-totals{font-size:13px;color:#526987}
+    .op-core [data-operation-overview]{font-size:16px;font-weight:600;margin:10px 0 14px}
+    .op-core ol{margin:0;padding:0;list-style:none}
+    .op-core ol>li{border-top:1px solid #dce4ed}
+    .op-core .op-reading{color:#304765;font-size:14px}
+    .op-core .op-support>summary{color:#1f59aa;width:fit-content;font-weight:400}
+    .op-core .op-support>.op-reading{border-left:2px solid #b7c9e2;padding:3px 12px}
+    @media(max-width:640px){.op-core-heading{display:block}.op-core-heading>span{display:block;margin:3px 0}.op-core-heading h3{gap:7px}}
+  {%- endset %}
   {% set summary_problem_styles -%}
   <style>
     .summary-problems > li + li { margin-top: 1em; }
@@ -105,13 +122,7 @@
     .op-reading .op-measures :is(td,th){padding:4px 8px;border:0;border-bottom:1px solid #e2eaf3}
     .op-reading .op-measures small{margin-top:0}
     .op-reading .op-measures td:last-child{color:inherit}
-    .op-core{color:#172a44;line-height:1.65;overflow-wrap:anywhere}
-    .op-core-heading{display:flex;justify-content:space-between;align-items:baseline;gap:6px 18px;flex-wrap:wrap}
-    .op-core .op-core-heading :is(h2,h3,.operation-statistics-totals){margin:0}
-    .op-core .op-core-heading h2{font-size:18px}
-    .op-core-heading h3{display:flex;align-items:baseline;gap:10px;flex:1 1 24em;font-size:16px;line-height:1.6}
-    .op-core-heading h3 strong{flex:none;white-space:nowrap;color:#24579e;background:#edf3fc;font-size:13px;border-radius:4px;padding:1px 7px}
-    .op-core-heading h3 span{min-width:0;text-wrap:pretty}
+    {{ core_summary_styles | safe }}
     .op-new-issue{display:inline-block;vertical-align:2px;margin-right:6px;border-radius:12px 12px 12px 3px;
       padding:1px 8px;background:#b83c20;color:#fff;font:700 12px/1.6 system-ui,sans-serif}
     @media(prefers-reduced-motion:no-preference){
@@ -119,13 +130,6 @@
       @keyframes op-new-pulse{0%{box-shadow:0 0 0 0 #b83c2040}75%,100%{box-shadow:0 0 0 6px #b83c2000}}
     }
     .op-core [data-operation-priority="P1"] h3 strong{background:#fff0da;color:#914700}
-    .op-core-heading>span,.op-core .operation-statistics-totals{font-size:13px;color:#526987}
-    .op-core [data-operation-overview]{font-size:16px;font-weight:600;margin:10px 0 14px}
-    .op-core ol{margin:0;padding:0;list-style:none}
-    .op-core ol>li{border-top:1px solid #dce4ed}
-    .op-core .op-reading{color:#304765;font-size:14px}
-    .op-core .op-support>summary{color:#1f59aa;width:fit-content;font-weight:400}
-    .op-core .op-support>.op-reading{border-left:2px solid #b7c9e2;padding:3px 12px}
     .op-core [data-operation-owner]>div{display:block;margin:2px 0}
     .op-core .op-timeline{margin:0}
     .op-timeline>summary,.op-secondary summary{cursor:pointer;list-style:none}
@@ -151,7 +155,6 @@
       .op-core .op-impact{text-align:right}
     }
     .op-core .op-secondary .op-reading{margin:4px 0 10px 14px}
-    @media(max-width:640px){.op-core-heading{display:block}.op-core-heading>span{display:block;margin:3px 0}.op-core-heading h3{gap:7px}}
     @media(max-width:580px){.seq-scroll>div{flex-basis:99px}.op-pattern{padding:10px}.op-samples{gap:6px}}
   </style>
   {%- endset %}
@@ -376,6 +379,7 @@
   {% endif %}
   {% set operation_comparison = report_data.overview.operation_comparison | default({}) %}
   {% if (report_data.overview.application_comparison | default({})).rows | default([]) %}
+  <style>{{ core_summary_styles | safe }}</style>
   {% set application_title = '应用丢帧数量对比' if layout.has_baseline else '应用丢帧数量' %}
   <section class="panel" id="applicationComparisonPanel" aria-label="{{ application_title }}">
     <div class="panel-header"><h2>{{ application_title }}</h2></div>

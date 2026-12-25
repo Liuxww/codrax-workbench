@@ -22,8 +22,9 @@ test('应用表按稳定 ID 下钻并返回，跨页保留过滤范围和引用'
  const context={document:{getElementById:id=>elements[id]},operationSummaryReturn:null,
    ov:{application_comparison:{rows:apps,count_comparison_available:true},version_comparison:{target_frame_count:60}}};
  vm.runInNewContext(helpers+functionCode,context);
- let filter,opened;
- context.initApplicationComparison([...operations].reverse(),true,a=>filter=a,op=>opened=op,elements.operationAnalysisDialog);
+ let filter,opened,statistics;
+ const showStatistics=(app,rows,operation,coverage)=>{statistics=coverage;};
+ context.initApplicationComparison([...operations].reverse(),true,a=>filter=a,op=>opened=op,elements.operationAnalysisDialog,showStatistics);
  const click=(id,dataset)=>actions[id+'click']({target:{closest:()=>({dataset})}});
  assert.doesNotMatch(elements.applicationComparisonRows.innerHTML,/应用5/);
  click('applicationComparisonPager',{appPage:'1'});
@@ -31,6 +32,14 @@ test('应用表按稳定 ID 下钻并返回，跨页保留过滤范围和引用'
  click('applicationComparisonRows',{appFilter:'5'});
  assert.equal(filter,apps[5]);
  click('applicationComparisonRows',{appAnalysis:'5'});
+ assert.match(elements.applicationAnalysisBody.innerHTML,/<h2>辅助统计与快速分析<\/h2>[^]*sandbox="allow-scripts"/);
+ assert.match(statistics,/共同执行[^]*同次差值[^]*排除帧数/);
+ const summary=elements.applicationAnalysisBody.innerHTML.split('辅助统计与快速分析')[0];
+ assert.match(summary,/<section class="op-summary op-core"><div class="op-core-heading"><h2>应用总结<\/h2>/);
+ assert.match(summary,/目标 10 帧.*基线 9 帧.*差值 .*\+1/);
+ assert.match(summary,/<h3><strong>1<\/strong><span>&lt;em&gt;布局/);
+ assert.match(summary,/class="op-reading"[^]*保存的证据[^]*<details class="op-support"><summary>查看相关操作与反例/);
+ assert.doesNotMatch(summary,/data-operation-priority|app-counts/);
  assert.match(elements.applicationAnalysisBody.innerHTML,/&lt;em&gt;布局/);
  assert.match(elements.applicationAnalysisBody.innerHTML,/用例5 · 操作5/);
  assert.match(elements.applicationAnalysisBody.innerHTML,/反例与限制 · .*用例4 · 操作4/);
@@ -39,6 +48,17 @@ test('应用表按稳定 ID 下钻并返回，跨页保留过滤范围和引用'
  assert.equal(elements.applicationAnalysisDialog.open,false);
  actions.operationAnalysisDialogclose();
  assert.equal(elements.applicationAnalysisDialog.open,true);
+ delete apps[0].application_summary;
+ apps[0].operations[0].summarized=true;
+ operations[0].operation_evidence={operation_summary:{overview:{text:'<操作结论>'}}};
+ context.initApplicationComparison(operations,false,a=>filter=a,op=>opened=op,elements.operationAnalysisDialog,showStatistics);
+ click('applicationComparisonRows',{appAnalysis:'0'});
+ assert.doesNotMatch(statistics,/基线|同次差值/);
+ const single=elements.applicationAnalysisBody.innerHTML.split('辅助统计与快速分析')[0];
+ assert.match(single,/本版丢帧 10 帧[^]*<h3><strong>1<\/strong>[^]*用例0 · 操作0[^]*&lt;操作结论&gt;/);
+ assert.equal(single.match(/用例0 · 操作0/g).length,1);
+ assert.match(single,/丢帧 10 帧，居首/);
+ assert.doesNotMatch(single,/基线|差值|查看相关操作/);
 });
 const showPageCode=code.slice(code.indexOf('  function showPage('),code.indexOf('  tabs.forEach(t => t.addEventListener'))+
  code.slice(code.indexOf('  const scopedFrameKey='),code.indexOf('  const frameInvestigationKey='));
@@ -1112,6 +1132,7 @@ if(process.argv.includes('--chrome')){
     const browser=await chromium.launch({headless:true,chromiumSandbox:true,channel:'chrome'});
     try{
       const page=await browser.newPage({colorScheme:'dark'});
+      page.on('pageerror',error=>{throw error;});
       await page.route('https://report.test/fixture',route=>route.fulfill({contentType:'text/html',
         body:'<table><tbody id="operationComparisonRows"></tbody></table>'+
         '<div id="operationComparisonPager"></div><dialog id="operationAnalysisDialog">'+
@@ -1134,7 +1155,7 @@ if(process.argv.includes('--chrome')){
       await page.addScriptTag({content:`const REPORT_DATA={report_layout:{has_baseline:true},
         overview:{operation_comparison:{rows:[${JSON.stringify(reportRow)}]}}};
         const ov=REPORT_DATA.overview;let operationSummaryReturn=null;
-        ${helpers}${functionCode}initOperationComparison();`});
+        ${helpers}${showPageCode}${functionCode}initOperationComparison();`});
       await page.locator('[data-operation-analysis]').click();
       const projected=await page.evaluate(()=>{
         const html=document.getElementById('operationAnalysisAnswer').srcdoc;
@@ -1147,13 +1168,52 @@ if(process.argv.includes('--chrome')){
         '相差 +2.000 秒。时长按原始操作区间起止计算，包含分段录制间隙。同阶段仅在表列区间内核实。']);
       assert(!projected.titles.includes('查看对照明细'));
       console.log('ranked drawer keeps the execution comparison rows');
+      const appPage=await browser.newPage();
+      await appPage.route('https://report.test/app',route=>route.fulfill({contentType:'text/html',
+        body:'<table><tbody id="applicationComparisonRows"></tbody><tbody id="operationComparisonRows"></tbody></table>'+
+        '<div id="applicationComparisonPager"></div><div id="operationComparisonPager"></div>'+
+        '<dialog id="applicationAnalysisDialog"><h2 id="applicationAnalysisTitle"></h2><button id="applicationAnalysisClose"></button>'+
+        '<div id="applicationAnalysisBody"></div></dialog><dialog id="operationAnalysisDialog">'+
+        '<button id="operationAnalysisClose"></button><h2 id="operationAnalysisTitle"></h2><iframe id="operationAnalysisAnswer"></iframe></dialog>'}));
+      await appPage.goto('https://report.test/app');
+      const ledger=(kind,ids)=>'<table data-frame-ledger="'+kind+'" data-observations="'+ids+'"><thead></thead></table>';
+      const op={...rows[1],operation_id:'one',operation_statistics:{html:
+        '<details><summary>测试任务执行与对照覆盖</summary>原始执行标识</details>'+
+        '<details><summary>预分析根因统计</summary>'+ledger('regression','t t')+ledger('target','t')+ledger('baseline','b')+'</details>'},
+        operation_evidence:{details_html:'<details><summary>执行对照明细</summary>目标绘制阶段</details>'}};
+      const partial={...rows[2],operation_id:'partial',operation_statistics:{html:
+        '<details><summary>执行对照明细</summary>其他应用明细</details>'}};
+      const card=(frame_key,vsync_id)=>({...rows[1],frame_key,target:{vsync_id},baseline:{vsync_id:42},
+        baseline_match:{matched:true},display_execution_id:'1.1.1.1'});
+      const data={report_layout:{has_baseline:true},frame:{items:[card('t',41)],baseline_items:[card('b',42)]},
+        overview:{version_comparison:{target_frame_count:2},operation_comparison:{rows:[op,partial]},
+          application_comparison:{rows:[{app_name:'App',target_count:2,baseline_count:1,operations:[
+            {operation_id:'one',target_count:1,baseline_count:1,whole_operation:true},
+            {operation_id:'partial',target_count:1,baseline_count:0,whole_operation:false}]}]}}};
+      await appPage.addScriptTag({content:`const REPORT_DATA=${JSON.stringify(data)},frame=REPORT_DATA.frame,targetItems=frame.items,
+        ov=REPORT_DATA.overview;let operationSummaryReturn=null;
+        const framePairAttribution=()=>({status:'measured',target_duration_us:98000,baseline_duration_us:73000,duration_us:25000});
+        const frameAttributionRows=()=>[{levels:['高负载','测量'],impact_us:30000}],displayedFrameRows=frameAttributionRows,hasFrameMatch=()=>true;
+        ${helpers}${showPageCode}${code.slice(code.indexOf('  function frameRootStatistics('),code.indexOf('function frameInformation('))}
+        ${functionCode}initOperationComparison();`});
+      await appPage.locator('[data-app-analysis]').click();
+      const stats=appPage.frameLocator('#applicationStatistics');
+      await stats.locator('table[data-frame-ledger]').first().waitFor({state:'attached'});
+      assert.deepEqual(await stats.locator('table[data-frame-ledger]').evaluateAll(nodes=>nodes.map(t=>t.dataset.frameLedger)),
+        ['regression','target','baseline']);
+      assert.deepEqual(await stats.locator('h4').allTextContents(),
+        ['目标比基线劣化统计 · 1 帧','目标丢帧单帧根因统计 · 1 帧','基线丢帧单帧根因统计 · 1 帧']);
+      const content=await stats.locator('body').textContent();
+      assert.match(content,/原始执行标识[^]*目标绘制阶段[^]*未计入目标 1 帧[^]*差异统计[^]*41 → 42[^]*\+25.000/);
+      assert.doesNotMatch(content,/其他应用明细/);
+      await appPage.close();
 
       await page.evaluate(()=>{
         document.getElementById('operationAnalysisDialog').close();
         const row=REPORT_DATA.overview.operation_comparison.rows[0];
         row.operation_evidence.operation_summary={
           overview:{text:'深查后的结论'},
-          items:[{text:'布局耗时存在差异。',causality:'帧级因果未证实'}],
+          items:[{text:'布局耗时存在差异。',priority:'P1',causality:'帧级因果未证实'}],
           last_attempt:{phase:'revised',status:'succeeded',investigation:{with_structured_evidence:1}}
         };
         row.agent_analysis={frame_comparisons:[{
@@ -1177,7 +1237,7 @@ if(process.argv.includes('--chrome')){
           text:drawer.body.textContent
         };
       });
-      assert.deepEqual(revised.headings,['总结','辅助统计与快速分析','Codrax Agent 深入调查']);
+      assert.deepEqual(revised.headings,['操作小结','辅助统计与快速分析','Codrax Agent 深入调查']);
       assert.equal(revised.finding,'P1 布局耗时存在差异。');
       assert.deepEqual(revised.cells,['1.1.1.1','5 / 2','相差 +2.000 秒。含录制间隙。']);
       assert(revised.titles.includes('执行对照明细'));

@@ -3449,7 +3449,7 @@ async function loadIssues(more=false){
     if(select.options.length===1)for(const value of values)select.append(new Option(value,value));
   }
   if(!more)list.replaceChildren();
-  if(!more&&!data.items.length)list.append(node('p','暂无符合条件的问题。可在在线报告的帧卡上点击「反馈此帧」。','issue-meta'));
+  if(!more&&!data.items.length)list.append(node('p','暂无符合条件的问题。可在在线报告的帧卡上点击「反馈此帧问题」。','issue-meta'));
   for(const issue of data.items)list.append(issueCard(issue,data.states));
   issueCursor=data.next_cursor;
   next.hidden=!issueCursor;

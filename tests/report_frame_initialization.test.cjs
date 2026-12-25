@@ -260,7 +260,7 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
   assert.match(baselineDetail,/data-frame-thumbnail="0" aria-expanded="false"/);
   assert.doesNotMatch(baselineDetail,/<svg/);
   pagination.next.listeners.click();
-  assert.equal(nodes.get('frameList').innerHTML.includes('反馈此帧'),sandboxed);
+  assert.equal(nodes.get('frameList').innerHTML.includes('反馈此帧问题'),sandboxed);
   if(sandboxed){
     await nodes.get('frameList').listeners.click({target:{closest:s=>s==='[data-feedback-card]'?{dataset:{feedbackCard:'1'}}:null}});
     const message=messages.at(-1);

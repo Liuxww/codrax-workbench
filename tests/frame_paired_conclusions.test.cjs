@@ -154,14 +154,14 @@ assert.equal(ctx.displayedFrameRows({target:unpaired})[0].comparison_tables[0].r
 assert.doesNotMatch(ctx.frameAttributionRows(unpaired)[0].root_cause,/新增|增加/);
 const insufficient={status:'执行证据不足，仅对比已对齐阶段',detail:'执行详情'};
 assert.equal(ctx.frameCard({...item,execution_check:insufficient},0),html);
+const observation={status:'执行观测差异',detail:'执行 2 · 帧间隔有差异'};
+assert.equal(ctx.frameCard({...item,execution_check:observation},0),html,'帧卡不显示执行观测差异提示');
 const startup={status:'启动类型不同，仅对比已对齐阶段',detail:'冷启动与热启动'};
 const startupHtml=ctx.frameCard({...item,execution_check:startup},0);
 assert(startupHtml.includes(startup.status)&&startupHtml.includes(startup.detail));
 const build=ctx.frameCard({...item,target:{analysis_results:[{
   root_cause_id:'harmony_custom_build',root_cause:'构建 ToolBoxPanelViewV3 组件高负载',
   evidence:'BuildItem 影响时长 7.65 ms'}]}},0);
-const observation={status:'执行观测差异',detail:'执行 2 · 帧间隔有差异'};
-assert.equal(ctx.frameCard({...item,execution_check:observation},0),html,'帧卡不显示执行观测差异提示');
 assert(build.includes('>构建 ToolBoxPanelViewV3 组件高负载</div>'));
 assert(build.includes('BuildItem 影响时长 7.65 ms'));
 const sleep={root_cause:'被 PartnerBystande 阻塞，优先级反转',root_cause_id:'sleep_dependency',evidence:'影响 103.45 ms'};
