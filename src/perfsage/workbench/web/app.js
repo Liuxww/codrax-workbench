@@ -1322,53 +1322,92 @@ function walkPet(pet,from) {
     to={x:room.width*(from.x<room.width/2 ? .74 : .26),y:home.y};
   }
   const legs=petRoute(from,to,pet.clientWidth/2+6,dog ? 48 : 40);
+  walkRoute(pet,legs,to,3000+Math.random()*3000,()=>walkPet(pet,to));
+}
+
+function walkRoute(actor,legs,to,pause,done) {
   const position=p=>'translate('+p.x+'px,'+p.y+'px)';
   function advance() {
     const leg=legs.shift();
-    pet.classList.toggle('walking',!!leg);
-    if(leg) pet.dataset.direction=leg.to.x===leg.from.x
+    actor.classList.toggle('walking',!!leg);
+    if(leg) actor.dataset.direction=leg.to.x===leg.from.x
       ? (leg.to.y>leg.from.y?'down':'up') : (leg.to.x>leg.from.x?'right':'left');
     const frames=leg ? [position(leg.from),position(leg.to)] : [position(to),position(to)];
-    const motion=pet.animate({transform:frames},{duration:leg ? leg.duration : 3000+Math.random()*3000,fill:'forwards'});
+    const motion=actor.animate({transform:frames},{duration:leg ? leg.duration : pause,fill:'forwards'});
     motion.onfinish=()=>{
       motion.cancel();
       if(leg) advance();
-      else walkPet(pet,to);
+      else done();
     };
   }
   advance();
 }
 
+// A visual round trip only. Read the current desks once per trip, without polling.
+async function routeCourier(actor,toWork) {
+  const pick=items=>items[Math.floor(Math.random()*items.length)];
+  const roles=['office','operation','version'].filter(role=>
+    role!==actor.dataset.role && $('studio-'+role).getAttribute('class')!=='absent');
+  const role=pick(roles);
+  const origin=$('studio-'+role).parentElement;
+  const eligible='.slot-item:is(.slot-idle,.slot-busy):not(.slot-dispatch-paused,.slot-discovered)';
+  const slots=Array.from($('codrax-slots').children);
+  const desks=toWork ? slots.filter(row=>row.matches(eligible)) : [];
+  // Favor nearby deliveries on long floors, but allow trips to every active row.
+  const nearby=desks.length && Math.random()<.65;
+  const target=desks.length ? pick(nearby ? desks.filter(row=>row.offsetTop===desks[0].offsetTop) : desks)
+    : $('studio-main').parentElement;
+  const targetIndex=slots.indexOf(target);
+  const room=actor.parentElement.getBoundingClientRect();
+  const seat=origin.getBoundingClientRect(),desk=target.getBoundingClientRect();
+  const start={x:seat.left+seat.width/2-room.left,y:seat.top-room.top+seat.height*.48};
+  const aisle={x:start.x,y:seat.top-room.top-3};
+  const end={x:desk.left+desk.width/2-room.left,y:desks.length ? desk.top-room.top-3
+    : target.parentElement.getBoundingClientRect().bottom-room.top+actor.clientHeight-9};
+  const speed=116;
+  const legs=petRoute(start,aisle,start.x,speed);
+  legs.push(...petRoute(aisle,end,desks.length ? actor.clientWidth/2+6 : end.x,speed));
+  const back=legs.slice().reverse().map(({from,to,duration})=>({from:to,to:from,duration}));
+  actor.dataset.role=role;
+  origin.classList.add('in-transit');
+  actor.classList.toggle('trace',!!desks.length);
+  const walk=(path,point,wait)=>new Promise(resolve=>walkRoute(actor,path,point,wait,resolve));
+  await walk(legs,end,120);
+  // A status refresh can replace the row while the messenger is on the way.
+  const recipient=$('codrax-slots').children[targetIndex];
+  const accepted=!desks.length || (recipient?.slotId===target.slotId && recipient?.matches(eligible));
+  actor.classList.toggle('handing-off',accepted);
+  await walk([],end,850);
+  actor.classList.remove('handing-off','trace');
+  actor.classList.toggle('returning',accepted);
+  await walk(back,start,180);
+  origin.classList.remove('in-transit');
+  actor.classList.remove('returning');
+  actor.classList.add('resting');
+  await walk([],start,1600+Math.random()*2300);
+  actor.classList.remove('resting');
+  routeCourier(actor,!desks.length);
+}
+
 if(typeof ResizeObserver!=='undefined') {
-  const pets=[$('studio-cat'),$('studio-dog')];
+  const pets=[$('studio-cat'),$('studio-dog')],courier=$('studio-courier');
   // Discard old coordinates when a row wraps, details expand or a zone disappears.
-  function resetPetRoutes() {
-    for(const pet of pets) {
-      for(const motion of pet.getAnimations()) motion.cancel();
-      pet.classList.remove('walking');
-      if(!document.hidden && pet.clientWidth && getComputedStyle(pet).getPropertyValue('--walkway')) walkPet(pet);
+  function resetRoutes() {
+    for(const actor of [...pets,courier]) {
+      for(const motion of actor.getAnimations()) motion.cancel();
+      actor.classList.remove('walking');
     }
+    if(courier.dataset.role) $('studio-'+courier.dataset.role).parentElement.classList.remove('in-transit');
+    delete courier.dataset.role;
+    courier.classList.remove('handing-off','trace','returning','resting');
+    if(document.hidden || !courier.clientWidth) return;
+    for(const pet of pets) walkPet(pet);
+    routeCourier(courier,Math.random()<.5);
   }
-  const layout=new ResizeObserver(resetPetRoutes);
-  for(const area of [pets[0].parentElement,$('studio-orders').parentElement,$('studio-work'),$('codrax-slots'),$('rest-slots')]) layout.observe(area);
-  document.addEventListener('visibilitychange',resetPetRoutes);
+  const layout=new ResizeObserver(resetRoutes);
+  for(const area of [courier,pets[0].parentElement,$('studio-orders').parentElement,$('studio-work'),$('codrax-slots'),$('rest-slots')]) layout.observe(area);
+  document.addEventListener('visibilitychange',resetRoutes);
 }
-function routeCourier(event) {
-  if(event.animationName!=='trace-trip' || document.hidden) return;
-  const route=$('studio-route').getBoundingClientRect();
-  const desks=$('codrax-slots').children;
-  // Only the first row borders the delivery aisle.
-  const stops=[];
-  for(const desk of desks) {
-    const rect=desk.getBoundingClientRect();
-    if(desk.offsetTop!==desks[0].offsetTop) break;
-    if(!desk.matches(':is(.slot-idle,.slot-busy):not(.slot-dispatch-paused)')) continue;
-    stops.push(rect.left+rect.width/2-route.left);
-  }
-  event.currentTarget.style.setProperty('--dock',stops.length?stops[Math.floor(Math.random()*stops.length)]/route.width*100+'%':'calc(100% + 56px)');
-}
-$('studio-courier').addEventListener('animationstart',routeCourier);
-$('studio-courier').addEventListener('animationiteration',routeCourier);
 function studioLighting(hour) {
   const phase=hour<6 || hour>=20?'night':hour<8?'dawn':hour<17?'day':'dusk';
   $('studio').setAttribute('data-light',phase);
@@ -1514,7 +1553,7 @@ function studioSlot(slot,generation,expanded,inRest) {
   const display=inRest?'closed':paused && slot.status==='idle'?'vacant':visual;
   const label={busy:paused?'收尾中 · 停接':'正在运行',idle:'空闲',vacant:'休息中',closed:'已关闭',disabled:'未启用',unavailable:'不可用'}[display] || '状态未知';
   const status=independent?'已发现，未接入分析 · '+label:visual==='busy'?'分析运行占用':label;
-  const row=node('div',undefined,'slot-item slot-'+display+(paused?' slot-dispatch-paused':''));
+  const row=node('div',undefined,'slot-item slot-'+display+(paused?' slot-dispatch-paused':'')+(independent?' slot-discovered':''));
   row.title=slot.name+'：'+status+(paused?' · 已停止接收新调查':'')+' · 点击查看详情';
   row.setAttribute('aria-label',row.title);
   const desk=node('button',undefined,'slot-desk');

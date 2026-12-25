@@ -101,14 +101,37 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 .studio-hall:after{content:"";position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 0 3px var(--beamwood),inset 0 0 0 5px var(--slate),inset 0 0 0 13px #4048661a}
 .studio-rail{position:relative;grid-column:1/-1;clear:both;height:19px;background:repeating-linear-gradient(90deg,var(--slate) 0 2px,var(--beamwood) 2px 13px,var(--slate) 13px 15px,transparent 15px 23%),linear-gradient(var(--slate) 3px,#e3e7ff 3px 6px,var(--beamwood) 6px 14px,var(--slate) 14px);display:flex;justify-content:space-between;align-items:end;padding:0 9px 8px}
 .studio-rail svg{width:clamp(30px,4cqw,56px);shape-rendering:crispEdges}
-.studio-team{grid-column:1/-1;--eyes:#85f5df}
-#studio-office{--shell:#c3a3f9;--headset:1}
+.studio-team,#studio-courier{--eyes:#85f5df}
+#studio-office,#studio-courier[data-role=office]{--shell:#c3a3f9;--headset:1}
 #studio-main{--shell:#84daf3;--antenna:1}
-#studio-operation{--shell:#f5ae55;--hat:1}
-#studio-version{--shell:#8fe2ba;--ears:1}
-.studio-roles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:73%;margin:-12% 0 12px 1.5%;gap:3px;text-align:center;position:relative;line-height:1.5}
-.studio-roles>div{background:#fff;padding:4px 2px;border-radius:4px;box-shadow:0 2px var(--beamwood);font-size:12px}
-.studio-roles span,.studio-roles small{display:block;color:#526072;font-size:11px}
+#studio-operation,#studio-courier[data-role=operation]{--shell:#f5ae55;--hat:1}
+#studio-version,#studio-courier[data-role=version]{--shell:#8fe2ba;--ears:1}
+.studio-roles{position:relative;margin:-9% 3% 16px;text-align:center;line-height:1.5;container-type:inline-size}
+.studio-management{display:flex;align-items:center;justify-content:space-between;margin:0 8% 0 3%}
+.studio-director{display:flex;align-items:center;gap:4%;width:61%}
+.studio-director svg{width:min(49%,226px)}
+.studio-inspectors{display:flex;align-items:end;justify-content:space-around;width:min(38%,240px)}
+.studio-inspectors>div{width:46%}
+.studio-inspectors svg{display:block;margin:auto;width:94%;max-width:84px;shape-rendering:crispEdges}
+.studio-inspectors span{display:block;width:fit-content;margin:auto;border:2px solid #36445a;padding:0 7px;border-radius:3px;background:#defff7;color:#16504e;font-size:11px;font-weight:700;box-shadow:0 2px #49537344}
+.inspector-claude span{background:#fff0ce;color:#814122}
+.inspector-head{transform-origin:22px 27px}
+@container(max-width:535px){
+  .studio-management{margin:0}
+  .studio-director{flex-direction:column;width:46%;gap:3px}
+  .studio-director svg,.studio-management .studio-director .role-card{width:100%}
+  .studio-inspectors{width:53%;padding-top:14px}
+  .studio-inspectors span{padding-inline:3px}
+}
+.studio-director .role-card{width:min(47%,184px);border:2px solid var(--slate);box-shadow:0 3px #35354b38;padding:0 0 5px}
+.studio-director strong{display:block;background:var(--plate);color:#ffe0a1;letter-spacing:1px;padding:3px;margin-bottom:4px}
+.studio-director strong:before{content:"★";margin-right:6px}
+.studio-staff{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:min(100%,calc(var(--station,155px) * 3.6));margin:var(--transfer-gap,16px) auto 0;gap:5%}
+.role-card{background:#fff;padding:4px 2px;border-radius:4px;box-shadow:0 2px var(--beamwood);font-size:12px}
+.studio-staff .role-card{margin-top:3px}
+.studio-team.in-transit{--seated:0}
+.studio-team.in-transit .working{--activity:0;--motion:paused}
+.role-card span,.role-card small{display:block;color:#526072;font-size:11px}
 .studio-roles button{display:block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border:0;color:var(--indigo);margin:auto;padding:2px 4px;font-size:11px}
 .studio-roles button:hover{text-decoration:underline}
 .hat{opacity:var(--hat,0)}.ears{opacity:var(--ears,0)}.antenna{opacity:var(--antenna,0)}.headset{opacity:var(--headset,0)}
@@ -149,21 +172,30 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 #studio-work{width:100%;justify-content:center}
 #studio-work h3,#studio-rest h3{font-size:12px;letter-spacing:1px;background:var(--plate);border:2px solid var(--slate);box-shadow:0 2px #4e577433;color:#fff;line-height:20px;padding:1px 14px}
 #studio-work h3:before,#studio-rest h3:before{content:"◆";font-size:9px;margin-right:7px;color:#b9c8ff}
-#studio-route{display:none;pointer-events:none;overflow:hidden;position:relative;width:100%;height:clamp(78px,7.6cqw,98px)}
-#studio-courier{width:100%;position:absolute;inset:0;transform:translateX(100%)}
-#studio-courier svg{display:block;height:100%;width:auto;shape-rendering:crispEdges;--shell:#8695ff;--eyes:#82ffe2;--hat:1}
-.delivery-spark{opacity:0}
+#studio-courier{display:none;position:absolute;pointer-events:none;top:0;left:0;width:clamp(48px,4.8cqw,60px);translate:-50% -96%;z-index:3}
+#studio-courier svg{display:block;width:100%;overflow:visible;shape-rendering:crispEdges}
+#studio-courier:not([data-role]),#studio-courier.resting{visibility:hidden}
+#studio-courier.walking[data-direction=left] .courier-body>use{transform:translateX(-3px)}
+#studio-courier.walking[data-direction=right] .courier-body>use{transform:translateX(3px)}
+#studio-courier.trace{--pass-y:28px}
+.courier-back,.delivery-spark,.file-seal,#studio-courier:not(.trace) .trace-label{display:none}
+#studio-courier[data-direction=up].walking .courier-back,#studio-courier.returning .file-seal{display:inline}
+#studio-courier:not(.trace) .folder-cover{fill:#839cff;stroke:#344372}
+#studio-courier.returning .folder-cover{fill:#42b69d;stroke:#265c5a}
 @media(prefers-reduced-motion:no-preference){
   #studio:has(#studio-motion:checked){
     --walkway:clamp(61px,5cqw + 12px,76px);
-    --aisle-gap:22px;
+    --aisle-gap:30px;
+    --transfer-gap:clamp(76px,7.5cqw,96px);
     .studio-pet{top:0;left:0;margin:0}
     .studio-rear{padding-left:var(--walkway)}
     .studio-room{margin-left:calc(-1 * var(--walkway));width:calc(100% + var(--walkway))}
     .aisle-books{transform-origin:0 14px;transform:scaleY(.2)}
     .aisle-pot{display:none}
     .aisle-sill{display:inline}
-    #codrax-slots,#rest-slots{padding-left:var(--walkway);padding-top:44px;row-gap:44px}
+    #codrax-slots,#rest-slots{padding-left:var(--walkway);padding-top:60px;row-gap:60px}
+    #studio-work{padding-left:var(--walkway)}
+    #studio-work h3{margin-inline:auto}
     #codrax-slots:empty{min-height:68px}
     [data-direction=left] .pet-facing{transform:scaleX(-1)}
     [data-direction=right] .pet-facing{transform:none}
@@ -181,17 +213,21 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
     .walking .cat-body{animation:cat-rest .46s steps(2) infinite alternate}
     .cat-tail{animation:cat-flick 1.4s steps(4) infinite alternate}
     .cat-eyes{animation:cat-blink 4s steps(1) infinite}
-    #studio-work:has(+ #codrax-slots :is(.slot-idle,.slot-busy,.slot-vacant)) #studio-route{display:block}
-    #studio-work:not(:has(+ #codrax-slots :is(.slot-idle,.slot-busy):not(.slot-dispatch-paused))) #studio-courier{display:none}
-    #studio-courier{animation:trace-trip 10s ease-in-out infinite}
-    #studio-courier svg{animation:courier-turn 10s steps(1) infinite}
-    .courier-foot{animation:courier-step .32s steps(3) infinite alternate}
-    .courier-foot+.courier-foot{animation-direction:alternate-reverse}
-    .courier-body{animation:courier-bob .32s steps(2) infinite alternate}
-    .trace-crate{animation:trace-drop 10s ease-in-out infinite}
-    .delivery-spark{animation:trace-flash 10s steps(3) infinite}
+    #studio-courier{display:block}
+    .inspector-gpt .inspector-head{animation:inspect-notes 5s steps(3) infinite}
+    .inspector-pen{animation:take-notes 5s steps(3) infinite}
+    .inspector-lens{animation:inspect-lens 6s steps(4) infinite}
+    .inspector-claude .inspector-head{animation:inspect-notes 6s steps(3) -2s infinite}
+    .walking .courier-foot{animation:courier-step .32s steps(3) infinite alternate}
+    .walking .courier-foot+.courier-foot{animation-direction:alternate-reverse}
+    .walking .courier-body{animation:courier-bob .32s steps(2) infinite alternate}
+    .handing-off .courier-file{animation:pass-file .8s ease-in-out forwards}
+    .handing-off .delivery-spark{display:inline;animation:trace-flash .8s steps(3) forwards}
   }
 }
+@keyframes inspect-notes{0%,25%,74%,100%{transform:none}34%,65%{transform:translateY(2px) rotate(6deg)}}
+@keyframes take-notes{0%,30%,45%,57%,70%,100%{transform:none}39%,51%,63%{transform:translate(4px,-2px)}}
+@keyframes inspect-lens{0%,22%,84%,100%{transform:translate(-2px,6px)}38%,62%{transform:translate(7px,-2px)}}
 @keyframes pet-step{from{transform:translateX(-2px)}to{transform:translateX(2px)}}
 @keyframes pet-lift{to{transform:translateY(-3px)}}
 @keyframes pet-swish{from{transform:rotate(-24deg)}to{transform:rotate(23deg)}}
@@ -200,12 +236,10 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 @keyframes cat-rest{from{transform:translateY(1px)}to{transform:translateY(-1px)}}
 @keyframes cat-flick{to{transform:rotate(32deg)}}
 @keyframes cat-blink{92%{transform:scaleY(.25)}96%{transform:none}}
-@keyframes trace-trip{0%,94%,100%{transform:translateX(calc(100% + 56px))}36%,55%{transform:translateX(var(--dock,50%))}}
-@keyframes courier-turn{0%{transform:translateX(-50%) scaleX(1)}52%,100%{transform:translateX(-50%) scaleX(-1)}}
 @keyframes courier-step{from{transform:translate(-3px,-3px)}50%{transform:translateY(0)}to{transform:translate(3px,0)}}
 @keyframes courier-bob{from{transform:translateY(-1px)}to{transform:translateY(1px)}}
-@keyframes trace-drop{0%,37%{transform:none;opacity:1}44%{opacity:1}48%,100%{transform:translateY(15px);opacity:0}}
-@keyframes trace-flash{0%,44%,55%,100%{opacity:0}48%{opacity:1}}
+@keyframes pass-file{70%{opacity:1}to{transform:translateY(var(--pass-y,-28px));opacity:0}}
+@keyframes trace-flash{0%,40%,100%{opacity:0}65%{opacity:1}}
 #studio-rest{margin:0 14px 13px;background:repeating-linear-gradient(90deg,#ffffff05 0 5px,#0000 5px 10px),#ccd1e7;border:3px solid var(--slate);box-shadow:inset 0 0 0 2px #f7f8fa,0 3px #45526d33;outline:2px dashed #fff;outline-offset:-8px}
 #studio-rest h3{margin-top:-14px}
 #studio-rest h3 a{margin-left:10px;color:#e5ebff;font-size:11px;letter-spacing:0;font-weight:400}
@@ -229,10 +263,7 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 .slot-item .slot-job{background:#4c568b;border:1px solid #a6b1d0;color:#fff}
 .slot-item .slot-job:hover{background:#384176}
 #studio:not(:has(#studio-details:checked)) .slot-item:not(:has(.slot-desk[aria-expanded=true])) :is(.slot-speed,.slot-count,.slot-calls,.slot-state,.slot-job){display:none}
-/* The four rear desks span 428 SVG units. Each workstation or sofa spans 112. */
 #studio[data-density=compact]{--station:clamp(106px,9.5cqw,136px)}
-#studio[data-density=compact] .studio-roles{width:min(97%,calc(var(--station) * 428 / 112));margin-inline:auto}
-#studio[data-density=compact] .rear-planters{display:none}
 #studio[data-density=compact] .slot-item{flex-basis:var(--station)}
 #studio[data-density=compact] .slot-grid{column-gap:1.5%}
 #studio[data-density=compact] .slot-item :is(strong,.slot-dispatch){font-size:11px;padding-inline:4px}
@@ -286,6 +317,7 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
   #studio[data-density=compact] #studio-work{width:calc(100% - var(--side));margin:0}
   #studio-work h3{width:fit-content;margin:auto}
   #studio[data-density=compact] #codrax-slots{display:block;text-align:center;padding:9px 10px 23px;font-size:0}
+  #studio[data-density=compact]:has(#studio-motion:checked) #codrax-slots{padding-top:var(--aisle-gap,9px)}
   #studio[data-density=compact] #codrax-slots .slot-item{display:inline-flex;vertical-align:top;width:var(--station);margin:var(--aisle-gap,8px) .55%}
   #studio[data-density=compact] #studio-rest{clear:both}
 }
@@ -293,8 +325,9 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
   .studio-hall{display:flex;flex-direction:column;align-items:stretch}
 }
 @container(max-width:560px){
-  .studio-roles{width:97%}
-  .studio-roles>div{font-size:11px}
+  .studio-staff{gap:2%}
+  .studio-director .role-card button{padding-inline:2px}
+  .role-card{font-size:11px}
   .studio-head{gap:5px;padding:7px 10px}
   .slot-item{flex-basis:clamp(115px,32%,155px)}
   #studio .slot-item :is(strong,.slot-dispatch){padding-inline:4px;font-size:11px}
