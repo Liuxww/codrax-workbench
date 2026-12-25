@@ -42,7 +42,14 @@
       <div class="metric-label">未匹配</div>
       <div class="metric-value">{{ unmatched_count }}</div>
       <div class="metric-footnote">{{ "%.1f%%"|format(unmatched_count / target_count * 100 if target_count else 0) }}</div>
-    </article>{% endif %}
+    </article>
+    {% for state, label in [('matched', '已匹配目标'), ('unmatched', '未匹配')] %}
+    <article class="metric-card" data-baseline-match="{{ state }}" hidden>
+      <div class="metric-label">{{ label }}</div>
+      <div class="metric-value"></div>
+      <div class="metric-footnote"></div>
+    </article>
+    {% endfor %}{% endif %}
   </section>
 
   <section class="panel filters-panel">

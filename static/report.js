@@ -1929,6 +1929,22 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const label=document.getElementById('frameViewCountLabel'),count=document.getElementById('frameViewCount');
     if(label)label.textContent=baseline?'可展示 UI 基线帧':'可展示 UI 目标帧';
     if(count)count.textContent=baseline&&!frame.baseline_items_available?'不可用':items.length;
+    const counts={matched:0,unmatched:0};
+    if(baseline){
+      for(const item of items){
+        if(hasFrameMatch(item))counts.matched+=item.frame_count??1;
+        else if(!item.baseline_match?.not_applicable)counts.unmatched+=item.frame_count??1;
+      }
+    }
+    const total=counts.matched+counts.unmatched;
+    const available=frame.baseline_items_available&&(!items.length||total>0);
+    document.querySelectorAll('[data-baseline-match]').forEach(card=>{
+      card.hidden=!baseline;
+      if(!baseline)return;
+      const value=counts[card.dataset.baselineMatch];
+      card.querySelector('.metric-value').textContent=available?value:'不可用';
+      card.querySelector('.metric-footnote').textContent=available?(total?value/total*100:0).toFixed(1)+'%':'';
+    });
     const observed=document.getElementById('frameObservedCount');
     if(observed)observed.hidden=baseline;
     if(evidenceCount)evidenceCount.textContent=items.filter(i=>i.trace_evidence).length;

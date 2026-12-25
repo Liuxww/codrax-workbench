@@ -45,6 +45,10 @@ async function main(){
   try{
     const page=await browser.newPage({viewport:{width:1180,height:850}});
     const count=async n=>assert.equal(await page.locator('#frameResultCount').textContent(),String(n));
+    const matchMetrics=async expected=>{
+      const cards=page.locator('#page-frame .metric-card:visible');
+      assert.deepEqual((await cards.allInnerTexts()).slice(1).map(text=>text.trim().split(/\s+/)),expected);
+    };
     const picker=id=>page.locator('.frame-filter-picker').filter({has:page.locator('#'+id)});
     const selection=id=>page.locator('#'+id+'Selection').textContent();
     const open=async id=>{
@@ -65,14 +69,28 @@ async function main(){
     await load(true,items,[reversed]);
     await page.locator('#frViewSide').selectOption('baseline');
     await count(1);
+    await matchMetrics([['已匹配目标','1','100.0%'],['未匹配','0','0.0%']]);
     const panels=page.locator('#frameList .version-panel');
     assert.match(await panels.first().innerText(),/基线版本/);
     assert.match(await panels.last().innerText(),/目标版本[\s\S]*目标未丢帧/);
     assert.match(await page.locator('#frameList').innerText(),/基线 − 目标[\s\S]*\+20\.000 ms/);
     await page.locator('#frViewSide').selectOption('target');
+    await matchMetrics([['已匹配基线','3','75.0%'],['未匹配','1','25.0%']]);
     assert.doesNotMatch(await page.locator('#frameList').innerText(),/基线 − 目标/);
 
+    const reference={...reversed,frame_key:'reference',baseline_match:{reference_only:true}};
+    const unmatched={...reversed,frame_key:'unmatched',baseline:null,baseline_match:{matched:false},frame_count:4};
+    await load(true,items,[reversed,reference,unmatched]);
+    await page.locator('#frViewSide').selectOption('baseline');
+    await count(6);
+    await matchMetrics([['已匹配目标','2','33.3%'],['未匹配','4','66.7%']]);
+    await load(true,items,[]);
+    await page.locator('#frViewSide').selectOption('baseline');
+    await matchMetrics([['已匹配目标','0','0.0%'],['未匹配','0','0.0%']]);
     await load(true);
+    await page.locator('#frViewSide').selectOption('baseline');
+    await matchMetrics([['已匹配目标','不可用'],['未匹配','不可用']]);
+    await page.locator('#frViewSide').selectOption('target');
     await count(4);
     assert.equal(await picker('frFilterRadarType').count(),0);
     await check(await open('frFilterAtomicOperation'),longOperation);
@@ -248,6 +266,7 @@ async function main(){
 
     await page.setViewportSize({width:390,height:844});
     await load(false);
+    await matchMetrics([]);
     assert.equal(await picker('frFilterMatchStatus').count(),0);
     assert.equal(await metric.locator('option').count(),1);
     assert(await max.evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
