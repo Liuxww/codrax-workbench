@@ -413,8 +413,6 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         if(top&&!leadListed)overview=`${opLink(lead.i)} ${top}。`;
         if(!items.length&&roots[0]?.target_frames)overview+=`预分析中，${esc(roots[0].title)} 涉及目标侧 ${roots[0].target_frames} 帧。`;
       }
-      const balance=a.balance;
-      const differences=balance?`<p>已对账的目标丢帧中，基线正常 ${balance.normal} 帧，基线也丢帧 ${balance.jank} 帧，未匹配 ${balance.unmatched} 帧，排除或状态未知 ${balance.excluded} 帧。</p><p class="muted">参考对应和未匹配帧不能单独证明性能变化。</p>`:'';
       const warnings=[!a.coverage_complete?'部分丢帧未关联到操作。':'',a.inferred?'包含推断的应用归属。':'',
         !ov.application_comparison.count_comparison_available?'仅统计已分析范围。':'',
         links.some(l=>!l.whole_operation)?'跨应用操作仅统计本应用帧，链接打开完整操作。':'',
@@ -437,7 +435,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         ${details.length?table(['用例 · 操作','目标丢帧',...(hasBaseline?['基线丢帧','原始差值','共同执行','同次差值','排除帧数']:[]),'分析'],details):''}`;
       const retained=roots.length?'<p class="muted">仅统计已保存的操作根因，同一帧可能涉及多项，累计影响可重叠。</p>'+
           table(['根因','涉及操作','目标帧数','目标影响 (ms)',...(hasBaseline?['基线帧数','基线影响 (ms)']:[])],rootRows):'';
-      showStatistics(a,ranked,operation,coverage,retained,differences,openLink);
+      showStatistics(a,ranked,operation,coverage,retained,openLink);
       dialog.showModal();
       content.scrollTop=0;
     }
@@ -518,13 +516,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const countsSlot=/<!-- operation-summary-totals:start -->[\s\S]*?<!-- operation-summary-totals:end -->/;
     const operationSectionTitle=node=>node.querySelector(':scope > summary, :scope > h2, :scope > h3')?.textContent.trim()
       ||(/^(H2|H3|H4)$/.test(node.tagName)?node.textContent.trim():'');
-    function applicationStatistics(app,rows,operation,coverage,retained,balance){
+    function applicationStatistics(app,rows,operation,coverage,retained){
       const coverageTitle=hasBaseline?'测试任务执行与对照覆盖':'测试任务执行覆盖';
       const groups=new Map();
       const cards={target:new Map(),baseline:new Map()};
       const byScope=new Map();
       const extra=['对照帧时长差异','绘帧时序与异常时段','操作绘制分布与阶段','操作时长核对','应用与操作事件核对'];
-      const names=new Set([coverageTitle,'执行对照明细','差异统计','预分析根因统计',...extra]);
+      const names=new Set([coverageTitle,'执行对照明细','预分析根因统计',...extra]);
       for(const link of rows){
         const row=operation(link);
         if(link.whole_operation)byScope.set(scopedFrameKey('',row),{link,target:[],baseline:[]});
@@ -569,30 +567,11 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           groups.get(name).push('<details data-operation-index="'+link.i+'"><summary>'+heading+'</summary>'+body+'</details>');
         };
         const blocks=Array.from(report.querySelectorAll('details')).filter(block=>!block.parentElement.closest('details'));
-        const hasDifferences=blocks.some(block=>operationSectionTitle(block)==='差异统计');
         for(const block of blocks){
           const name=operationSectionTitle(block);
           if(!names.has(name)||name==='预分析根因统计'&&ledger.length)continue;
           block.querySelector(':scope > summary').remove();
           addGroup(name,block.innerHTML);
-        }
-        // Older reports can carry paired frame measurements without a saved difference table.
-        if(hasBaseline&&!hasDifferences){
-          const pairs=[];
-          for(const card of scope.target){
-            if(!samples.regression.has(card.frame_key)||!card.baseline_match?.matched||card.baseline_match.reference_only)continue;
-            const diff=framePairAttribution(card);
-            if(diff?.status!=='measured')continue;
-            const duration=us=>us==null?'—':(us/1000).toFixed(3);
-            const link='<button type="button" data-codrax-side="target" data-codrax-observation="'+esc(card.frame_key)+'">'+
-              esc(card.target.vsync_id+' → '+card.baseline.vsync_id)+'</button>';
-            pairs.push('<tr><td>'+esc(card.display_execution_id||'—')+'</td><td>'+link+'</td><td>'+
-              duration(diff.target_duration_us)+'</td><td>'+duration(diff.baseline_duration_us)+'</td><td>'+
-              (diff.duration_us>0?'+':'')+duration(diff.duration_us)+'</td><td>'+(diff.window_basis_changed?'窗口口径不同':'—')+'</td></tr>');
-          }
-          if(pairs.length)addGroup('差异统计','<table><thead><tr><th>执行 ID</th><th>目标 → 基线 VSync</th>'+
-            '<th>目标帧长 (ms)</th><th>基线帧长 (ms)</th><th>差值 (ms)</th><th>说明</th></tr></thead><tbody>'+
-            pairs.join('')+'</tbody></table>');
         }
       }
       const section=(title,content)=>content?'<details class="app-section"><summary>'+title+'</summary>'+content+'</details>':'';
@@ -617,7 +596,6 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       const tables=section(coverageTitle,coverage+group(coverageTitle))+
         section('执行对照明细',group('执行对照明细'))+
         section('预分析根因统计',roots+section('操作根因汇总',retained+group('预分析根因统计')))+
-        (hasBaseline?section('差异统计',balance+group('差异统计')):'')+
         extra.map(name=>section(name,group(name))).join('');
       return {tables,cards};
     }
@@ -1411,8 +1389,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         });<\/script>`;
       const appDialog=document.getElementById('applicationAnalysisDialog');
       let appFrame,appCards,openLinkedOperation;
-      function showStatistics(app,rows,operation,coverage,retained,balance,openLink){
-        const {tables,cards}=applicationStatistics(app,rows,operation,coverage,retained,balance);
+      function showStatistics(app,rows,operation,coverage,retained,openLink){
+        const {tables,cards}=applicationStatistics(app,rows,operation,coverage,retained);
         appCards=cards;
         openLinkedOperation=openLink;
         appFrame=document.getElementById('applicationStatistics');

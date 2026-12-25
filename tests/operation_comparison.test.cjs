@@ -1183,12 +1183,15 @@ if(process.argv.includes('--chrome')){
         operation_evidence:{details_html:'<details><summary>执行对照明细</summary>目标绘制阶段</details>'}};
       const partial={...rows[2],operation_id:'partial',operation_statistics:{html:
         '<details><summary>执行对照明细</summary>其他应用明细</details>'}};
+      const saved={...rows[3],operation_id:'saved',operation_statistics:{html:extraEvidence}};
       const card=(frame_key,vsync_id)=>({...rows[1],frame_key,target:{vsync_id},baseline:{vsync_id:42},
         baseline_match:{matched:true},display_execution_id:'1.1.1.1'});
       const data={report_layout:{has_baseline:true},frame:{items:[card('t',41)],baseline_items:[card('b',42)]},
-        overview:{version_comparison:{target_frame_count:2},operation_comparison:{rows:[op,partial]},
-          application_comparison:{rows:[{app_name:'App',target_count:2,baseline_count:1,operations:[
+        overview:{version_comparison:{target_frame_count:2},operation_comparison:{rows:[op,partial,saved]},
+          application_comparison:{rows:[{app_name:'App',target_count:2,baseline_count:1,
+            balance:{normal:1,jank:0,unmatched:0,excluded:0},operations:[
             {operation_id:'one',target_count:1,baseline_count:1,whole_operation:true},
+            {operation_id:'saved',target_count:0,baseline_count:0,whole_operation:true},
             {operation_id:'partial',target_count:1,baseline_count:0,whole_operation:false}]}]}}};
       await appPage.addScriptTag({content:`const REPORT_DATA=${JSON.stringify(data)},frame=REPORT_DATA.frame,targetItems=frame.items,
         ov=REPORT_DATA.overview;let operationSummaryReturn=null;
@@ -1204,8 +1207,8 @@ if(process.argv.includes('--chrome')){
       assert.deepEqual(await stats.locator('h4').allTextContents(),
         ['目标比基线劣化统计 · 1 帧','目标丢帧单帧根因统计 · 1 帧','基线丢帧单帧根因统计 · 1 帧']);
       const content=await stats.locator('body').textContent();
-      assert.match(content,/原始执行标识[^]*目标绘制阶段[^]*未计入目标 1 帧[^]*差异统计[^]*41 → 42[^]*\+25.000/);
-      assert.doesNotMatch(content,/其他应用明细/);
+      assert.match(content,/原始执行标识[^]*执行对照明细[^]*目标绘制阶段[^]*预分析根因统计[^]*未计入目标 1 帧[^]*41 → 42/);
+      assert.doesNotMatch(content,/其他应用明细|差异统计|已对账的目标丢帧|traversal|目标 → 基线 VSync|\+25\.000/);
       await appPage.close();
 
       await page.evaluate(()=>{
