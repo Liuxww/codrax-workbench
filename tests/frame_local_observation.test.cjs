@@ -46,6 +46,44 @@ assert.equal(context.frameAttributionRows({frame_attribution:ledger})[0].root_ca
 assert.equal(context.frameAttributionRows(target,false,false,true).length,0);
 target.frame_attribution_difference={...ledger,status:'measured',target_duration_us:40000};
 assert.equal(context.frameAttributionRows(target,true).length,0);
+// Use the ledger's actual microseconds, before rounding percentages or cutting TOP5.
+const unknown={root_cause_id:'unknown_cpu_execution',title:target.frame_local_observation.root_cause,
+  observed_work_ns:20000000,coverage_ratio:0};
+function mixed(impact,known=0,supply=100000-impact-known){
+  return {duration_us:100000,totals_us:{load:impact+known,supply,unresolved:100000-impact-known-supply},
+    breakdown_us:{load:{main:impact,render:known},supply:{frequency_ramp:supply},
+      unresolved:{missing:100000-impact-known-supply}},
+    functions:known?[{role:'render',name:'DrawContent',load_us:known,calls:1}]:[],
+    sparse_work:{main:unknown}};
+}
+const hasUnknown=rows=>rows.some(r=>r.root_cause.includes(unknown.title));
+for(const [impact,known,supply,expected] of [[80000,10000,10000,true],[19999,0,80001,false],
+    [20000,0,80000,true],[19999,80001,0,false],[20000,80000,0,true],
+    [10000,4999,0,true],[10000,5000,0,false],[5000,0,0,true],[4999,0,0,false]]){
+  const frame={frame_attribution:mixed(impact,known,supply)};
+  const qualified=[];
+  const single=context.frameAttributionRows(frame,false,false,false,qualified);
+  assert.equal(hasUnknown(single),expected,JSON.stringify({impact,known,supply}));
+  assert.equal(hasUnknown(qualified),expected);
+  const full=context.frameAttributionRows(frame,false,true);
+  assert.ok(hasUnknown(full));
+  assert.equal(full.reduce((sum,r)=>sum+r.impact_us,0),100000);
+  if(known===80001)assert.deepEqual(Array.from(single,r=>r.share),[8000]);
+  assert.equal(hasUnknown(context.frameAttributionRows(frame,false,false,true)),expected);
+}
+for(const us of [19999,20000]){
+  const legacy={frame_local_observation:target.frame_local_observation,frame_attribution:{
+    duration_us:100000,totals_us:{unresolved:us,supply:100000-us},
+    breakdown_us:{unresolved:{running_unscaled:us},supply:{frequency_ramp:100000-us}}}};
+  assert.equal(hasUnknown(context.frameAttributionRows(legacy)),us===20000);
+  for(const duration_us of [100000,0,-10000]){
+    const supply=duration_us-us;
+    const diff={status:'measured',duration_us,target_duration_us:100000,totals_us:{load:us,supply},
+      breakdown_us:{load:{main:us},supply:{frequency_ramp:30000,other_limit:supply-30000}},
+      load_remainders:{main:{...unknown,delta_us:us,target_us:us,baseline_us:0}}};
+    assert.equal(hasUnknown(context.frameAttributionRows({frame_attribution_difference:diff},true)),us===20000);
+  }
+}
 context.esc=String;
 const pendingStats=context.frameRootStatistics(['a','b'],new Map([['a',{target:{vsync_id:1,frame_attribution:scattered}}],
   ['b',{target:{vsync_id:2,frame_attribution:unexplained}}]]),false);
@@ -91,5 +129,10 @@ const many=context.frameAttributionRows({frame_attribution:{duration_us:50100,
     evidence:'帧头缺失 0.100 ms。'}}});
 assert.equal(many.length,6);
 assert.equal(many[5].root_cause,'Trace 截断');
-assert(source.includes('analysisResultList(results,"差异分析",[],true,summary)'));
+context.analysisResultList=(rows,title,facts,matched,summary)=>({title,matched,summary});
+const difference=context.frameDifferenceAnalysis({target:{},baseline_match:{matched:true},
+  difference_investigation:{status:'partial',explained_ns:2000000,unexplained_ns:1000000}});
+assert.equal(difference.title,'差异分析');
+assert.equal(difference.matched,true);
+assert.match(difference.summary,/已解释 2\.000 ms，剩余 1\.000 ms/);
 console.log('Explicit native frame-local observation displayed separately; original roots and relative differences preserved: passed');

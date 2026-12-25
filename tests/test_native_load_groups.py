@@ -135,9 +135,27 @@ def test_worker_uses_frame_threshold_and_strict_sparse_boundary(tmp_path, us):
     assert rest['load_us'] == 8000 - us
     assert ('root_cause_id' in rest) == (us < 4000)
     single, paired = projected(result)
-    for rows in (single, paired):
-        assert [v for k, v in rows.items() if '被Worker阻塞，lcom' in k] == ([4000] if us == 4000 else [])
+    # The single frame is 80 ms, the positive difference only 40 ms.
+    assert [v for k, v in single.items() if '被Worker阻塞，lcom' in k] == ([4000] if us == 4000 else [])
+    assert [v for k, v in paired.items() if '被Worker阻塞，lcom' in k] == [us]
     assert [v for k, v in single.items() if '被Worker阻塞，未知CPU' in k] == ([4001] if us < 4000 else [])
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('unknown_us', [15999, 16000])
+def test_worker_unknown_threshold_with_another_load(tmp_path, platform, unknown_us):
+    target = dict(platform=platform, duration=.08,
+                  switches=[(1.002, 100, 200, 'S', 120), (1.010 + unknown_us/1e6, 200, 100, 'S', 120)],
+                  points=[(1.003, 'print: B|100|Lcom/a;', 200), (1.011, 'print: E', 200)])
+    result, finding = pair(tmp_path, target, dict(platform=platform, duration=.04))
+    worker, = finding['frame_attribution']['wait_rows']['sleep']
+    assert worker['load_remainders']['blocker']['load_us'] == unknown_us
+    heads = adapt(result)['frame']['items'][0]['ledger_heads']
+    for key in ('single_keys', 'qualified_keys'):
+        wait = {k[-1] for k in heads[key] if k[0] == 'sleep'}
+        assert wait == ({'lcom', 'unknown_cpu_execution'} if unknown_us == 16000 else {'lcom'})
+    single, _ = projected(result)
+    assert [v for k, v in single.items() if '被Worker阻塞，未知CPU' in k] == ([16000] if unknown_us == 16000 else [])
 
 
 def test_worker_zero_net_does_not_hide_regression(tmp_path):

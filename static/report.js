@@ -2334,6 +2334,15 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
         impact_us:null,causal_claim:false,evidence:details.join('')||'现有证据不足，无法确定具体原因。'}];
     }
     if(!eligible.length)eligible=candidates;
+    // Apply the output policy across threads, after admission and before ranking.
+    // Older ledgers carry the same observation on the parent or unscaled row.
+    const unknownCpu=row=>row.root_cause_id==='unknown_cpu_execution'||
+      (row===unscaled&&observed)||(row.attribution_group==='load'&&row.state_supplement&&
+        row.parent?.root_cause_id==='unknown_cpu_execution');
+    if(eligible.some(row=>!unknownCpu(row))){
+      const basis=delta?differenceBasis:data.duration_us;
+      eligible=eligible.filter(row=>!unknownCpu(row)||row.impact_us*5>=basis);
+    }
     eligible.sort((a,b)=>b.impact_us-a.impact_us);
     // Rank on the exclusive ledger only. A broader finding supplies context once.
     const shown=new Set();

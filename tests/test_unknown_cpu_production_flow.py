@@ -160,7 +160,11 @@ def test_harmony_receive_envelope_does_not_absorb_unscaled_load(tmp_path, monkey
         local = card['target'].get('frame_local_observation') or {}
         assert local['root_cause_id']=='unknown_cpu_execution'
         assert local['covered_running_ns']==1_000_000
-        ledger=card['target']['frame_information']['frame_attribution']
+        info=card['target']['frame_information']
+        if 'frame_attribution_ref' in info:
+            section, index, side = info['frame_attribution_ref']
+            info = data['frame'][section][index][side]['frame_information']
+        ledger=info['frame_attribution']
         assert ledger['unscaled_running_us']['main']==ledger['totals_us']['load']==100000
         assert ledger['sparse_work']['main']['load_us']==99000
         roots = data['overview']['root_cause_distribution']

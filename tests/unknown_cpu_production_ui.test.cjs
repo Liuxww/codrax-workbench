@@ -3,8 +3,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const html=fs.readFileSync(process.argv[2],'utf8');
 const data=JSON.parse(html.match(/const REPORT_DATA = (.*?);<\/script>/s)[1]);
 const source=fs.readFileSync(process.env.CODRAX_REPORT_JS||path.join(__dirname,'../static/report.js'),'utf8');
-const context={};
+const context={REPORT_DATA:data};
 vm.createContext(context);
+// Run the report's own shared-ledger restoration before inspecting either side.
+vm.runInContext(source.slice(source.indexOf('for(const cards of [REPORT_DATA.frame'),source.indexOf('const SHOW_FRAME_KEY_EVIDENCE')),context);
 vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
 vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/frame_trace_evidence.js'),'utf8'),context);
 vm.runInContext(source.slice(source.indexOf('const SHOW_FRAME_KEY_EVIDENCE'),source.indexOf('  const setOptions =')),context);
