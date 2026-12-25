@@ -5,4 +5,4 @@ After=perfsage.service
 [Service]
 Type=oneshot
 WorkingDirectory=%f
-ExecStart=/usr/bin/python3 -B update.py --auto
+ExecStart=@PYTHON@ -B update.py --auto

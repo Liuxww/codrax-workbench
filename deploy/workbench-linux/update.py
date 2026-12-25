@@ -311,7 +311,16 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
     candidate_unit=stage/'perfsage.service';candidate_unit.write_text(updated,encoding='utf8')
     timer_units=[]
     if enable_auto:
-        timer_units=[release/'deploy/workbench-linux'/name for name in ('perfsage-update@.service','perfsage-update@.timer')]
+        templates=release/'deploy/workbench-linux'
+        service=stage/'perfsage-update@.service'
+        template=(templates/service.name).read_text(encoding='utf8')
+        if 'ExecStart=@PYTHON@' not in template:
+            raise ValueError('自动更新服务模板缺少 @PYTHON@，请使用配套的部署文件。')
+        # Keep the venv entry point. systemd expands % specifiers even inside quotes.
+        python=json.dumps(sys.executable,ensure_ascii=False).replace('%','%%')
+        service.write_text(template.replace('@PYTHON@',python),encoding='utf8')
+        timer_template=templates/'perfsage-update@.timer'
+        timer_units=[service,timer_template]
     runner(['systemd-analyze','verify',candidate_unit,*timer_units],candidate_env)
     if online:
         verify_release(release)
@@ -426,7 +435,9 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
     if enable_auto:
         # Timer setup must not roll back a healthy service or interrupt new jobs.
         try:
-            runner(['install','-m','0644',*timer_units,'/etc/systemd/system/'],env)
+            instance=timer.removesuffix('.timer')+'.service'
+            runner(['install','-m','0644',service,'/etc/systemd/system/'+instance],env)
+            runner(['install','-m','0644',timer_template,'/etc/systemd/system/'],env)
             saved=repo/'runtime/config/auto-update-wheelhouse'
             if wheelhouse:
                 saved.write_text(str(wheelhouse),encoding='utf8')
@@ -438,7 +449,7 @@ def _perform(repo,stage,venv,workspace,backup_dir,runner,check=active_jobs,wheel
             runner(['systemctl','is-active',timer],env)
         except (OSError,subprocess.CalledProcessError) as error:
             raise TimerSetupError(f'{timer}：{error}') from error
-        print(f'闲时自动更新已启用：{timer}，约 1 分钟后首次检查，之后每轮间隔约 5 分钟。',flush=True)
+        print(f'闲时自动更新已启用：{timer}，Python：{sys.executable}，约 1 分钟后首次检查，之后每轮间隔约 5 分钟。',flush=True)
 
 
 def main():

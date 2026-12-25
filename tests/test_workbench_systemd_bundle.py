@@ -18,7 +18,7 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
         assert {'start.py','update.py','deploy/workbench-linux/install.sh','deploy/workbench-linux/perfsage.service','deploy/workbench-linux/nginx.conf.in'}<=names
         assert 'deploy/workbench-linux/native_deployment.py' in names
         service=archive.read('deploy/workbench-linux/perfsage-update@.service')
-        assert b'WorkingDirectory=%f' in service and b'update.py --auto' in service
+        assert b'WorkingDirectory=%f' in service and b'ExecStart=@PYTHON@ -B update.py --auto' in service
         assert b'OnUnitInactiveSec=5min' in archive.read('deploy/workbench-linux/perfsage-update@.timer')
         assert 'tests/native_analysis_unit_query_smoke.cpp' in names
         assert 'tests/fixtures/native_parallel/population_groups.json' in names

@@ -156,7 +156,7 @@ def test_timer_cli_skips_busy_without_build_or_registration_repair(timer_cli,cap
     assert not (project/'runtime/build/updates').exists()
 
 
-@pytest.mark.parametrize('failure',[None,'busy','verify','health','enable','is-active'])
+@pytest.mark.parametrize('failure',[None,'busy','old_template','verify','health','enable','is-active'])
 def test_enable_auto_runs_full_update_before_enabling_timer(timer_cli,monkeypatch,capsys,failure):
     project,calls=timer_cli
     wheels=project/'offline wheels'
@@ -166,6 +166,9 @@ def test_enable_auto_runs_full_update_before_enabling_timer(timer_cli,monkeypatc
     timer='perfsage-update@opt-example.timer'
     for name in ('perfsage-update@.service','perfsage-update@.timer'):
         (project/'deploy/workbench-linux'/name).write_bytes((Path(update.__file__).parent/name).read_bytes())
+    if failure=='old_template':
+        template=project/'deploy/workbench-linux/perfsage-update@.service'
+        template.write_text(template.read_text().replace('@PYTHON@','/usr/bin/python3'))
     if failure=='busy':
         with sqlite3.connect(project/'runtime/data/service.sqlite') as db:
             db.execute("INSERT INTO jobs VALUES('j','queued',NULL)")
@@ -181,6 +184,7 @@ def test_enable_auto_runs_full_update_before_enabling_timer(timer_cli,monkeypatc
     perform=update.perform
     def run(repo,stage,venv,workspace,backup,runner,**options):
         return perform(repo,stage,venv,workspace,backup,commands(calls,fail),ready=ready,**options)
+    monkeypatch.setattr(sys,'executable','/opt/Workbench Python/100%ready/bin/python3.11')
     monkeypatch.setattr(sys,'argv',['update.py','--enable-auto','--wheelhouse',str(wheels)])
     monkeypatch.setattr(update.subprocess,'check_output',escape)
     monkeypatch.setattr(update,'perform',run)
@@ -190,8 +194,16 @@ def test_enable_auto_runs_full_update_before_enabling_timer(timer_cli,monkeypatc
     if failure=='busy':
         assert not calls
         return
+    if failure=='old_template':
+        assert '@PYTHON@' in output.err and unit.read_bytes()==before
+        assert ['systemctl','stop','perfsage'] not in calls
+        assert not any(row[0]=='install' for row in calls)
+        return
     verify=next(row for row in calls if row[0]=='systemd-analyze')
     assert [Path(p).name for p in verify[2:]]==['perfsage.service','perfsage-update@.service','perfsage-update@.timer']
+    service=Path(verify[3])
+    assert 'ExecStart="/opt/Workbench Python/100%%ready/bin/python3.11" -B update.py --auto' in service.read_text()
+    assert service.parent==Path(verify[2]).parent
     assert not any('backup' in row for row in calls)
     assert any('--no-index' in row and str(wheels) in row for row in calls)
     stop=['systemctl','stop','perfsage']
@@ -200,14 +212,16 @@ def test_enable_auto_runs_full_update_before_enabling_timer(timer_cli,monkeypatc
         assert unit.read_bytes()==before
         assert not any(row[0]=='install' for row in calls)
         return
-    install=['install','-m','0644',*verify[3:],'/etc/systemd/system/']
+    install=['install','-m','0644',verify[3],'/etc/systemd/system/perfsage-update@opt-example.service']
     assert calls.index(verify)<calls.index(stop)<calls.index(['health'])<calls.index(install)
+    assert ['install','-m','0644',verify[4],'/etc/systemd/system/'] in calls
     assert calls.count(stop)==1 and unit.read_bytes()!=before
     if failure:
         assert '完整更新已成功，自动更新未确认启用' in output.err
         return
     assert calls[-4:]==[['systemctl','daemon-reload'],['systemctl','enable','--now',timer],
                         ['systemctl','is-enabled',timer],['systemctl','is-active',timer]]
+    assert sys.executable in output.out
     monkeypatch.setattr(sys,'argv',['update.py','--auto'])
     monkeypatch.setattr(update,'auto_update',lambda repo,stage,runner,wheelhouse:calls.append(wheelhouse))
     assert update.main()==0 and calls[-1]==wheels
