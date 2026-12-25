@@ -1,5 +1,5 @@
-{% macro frame_filter(id, label, target_only=false) -%}
-<div class="frame-filter"{% if target_only %} data-target-frame-only{% endif %}>
+{% macro frame_filter(id, label, side=none) -%}
+<div class="frame-filter"{% if side %} data-{{ side }}-frame-only{% endif %}{% if side == 'baseline' %} hidden{% endif %}>
   <span class="frame-filter-label" id="{{ id }}Label">{{ label }}</span>
   <details class="frame-filter-picker" name="frame-filters">
     <summary aria-labelledby="{{ id }}Label {{ id }}Selection"><span id="{{ id }}Selection" class="frame-filter-selection">全部</span></summary>
@@ -62,8 +62,10 @@
       {{ frame_filter('frFilterMechanism', '特殊机制') }}
       {{ frame_filter('frFilterRadarType', '雷达类型') }}
       {% if layout.has_baseline | default(true) %}
-        {{ frame_filter('frFilterMatchStatus', '基线匹配状态', true) }}
-        {{ frame_filter('frFilterBaselineStatus', '基线帧状态', true) }}
+        {{ frame_filter('frFilterMatchStatus', '基线匹配状态', 'target') }}
+        {{ frame_filter('frFilterBaselineStatus', '基线帧状态', 'target') }}
+        {{ frame_filter('frFilterTargetMatchStatus', '目标匹配状态', 'baseline') }}
+        {{ frame_filter('frFilterTargetStatus', '目标帧状态', 'baseline') }}
       {% endif %}
       <div class="frame-search-field">
         <label><span>搜索</span><input id="frSearch" type="search" placeholder="Frame ID / 应用 / 用例 / 原子操作 / 机制标签"></label>

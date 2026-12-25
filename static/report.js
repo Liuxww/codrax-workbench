@@ -1824,7 +1824,9 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         frm=document.getElementById("frFilterMatchStatus"),frb=document.getElementById("frFilterBaselineStatus"),frs=document.getElementById("frSearch"),
         frsort=document.getElementById("frameSort"),frlist=document.getElementById("frameList"),
         frcount=document.getElementById("frameResultCount");
-  const frPickers=[fra,frc,fro,frr,frMechanism,frRadar,frm,frb].filter(Boolean);
+  const targetMatchFilter=document.getElementById('frFilterTargetMatchStatus');
+  const targetStatusFilter=document.getElementById('frFilterTargetStatus');
+  const frPickers=[fra,frc,fro,frr,frMechanism,frRadar,frm,frb,targetMatchFilter,targetStatusFilter].filter(Boolean);
   frPickers.filter(select=>select.multiple).forEach(bindFramePicker);
   if(frPickers.some(select=>select.multiple))document.addEventListener('click',event=>{
     const picker=document.querySelector('.frame-filter-picker[open]');
@@ -1902,6 +1904,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     }
     if(frsort)frsort.value=baseline?'target_duration_desc':targetSort;
     document.querySelectorAll('[data-target-frame-only]').forEach(el=>{el.hidden=baseline;el.disabled=baseline;});
+    document.querySelectorAll('[data-baseline-frame-only]').forEach(el=>{el.hidden=!baseline;});
     const durationOption=frsort?.querySelector('[value="target_duration_desc"]');
     if(durationOption)durationOption.textContent=baseline?'基线帧时长 ↓':'目标帧时长 ↓';
     const label=document.getElementById('frameViewCountLabel'),count=document.getElementById('frameViewCount');
@@ -4496,8 +4499,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     if(reset!==false){
       framePage=1;
       const q=(frs.value||"").trim().toLowerCase();
-      const [apps,cases,operations,mechanisms,radarKinds,matchStates,baselineStates]=[
-        fra,frc,fro,frMechanism,frRadar,viewSide==='target'?frm:null,viewSide==='target'?frb:null]
+      const [matchFilter,statusFilter]=viewSide==='baseline'?[targetMatchFilter,targetStatusFilter]:[frm,frb];
+      const [apps,cases,operations,mechanisms,radarKinds,matchStates,peerStates]=[
+        fra,frc,fro,frMechanism,frRadar,matchFilter,statusFilter]
         .map(select=>new Set(selectedFrameValues(select)));
       const roots=new Set(selectedFrameValues(frr).map(causeClusterKey));
       const firstCauseOnly=document.getElementById('frFirstCauseOnly')?.checked;
@@ -4525,11 +4529,11 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         const matched=hasFrameMatch(i);
         const matchState=matched?'matched':i.baseline_match?.not_applicable?null:'unmatched';
         if(matchStates.size&&!matchStates.has(matchState))return false;
-        if(baselineStates.size){
+        if(peerStates.size){
           if(!matched)return false;
           const candidates=i.operation_frame_match?.candidates;
-          if(candidates?.length ? !candidates.every(candidate=>baselineStates.has(candidate.status))
-            : !baselineStates.has(i.baseline?.frame_status))return false;
+          if(candidates?.length ? !candidates.every(candidate=>peerStates.has(candidate.status))
+            : !peerStates.has(i.baseline?.frame_status))return false;
         }
         return focusedReportFrame ? i===focusedReportFrame : !q||getFrameSearchText(i,firstCauseOnly).includes(q);
       }).sort((a,b)=>compareReportFrames(a,b,frsort.value));
@@ -4556,8 +4560,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     }
   }
   [fra,frc,fro,frr].filter(Boolean).forEach(el=>el.addEventListener("change",()=>{if(el===frr)delete frr.overviewFirstConclusionRoot;cascadeFrame();renderFrames()}));
-  if(frm)frm.addEventListener("change",renderFrames);
-  if(frb)frb.addEventListener("change",renderFrames);
+  for(const [match,status,peer] of [[frm,frb,'基线'],[targetMatchFilter,targetStatusFilter,'目标']]){
+    match?.addEventListener('change',renderFrames);
+    status?.addEventListener('change',renderFrames);
+    if(match?.multiple)setOptions(match,['matched','unmatched'],[],0,state=>state==='matched'?'已匹配':'未匹配');
+    if(status?.multiple)setOptions(status,['jank','normal'],[],0,state=>peer+(state==='jank'?'丢帧':'未丢帧'));
+  }
   frMechanism?.addEventListener('change',renderFrames);
   frRadar?.addEventListener('change',renderFrames);
   if(frs)frs.addEventListener("input",()=>{focusedReportFrame=null;renderFrames();});
@@ -4579,8 +4587,6 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       frRadar.closest('.frame-filter').remove();
     }
   }
-  if(frm?.multiple)setOptions(frm,['matched','unmatched'],[],0,state=>state==='matched'?'已匹配':'未匹配');
-  if(frb?.multiple)setOptions(frb,['jank','normal'],[],0,state=>state==='jank'?'基线丢帧':'基线未丢帧');
   cascadeFrame();frameUiReady=true;
   if(sheetLink){
     const side=sheetLink.get('issue_side');
