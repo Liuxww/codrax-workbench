@@ -1439,6 +1439,44 @@ test('use measured intervals, resolving only missing directions from a matching 
   }
 });
 
+test('guest MOMO uses dispatch timing for illustrated swipes and centered taps, never measured contacts',()=>{
+  const send=(at,action)=>[at,'input_dispatch','guest',{action,app_channel:1,window_key:8},'context',at];
+  const events=[send(100000,'DOWN'),send(200000,'MOVE'),send(400000,'UP'),send(600000,'DOWN'),send(700000,'UP')];
+  const view=(label,events)=>scriptTracks('momo',[label],{0:{platform:'guest',events}})[0].visual;
+  const v=view('下滑两次',events);
+  assert.deepEqual(v.motion.turns.map(([,g])=>[g.a,g.move,g.b,g.step]),[[100000,200000,400000,-1]]);
+  assert.equal(pageOffset(v,null,150000).rows,0);
+  assert.equal(pageOffset(v,null,300000).rows,-1.5);
+  assert.equal(pageOffset(v,null,450000).rows,-3);
+  assert.equal(v.gestureHints[0][1].illustration,-1);
+  assert.equal(v.gestureHints[1][1].illustration,0);
+  assert.equal(v.contacts.length,0);
+  assert.equal(v.scrollHint,undefined);
+  assert.ok(view('上滑两次',[send(10000,'MOVE')]).scrollHint);
+  assert.equal(view('点击消息',events.slice(3)).gestureHints[0][1].illustration,0);
+  assert.equal(view('上滑一次',[[1,'scroll','guest',{},'owner'],...events]).scrollHint,undefined);
+});
+
+test('owner delivery coordinates beat a conflicting scroll label without borrowing notify or host positions',()=>{
+  const events=[0,2,1].map((action,i)=>[10000+i*100000,'input_delivery','guest',
+    {action,x:10,y:20+i*100},'owner',i]);
+  const view=events=>scriptTracks('momo',['上滑一次'],{0:{platform:'guest',events}})[0].visual;
+  const v=view(events);
+  assert.equal(v.gestureHints[0][1].basis,'delivery');
+  assert.equal(v.motion.turns[0][1].step,-1);
+  assert.equal(v.scrollHint,undefined);
+  const both=view(events.flatMap(([at,,,p])=>[
+    [at-1000,'input_dispatch','guest',{action:p.action,app_channel:1,window_key:3},'context'],
+    [at,'input_delivery','guest',p,'owner']]));
+  assert.deepEqual(both.gestureHints.map(([,g])=>g.basis),['delivery']);
+  assert.deepEqual(both.motion.turns.map(([,g])=>g.step),[-1]);
+  const horizontal=view(events.map(([t,k,l,p,s],i)=>[t,k,l,{...p,x:i*200,y:20},s]));
+  assert.equal(horizontal.motion.turns.length,0);
+  assert.equal(horizontal.scrollHint,undefined);
+  assert.equal(view(events.map(e=>[e[0],'input_notify','guest',e[3],'context'])).gestureHints.length,0);
+  assert.equal(view(events.map(e=>[e[0],e[1],'host',e[3],'owner'])).gestureHints.length,0);
+});
+
 test('completed callback samples motion at frame start and never imports later input',()=>{
   for(const platform of ['harmony','android','guest']){
     const [t]=scriptTracks('快手',['滑动'],{0:{platform,frames:'0,130000;150000,20000;'}});
@@ -1575,19 +1613,60 @@ test('foreground web navigation wins, while embedded draws keep the measured vid
   assert.equal(phoneStateAt(t,600000).script,undefined);
   assert.equal(phoneStateAt(t,600000).pageState.kind,'web');
 });
-test('a named app launch opens from an illustrated desktop without adding measured contacts or launch anchors',()=>{
+test('launch and desktop evidence beat volume on both producer and recording selection',()=>{
+  const base={test_scene_name:'脚本',side:'target',source_id:'s',execution_id:4,operation_index:1,
+    atom_scene_operation:'启动快手',app_name:'快手',platform:'harmony',thread_id:2,
+    start_ns:0,end_ns:1e9,gestures:[],events:[],frames:'100,30;200,30;300,30;'};
+  const desktop=[5000,'surface_focus','harmony',{scene:'SCBDesktop'},'context'];
+  const entry=[440000,'launch_from_icon','harmony',{package:'快手'},'package'];
+  const select=rows=>buildCase({frame:{user_operation_replays:rows}},'脚本').runs[0].operations[0];
+  for(const source_id of ['s','other']){
+    const target={...base,source_id,thread_id:9,events:[desktop,entry],frames:'700000,60;'};
+    const op=select([base,target]);
+    assert.equal(op.raw.thread_id,9);
+    assert.equal(timeline(op).visual.launch,440000);
+    assert.equal(select([base,{...target,events:[desktop]}]).raw.thread_id,9);
+    assert.equal(select([base,{...target,events:[[100,'launch_from_icon','harmony',{package:'other'},'owner']]}]).raw.thread_id,2);
+    const home=[base,{...target,events:[desktop]}].map(r=>({...r,atom_scene_operation:'返回桌面'}));
+    assert.equal(select(home).raw.thread_id,9);
+  }
+});
+
+test('operation name alone cannot manufacture a launch or pre-roll',()=>{
   for(const platform of ['android','guest','harmony']){
-    for(const events of [[],[[0,'bind',platform,{},'owner'],[10000,'activityStart',platform,{},'owner']]]){
-      const [t]=scriptTracks('快手',['1、启动快手'],{0:{platform,events}});
-      assert.ok(t.start<0);
-      assert.equal(phoneStateAt(t,t.start).desktop,true);
-      assert.equal(phoneStateAt(t,t.start).page,false);
-      assert.equal(phoneStateAt(t,800000).page,true);
-      assert.equal(t.visual.launch,undefined);
-      assert.equal(t.visual.contacts.length,0);
-      assert.equal(t.end,1000000);
-      assert.equal(t.visual.signals.length,events.length);
+    for(const stages of [[],[[350000,900000]]]){
+      const [t]=scriptTracks('快手',['1、打开快手'],{0:{platform,stages,frames:'480000,10000;'}});
+      const first=stages[0]?.[0]??480000;
+      assert.equal(t.start,0);
+      assert.equal(t.visual.launchHint,undefined);
+      assert.equal(t.visual.start,undefined);
+      assert.equal(phoneStateAt(t,first-1).desktop,true);
+      assert.equal(phoneStateAt(t,first).page,true);
+      assert.equal(phoneStateAt(t,first).splash,false);
+      assert.equal(phoneStateAt(t,0).page,false);
     }
+    const [empty]=scriptTracks('快手',['启动快手'],{0:{platform}});
+    assert.equal(empty.visual.start,undefined);
+    assert.equal(empty.start,0);
+    const [active]=scriptTracks('快手',['启动快手'],{0:{platform,frames:'500000,20000;',
+      events:[[50000,'performResume',platform,{},'owner']]}});
+    assert.equal(active.visual.launchHint,undefined);
+    assert.equal(active.visual.start,undefined);
+  }
+});
+
+test('cold start evidence allows an illustrated desktop without adding measured contacts or launch anchors',()=>{
+  for(const platform of ['android','guest','harmony']){
+    const events=[[0,'bind',platform,{},'owner'],[10000,'activityStart',platform,{},'owner']];
+    const [t]=scriptTracks('快手',['1、启动快手'],{0:{platform,events}});
+    assert.ok(t.start<0);
+    assert.equal(phoneStateAt(t,t.start).desktop,true);
+    assert.equal(phoneStateAt(t,t.start).page,false);
+    assert.equal(phoneStateAt(t,800000).page,true);
+    assert.equal(t.visual.launch,undefined);
+    assert.equal(t.visual.contacts.length,0);
+    assert.equal(t.end,1000000);
+    assert.equal(t.visual.signals.length,events.length);
     const [resume]=scriptTracks('快手',['恢复前台'],{0:{platform,events:[[0,'performResume',platform,{},'owner']]}});
     assert.equal(resume.start,0);
     assert.equal(resume.visual.launchHint,undefined);
@@ -1596,7 +1675,7 @@ test('a named app launch opens from an illustrated desktop without adding measur
 
 test('home to app illustration clears inherited desktop, without masking later measured home focus',()=>{
   const desktop=[900000,'surface_focus','harmony',{scene:'SCBDesktop'},'context'];
-  const tracks=scriptTracks('快手',['回桌面','启动应用','继续浏览'],{0:{events:[desktop]},2:{events:[desktop]}});
+  const tracks=scriptTracks('快手',['回桌面','启动应用','继续浏览'],{0:{events:[desktop]},1:{frames:'400000,20000;'},2:{events:[desktop]}});
   assert.equal(phoneStateAt(tracks[1],tracks[1].start).desktop,true);
   assert.equal(phoneStateAt(tracks[1],700000).page,true);
   assert.equal(phoneStateAt(tracks[2],400000).page,true);
@@ -1714,7 +1793,7 @@ test('inflating feed children is not gallery navigation, an actual gallery route
   }
 });
 
-test('list illustrations follow verified input times only for a complete vertical sequence',()=>{
+test('list illustrations use verified times and only assign unambiguous directions',()=>{
   for(const platform of ['android','guest']){
     const events=[10000,620000].flatMap(t=>['0','2','1'].map((action,i)=>
       [t+i*50000,'input_dispatch',platform,{action,app_channel:1},'context']));
@@ -1722,7 +1801,8 @@ test('list illustrations follow verified input times only for a complete vertica
     const v=replay('上滑一次下滑一次');
     assert.deepEqual([20000,85000,400000,640000,900000].map(t=>pageOffset(v,null,t).rows),[0,1.5,3,3,0]);
     assert.equal(v.contacts.length,0);
-    assert.equal(replay('上滑三次').motion.turns.length,0);
+    assert.deepEqual(replay('上滑三次').motion.turns.map(([,g])=>g.step),[1,1]);
+    assert.equal(replay('上滑两次下滑一次').motion.turns.length,0);
     assert.equal(replay('浏览').motion.turns.length,0);
   }
 });

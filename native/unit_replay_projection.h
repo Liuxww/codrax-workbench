@@ -421,13 +421,14 @@ inline Value project(const SourceSet& sources,const Value& profiles,
             if(k=="surface_focus"&&offset<0)continue;
             if(k=="render_task"&&params.at("preceding_load_ref").null())continue;
             // Collapse bursts of repeated UI work for navigation only. The frame clock stays lossless.
-            bool boundary=k=="draw"&&params.at("activity_draw").integer()==1;
+            bool boundary=(k=="draw"&&params.at("activity_draw").integer()==1)||
+                ((k=="input_notify"||k=="input_delivery")&&!params.at("x").null()&&!params.at("y").null());
             if(at>=0&&((k=="input_dispatch"&&params.at("app_channel").integer()==1)||
                        (k=="input_delivery"&&event.at("scope").text()=="owner"))){
                 const auto action=params.at("action").text();
                 auto& moving=moving_by_window[{k,params.at("window_key").integer()}];
                 const bool move=action=="2"||action=="MOVE"||action=="ACTION_MOVE";
-                boundary=move||action=="0"||action=="1"||action=="3"||action=="DOWN"||action=="UP"||
+                boundary=boundary||move||action=="0"||action=="1"||action=="3"||action=="DOWN"||action=="UP"||
                     action=="CANCEL"||action.rfind("ACTION_",0)==0||action.rfind("POINTER_",0)==0||
                     action=="5"||action=="6"||action=="261"||action=="262";
                 if(move&&moving&&(params.at("x").null()||params.at("y").null()))continue;

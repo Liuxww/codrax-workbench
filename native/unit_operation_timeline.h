@@ -749,10 +749,12 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
         }
         if(replay&&owner&&!oh&&tid==thread&&name=="Choreographer#doFrame")p.kind="do_frame";
         else if(!describe(p,name))return;
-        if(replay&&(p.kind=="scroll_by"||p.kind=="input_dispatch")){
+        if(replay&&(p.kind=="scroll_by"||p.kind=="input_dispatch"||p.kind=="input_notify"||p.kind=="input_delivery")){
             // Keep fractional offsets. A missing coordinate is not zero.
             const auto scalar=[&](std::string_view key,const char* field){
-                const auto pos=name.find(key);
+                auto pos=name.find(key);
+                while(pos!=name.npos&&pos>0&&std::string_view(" (,").find(name[pos-1])==name.npos)
+                    pos=name.find(key,pos+1);
                 if(pos==name.npos)return;
                 std::istringstream input(name.substr(pos+key.size()));
                 input.imbue(std::locale::classic());
@@ -768,8 +770,8 @@ inline Value scan(const facts::Store& store,const Value& source,const Value& que
                     if(std::from_chars(name.data()+id+5,name.data()+name.size(),node).ec==std::errc{})p.params["node_id"]=node;
                 }
             }else{
-                scalar(", x=","x");
-                scalar(", y=","y");
+                scalar("x=","x");
+                scalar("y=","y");
             }
         }
         // VRI tags are title suffixes. Compare privately with the resumed

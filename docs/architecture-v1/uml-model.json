@@ -2714,6 +2714,7 @@
       "implementation": "src/perfsage/vnext/frame_card_records.py",
       "members": [
         "Carry user_operation_replays from native/unit_replay_projection.h once per source and operation into the saved frame checkpoint",
+        "timeline::scan -> user_replay::project: optional Android and guest input_notify, input_dispatch and input_delivery params.x/y. The replay player uses attributed dispatch or delivery timing for illustrations only. Desktop and launch selection retains a single source clock.",
         "static/replay_quality.js and static/replay_review.js audit saved per-side playback states and seek exact operations. tools/audit_user_replay.cjs and tools/replay_regression.cjs reuse that projection for offline review and frozen pseudonymous state checks",
         "static/user_operation_replay.js: applicationChanges and applicationMotion select a single outgoing illustration per lane on the saved operation clock without altering focus receipts, frame timing or alignment",
         "FrameDirectory.window_owners stores client changes and qualified focus receipts per recording. OperationRecord.frame_owners and primary bind producers per operation and platform for alignment, matching and user_replay::project. Replay uses focus_context and window_key for display selection, with guest_process_names only as a fallback for identity. References between recordings never compare clocks or grant focus.",

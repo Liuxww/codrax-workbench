@@ -565,6 +565,29 @@ def test_replay_keeps_dispatch_motion_coordinates_and_window_identity(tmp_path, 
     assert 'channel_package' not in str(row) and '_guest_channel' not in str(row)
 
 
+@pytest.mark.parametrize('platform',['aosp','guest'])
+def test_replay_motion_xy_all_input_stages(tmp_path, platform):
+    from test_native_cleanup_matching_sync import execute
+    from test_operation_frame_owner import producer
+    names = [
+        'notifyMotion(id=11, action=DOWN, x=0, y=251.5)',
+        'notifyMotion(id=12, action=MOVE,x=1,y=151)',
+        'publishMotionEvent(inputChannel=a1 org.sample/Main (server), action=DOWN,x=0,y=251.5)',
+        'deliverInputEvent(eventId=11, action=DOWN, x=-2.5, y=200)',
+        'deliverInputEvent(eventId=12, action=MOVE, x=10, y=150)',
+        'deliverInputEvent(eventId=13, action=MOVE, x=12, y=80)',
+        'deliverInputEvent(eventId=14, action=UP, index=3, y=bad)',
+    ]
+    result=execute(tmp_path,producer('org.sample',input_event=False),None,selected_platform=platform,application_name='',
+                   frame_cards=True,target_calls=[(100,s,.91+i*.01,.911+i*.01) for i,s in enumerate(names)])
+    row,=result['analysis']['user_operation_replays']
+    points=[(kind,p.get('x'),p.get('y')) for _,kind,_,p,*_ in row['events'] if kind.startswith('input_')]
+    assert points == [('input_notify',0,251.5),('input_notify',1,151),('input_dispatch',0,251.5),
+                      ('input_delivery',-2.5,200),('input_delivery',10,150),('input_delivery',12,80),
+                      ('input_delivery',None,None)]
+    assert not row['gestures']
+
+
 def test_previous_input_focus_is_state_only_and_does_not_expand_the_operation(tmp_path, monkeypatch):
     import test_native_frame_matching_m02 as m02
     trace = m02._trace

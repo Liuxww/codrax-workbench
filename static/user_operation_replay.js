@@ -34,6 +34,13 @@ globalThis.PerfSageReplay=(()=>{
     return /(?:关闭|退出|离开).*小程序|返回桌面/.test(text)||
       /返回|回到|退回|启动|退出/.test(text)&&text.includes(host)&&!text.includes('小程序');
   }
+  function matchesLaunch(raw,[at,kind,layer,p,scope]){
+    if(kind!=='launch_from_icon')return false;
+    const app=raw.application_identity?raw.application_identity.name:raw.app_name;
+    if(raw.application_identity&&!app||p.package&&p.package!==app)return false;
+    return scope==='package'||at===raw.context_launch_us||
+      scope==='owner'&&!!p.package&&(raw.platform!=='guest'||layer==='guest');
+  }
   function buildCase(report,scene){
     const {overview={},frame={}}=report;
     const runs=[],owners=new Map(),bySource=new Map();
@@ -145,6 +152,8 @@ globalThis.PerfSageReplay=(()=>{
         const prior=priorBySource.get(op.source);
         const text=operationText(op.name);
         const hint=text.includes('小程序');
+        const desktopStep=/启动|打开|返回\s*桌面/.test(text);
+        op.entryRank=0;
         let bestRank=-1,bestHost,bestForeground=false,bestPrimary=false;
         for(const raw of op.raws){
           const host=miniHost(raw);
@@ -178,12 +187,19 @@ globalThis.PerfSageReplay=(()=>{
           // Preserve the shared operation choice when several apps gained
           // focus. Subsequent switches still follow their own Trace events.
           const primary=n>0&&(raw.producer_basis==='input'||raw.producer_basis==='focus');
-          if(bestPrimary&&!primary||bestPrimary===primary&&bestForeground&&!foreground)continue;
-          if(primary!==bestPrimary||foreground!==bestForeground||rank>bestRank){
+          const desktop=raw.events?.some(([at,kind,layer,p])=>at>=0&&kind==='surface_focus'&&
+            p.scene==='SCBDesktop'&&layer===(raw.platform==='guest'?'host':raw.platform));
+          const launch=(desktopStep||desktop)&&raw.events?.some(e=>matchesLaunch(raw,e));
+          const entryRank=(launch?2:0)+(desktop?1:0);
+          if(entryRank<op.entryRank||entryRank===op.entryRank&&
+             (bestPrimary&&!primary||bestPrimary===primary&&bestForeground&&!foreground))continue;
+          const preferred=entryRank>op.entryRank||primary!==bestPrimary||foreground!==bestForeground||rank>bestRank;
+          if(preferred){
             bestHost=host;
             op.ambiguousHost=false;
           }else if(rank>0&&rank===bestRank&&host!==bestHost)op.ambiguousHost=true;
-          if(primary!==bestPrimary||foreground!==bestForeground||rank>bestRank||rank===bestRank&&n>op.frameCount){
+          if(preferred||rank===bestRank&&n>op.frameCount){
+            op.entryRank=entryRank;
             op.raw=raw;op.frameCount=n;bestRank=rank;bestForeground=foreground;bestPrimary=primary;
           }
         }
@@ -223,6 +239,7 @@ globalThis.PerfSageReplay=(()=>{
         compare(a.source,b.source))[0]?.source;
       run.operations=run.operations.map(slot=>{
         const best=slot.candidates.sort((a,b)=>b.quality-a.quality||
+          b.entryRank-a.entryRank||
           Number(b.source===run.primarySource)-Number(a.source===run.primarySource)||
           b.frameCount-a.frameCount||compare(a.source,b.source))[0];
         return best||{run,name:slot.name,ordinal:slot.ordinal,cards:[]};
@@ -337,7 +354,7 @@ globalThis.PerfSageReplay=(()=>{
         const profile=current.ambiguousHost?undefined:artwork.forOperation(current.raw,current.app);
         const text=current.sharedForeground?'':operationText(current.name||current.raw.atom_scene_operation);
         const target=text.match(/^(?:(?:冷|温|热)?启动|打开)\s*(.*)$/)?.[1];
-        const namedLaunch=target!=null&&!current.ambiguousHost&&
+        const launchLabel=target!=null&&!current.ambiguousHost&&
           (!current.raw.application_identity||current.raw.application_identity.name)&&
           (!target||/^(应用|app)$/i.test(target)||profile&&artwork.lookup(target)===profile||
            target===(current.raw.application_identity?.name||current.raw.app_name))&&
@@ -348,22 +365,25 @@ globalThis.PerfSageReplay=(()=>{
         if(current.raws?.length>1)current.peers=current.raws.filter(r=>r!==raw&&r.source_id===raw.source_id&&
           r.platform===raw.platform&&r.side===raw.side&&r.execution_id===raw.execution_id&&
           r.start_ns===raw.start_ns&&r.end_ns===raw.end_ns&&r.thread_id!==raw.thread_id&&replayPackage(r));
-        const priorPage=!namedLaunch&&current.pagePrevious?.visual.checkpoint.page;
-        current.visual=presentation(raw,current.previous&&!namedLaunch?prior:prior?.device,profile,text,current,priorPage);
+        const priorPage=current.pagePrevious?.visual.checkpoint.page;
+        current.visual=presentation(raw,current.previous?prior:prior?.device,profile,text,current,priorPage);
         if(!current.visual.systemLaunch){
           current.visual.profile=profile;
           const v=current.visual;
-          if(namedLaunch&&v.launch==null&&!v.systemOnly&&!v.tasks.length&&
+          const namedLaunch=launchLabel&&(v.inferred||v.systemOnly);
+          if(launchLabel&&v.launch==null&&!v.systemOnly&&!v.tasks.length&&
              !v.actions.some(a=>/FROM_RECENTS?/.test(a.scene))){
-            // Negative time is illustrative only. Keep launch, contacts and anchors measured.
-            v.launchHint=true;
-            if(v.focus[0]?.[0]===-Infinity){
+            if(namedLaunch)v.launchHint=true;
+            else if(!v.focus.some(([at])=>at>=0)&&!v.foreground.some(([at,f])=>f&&!f.reference&&(at>=0||f.package))){
+              // The first drawing interval can time a placeholder, never a launch anchor.
+              const side=current.run.side;
+              const first=current.track?.stages?.[0]??current.series?.intervals?.find(i=>i[side]?.length)?.[side][0]??raw.stages?.[0];
+              const frames=current.series?.[side]||raw.frames;
+              v.desktopUntil=first?.[0]??(frames?parseInt(frames,10):undefined);
+            }
+            if((v.launchHint||v.desktopUntil!=null)&&v.focus[0]?.[0]===-Infinity){
               v.focus.shift();
               v.checkpoint.device.desktop=v.focus.at(-1)?.[1];
-            }
-            if(v.start==null){
-              v.start=0;
-              v.opened=Math.min(340000,(current.raw.end_ns-current.raw.start_ns)/2000);
             }
           }
           if(current.miniHost||(!current.raws&&profile?.miniHost&&miniHost(current.raw)))
@@ -1520,7 +1540,7 @@ globalThis.PerfSageReplay=(()=>{
       v.checkpoint.mini=v.checkpoint.script=undefined;
     }
     if(v.homeHint!=null||v.contacts.length||v.ranges.length||v.scrolls.length||v.travel.length||
-       v.motion.turns.length||v.inputs.length)return;
+       v.motion.turns.length||v.gestureHints.some(([,g])=>g.coords.length>1))return;
     v.scrollHint=v.motion.plan;
   }
   function scrollPlan(text,span){
@@ -1901,19 +1921,13 @@ globalThis.PerfSageReplay=(()=>{
   }
   function presentation(raw,checkpoint,profile,text,op,priorPage){
     const points=[],signals=[],sizes=new Map(),transforms=[];
-    const identity=raw.application_identity;
-    const packageName=identity?identity.name:raw.app_name;
-    const contextLaunch=checkpoint?undefined:raw.context_launch_us;
     const seen=new Set(),surfacesSeen=new Map();
-    for(const [at,kind,layer,params,scope,line] of raw.events){
+    for(const row of raw.events){
+      const [at,kind,layer,params,scope,line]=row;
       if(checkpoint&&at<0)continue;
       // An owner's process may launch a different package. Only a package
       // match (including the native prelude match) establishes the target.
-      if(kind==='launch_from_icon'){
-        if(identity&&!identity.name||params.package&&params.package!==packageName||
-           scope!=='package'&&at!==contextLaunch&&!(scope==='owner'&&params.package))continue;
-        if(raw.platform==='guest'&&layer!=='guest'&&scope!=='package'&&at!==contextLaunch)continue;
-      }
+      if(kind==='launch_from_icon'&&!matchesLaunch(raw,row))continue;
       if(kind==='bounds'){
         const {width,height}=params;
         if(width>0&&height>0){
@@ -2156,25 +2170,40 @@ globalThis.PerfSageReplay=(()=>{
       return !!e[5].app_channel||!!(sameWindow&&app&&front.package===app);
     });
     // Hints never enter measured contacts, phase anchors or touch counts.
-    // Only one recipient may supply a dispatch sequence.
-    const gestureHints=[],dispatch=new Map();
+    // Pair each recipient separately. Notify has no application recipient.
+    const gestureHints=[],open=new Map(),blocked=[],delivery=[];
     const measuredNear=(a,b,layer)=>contacts.some(c=>c.layer===layer&&c.a<=b+120000&&c.b>=a-120000);
-    for(const [at,kind,,,layer,p,,line] of inputs){
-      if(kind!=='input_dispatch'||p.window_key==null)continue;
-      const key=p.window_key,action=String(p.action).replace(/^ACTION_/,'').toUpperCase();
-      if(action==='DOWN'||action==='0')dispatch.set(key,{a:at,coords:[],layer,line,window:key});
-      const seq=dispatch.get(key);
+    for(const e of inputs){
+      const [at,kind,,,layer,p,,line]=e;
+      const dispatch=kind==='input_dispatch';
+      if(!dispatch&&p.action==null)delivery.push(e);
+      if(!dispatch&&kind!=='input_delivery')continue;
+      const key=dispatch?p.window_key??'dispatch':'delivery';
+      const action=String(p.action).replace(/^ACTION_/,'').toUpperCase();
+      if(action==='DOWN'||action==='0')open.set(key,{a:at,coords:[],layer,line,window:p.window_key});
+      const seq=open.get(key);
       if(!seq)continue;
       if(Number.isFinite(p.x)&&Number.isFinite(p.y))seq.coords.push([at,p.x,p.y]);
       if(action==='MOVE'||action==='2')seq.move??=at;
       else if(action!=='DOWN'&&action!=='0'){
-        dispatch.delete(key);
-        if(!['UP','1'].includes(action)||measuredNear(seq.a,at,layer))continue;
-        if(interrupted(seq.a,at,key))continue;
+        open.delete(key);
+        if(!['UP','1'].includes(action)||dispatch&&interrupted(seq.a,at,p.window_key)){
+          blocked.push([seq.a,at]);
+          continue;
+        }
+        if(measuredNear(seq.a,at,layer))continue;
         const first=seq.coords[0],last=seq.coords.at(-1);
         // An action-only dispatch proves timing, not a tap target or direction.
         const drag=seq.coords.length>1?Math.hypot(last[1]-first[1],last[2]-first[2])>=12:seq.move!=null;
-        gestureHints.push([seq.a,{...seq,b:at,type:!first?'input':drag?'drag':'tap',basis:'dispatch'}]);
+        const hint={...seq,b:at,type:!first?'input':drag?'drag':'tap',basis:dispatch?'dispatch':'delivery'};
+        if(!first&&!drag)hint.illustration=0;
+        // The receiver and dispatcher can report the same gesture.
+        const lastHint=gestureHints.at(-1)?.[1];
+        if(lastHint&&lastHint.b>seq.a&&lastHint.basis!==hint.basis){
+          if(lastHint.coords.length>hint.coords.length||lastHint.coords.length===hint.coords.length&&!dispatch)continue;
+          gestureHints.pop();
+        }
+        gestureHints.push([seq.a,hint]);
       }
     }
     for(const a of actions){
@@ -2363,18 +2392,18 @@ globalThis.PerfSageReplay=(()=>{
       swipes.push([a,{...drag,base,begin,height,step}]);
       base+=dy/height*340/46+begin-at(b);
     }
-    // A list without scroll callbacks can follow app-channel MOVE intervals
-    // only if an explicit vertical plan accounts for the entire sequence.
+    // A list without scroll callbacks may use a vertical operation plan.
     const listTurns=!!plan&&!short&&!offsets.length&&!contacts.length&&!ranges.length&&!travel.length;
-    const turns=[];
+    let turns=[];
     if(short||listTurns){
-      // Keep publisher and receiver streams separate. Only a verified app
-      // channel may supply actions from the Android system dispatcher.
-      const delivery=[],sequences=[],open=new Map(),blocked=[];
-      // Dispatch and delivery can describe one swipe. Prefer a complete
-      // coordinate sequence over an assumed vertical turn from MOVE alone.
-      const located=gestureHints.filter(([,g])=>g.basis==='dispatch'&&g.coords.length>1);
-      for(const [a,g] of located){
+      const sequences=[];
+      for(const [a,g] of gestureHints){
+        if(g.basis!=='dispatch'&&g.basis!=='delivery')continue;
+        if(g.coords.length<2){
+          if(g.move!=null&&g.b>a)sequences.push([a,{a,b:g.b,move:g.move,layer:g.layer,step:1,simulated:true,hint:g}]);
+          else blocked.push([a,g.b]);
+          continue;
+        }
         const first=g.coords[0],last=g.coords.at(-1);
         const dy=first[2]-last[2];
         if(g.type!=='drag'||Math.abs(dy)<=Math.abs(last[1]-first[1]))blocked.push([a,g.b]);
@@ -2382,26 +2411,6 @@ globalThis.PerfSageReplay=(()=>{
           const height=bounds?.height;
           const step=height&&Math.abs(dy)<height*.15?0:Math.sign(dy);
           sequences.push([a,{...g,coords:height?g.coords:undefined,height,step,move:g.coords[1][0]}]);
-        }
-      }
-      for(const e of inputs){
-        const [t,kind,,,layer,p]=e;
-        const action=String(p.action??'').replace(/^ACTION_/,'');
-        if(!action){if(kind!=='input_dispatch')delivery.push(e);continue;}
-        const recipient=p.window_key==null?kind:kind+':'+p.window_key;
-        if(action==='DOWN'||action==='0')open.set(recipient,{a:t,layer});
-        else if(action==='MOVE'||action==='2'){
-          const seq=open.get(recipient);
-          if(seq)seq.move??=t;
-        }else{
-          const seq=open.get(recipient);
-          open.delete(recipient);
-          if(!seq)continue;
-          if(located.some(([a,g])=>a<t&&g.b>seq.a))continue;
-          if((action==='UP'||action==='1')&&seq.move!=null&&t>seq.a&&
-             (kind!=='input_dispatch'||!interrupted(seq.a,t,p.window_key)))
-            sequences.push([seq.a,{...seq,b:t,step:1,simulated:true}]);
-          else blocked.push([seq.a,t]);
         }
       }
       sequences.sort((x,y)=>x[0]-y[0]);
@@ -2441,15 +2450,18 @@ globalThis.PerfSageReplay=(()=>{
       turns.sort((x,y)=>x[0]-y[0]);
       // Resolve direction only. Never stretch measured gestures across the
       // operation, or match a partial sequence to a guessed script ordinal.
-      if(plan&&turns.length===plan.total*plan.cycles&&
+      if(plan&&(turns.length===plan.total*plan.cycles||listTurns&&plan.steps.length===1)&&
          turns.every(([,turn],i)=>turn.simulated||turn.step===sign(i))){
         for(const [i,[,turn]] of turns.entries())if(turn.simulated){
           turn.step=sign(i);
           turn.namedDirection=true;
         }
-      }else if(listTurns)turns.length=0;
+      }else if(listTurns)turns=turns.filter(([,turn])=>!turn.simulated);
       let index=0;
-      for(const [,turn] of turns){turn.index=index;index+=turn.step;}
+      for(const [,turn] of turns){
+        turn.index=index;index+=turn.step;
+        if(turn.hint&&!turn.hint.coords.length)turn.hint.illustration=turn.step;
+      }
     }
     const motion={travel:indexed,swipes,turns,plan,listTurns,offsets};
     const context=!checkpoint&&start==null&&raw.page_context?.map(([at,k,l,p,n])=>[at,k,'',null,l,p,'owner',n]);
@@ -2763,17 +2775,16 @@ globalThis.PerfSageReplay=(()=>{
     const focus=v?.focus[lastAt(v.focus,t)-1];
     const returning=!recent&&v?.tasks.findLast(q=>q.toHome&&q.end<=t&&t<q.end+180000&&
       !(focus?.[0]>q.end&&!focus[1])&&!(v.launch>=q.end&&v.launch<=t));
-    const before=(v?.launch!=null||v?.launchHint)&&t<v.start;
+    const before=t<v?.desktopUntil||(v?.launch!=null||v?.launchHint)&&t<v.start;
     const desktop=!recent&&(before||!!focus?.[1]||t>=v?.homeHint);
     const unknownTask=!recent&&!desktop&&v?.systemLaunch?.at<=t;
-    const hintOnly=v?.launchHint&&!v.inferred;
-    const waiting=!!(!hintOnly&&v?.media.length&&!v.signals.length&&!v.contacts.length&&
+    const waiting=!!(v?.media.length&&!v.signals.length&&!v.contacts.length&&
       v.script?.[0]?.[0]!==-Infinity&&!v.pages[0]?.[1]?.inherited&&
       t<v.media[0][2][0][0]&&/^(preview_candidate|preview_output|video_output|video_render)$/.test(v.media[0][0]));
-    const awaitingDraw=!hintOnly&&v?.start!=null&&
+    const awaitingDraw=v?.start!=null&&
       (pendingDraw&&!pageAt(v,content)||content<v.start&&track.completions.length&&track.completions.at(-1)[0]>=v.start);
     const splash=!recent&&!desktop&&(unknownTask||!!waiting||!!awaitingDraw||
-      (v?.start!=null&&at<(hintOnly?v.opened:Math.max(v.ready??0,v.opened))));
+      (v?.start!=null&&at<Math.max(v.ready??0,v.opened)));
     const pageState=mediaAt(v,pendingDraw?content:gap?.display?at:t,content,
       pendingDraw?track.life[lastAt(track.life,content)-1]:life);
     const closed=life&&['ability_stop','performStop','stop'].includes(life[1])&&
@@ -2892,12 +2903,18 @@ globalThis.PerfSageReplay=(()=>{
     const showHint=hint&&t<hint.b+(hint.type==='input'?350000:135000)&&!active.length;
     const ghost=screen.parentElement.querySelector('.replay-inferred');
     const hasPosition=showHint&&hint.coords[0]?.[0]<=t;
-    ghost.hidden=!hasPosition||!visual.bounds;
-    if(!ghost.hidden){
+    const illustrated=showHint&&hint.illustration!=null&&!recent&&!phone.desktop;
+    ghost.hidden=!illustrated&&(!hasPosition||!visual.bounds);
+    if(illustrated){
+      const progress=hint.move==null||t<=hint.move?0:t>=hint.b?1:(t-hint.move)/(hint.b-hint.move);
+      ghost.style.left='50%';
+      ghost.style.top=(hint.illustration?50+hint.illustration*(24-48*progress):50)+'%';
+      ghost.title='按输入时序示意 · 实际位置未知';
+    }else if(!ghost.hidden){
       const [x,y]=fingerPosition(hint,t);
       ghost.style.left=x*100/visual.bounds.width+'%';
       ghost.style.top=y*100/visual.bounds.height+'%';
-      ghost.title='派发坐标示意 · Trace 行 '+hint.line;
+      ghost.title=(hint.basis==='delivery'?'接收':'派发')+'坐标示意 · Trace 行 '+hint.line;
     }
     const dots=screen.parentElement.querySelectorAll('.replay-touch');
     for(const [i,dot] of dots.entries()){
@@ -2953,6 +2970,7 @@ globalThis.PerfSageReplay=(()=>{
     if(clue&&!clue.confirmed)captionLine.textContent=[pointTitles[clue.event],clue.name,captionLine.textContent].filter(Boolean).join(' · ');
     if(visual?.discontinuous)captionLine.textContent='上下文未知 · '+(state?.reference?'上步页面参考 · ':'')+captionLine.textContent;
     if(visual?.scrollHint)captionLine.textContent+=' · 滑动按操作名示意';
+    if(t<visual?.desktopUntil)captionLine.textContent='桌面阶段示意 · 等待应用绘制';
     if(t>=visual?.homeHint)captionLine.textContent='返回桌面 · 操作名示意';
     captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,(output?.line??state.line)!=null?'Trace 行 '+(output?.line??state.line):null,
       output?.request?'同期相机服务请求行 '+output.request+'，未确认会话归属':null].filter(Boolean).join(' · '):'';
@@ -2978,7 +2996,6 @@ globalThis.PerfSageReplay=(()=>{
     const caption=screen.querySelector('.replay-splash span');
     caption.textContent=unknownTask?(visual.systemLaunch.view==='icon'?'图标启动 · 缺少应用绘制帧':'从最近任务打开 · 应用未确认'):
       waiting?'等待首个画面点位':
-      visual?.launchHint&&!visual.inferred?'启动示意 · 入口未确认':
       visual?.removed<=t||t>=visual?.opened?'等待应用内容信号':'启动窗口';
     if(visual){
       if(visual.homeHint!=null&&t>=visual.homeHint-220000&&t<visual.homeHint){
@@ -3208,10 +3225,12 @@ globalThis.PerfSageReplay=(()=>{
     }
     for(let i=phone.floating.length;i<layersOnScreen.length;i++)layersOnScreen[i].hidden=true;
     const interaction=paintInteraction(systemPanel,visual,t,phone);
-    const inferredLabel=!showHint?'':hint.type==='input'?
+    const inferredLabel=!showHint?'':illustrated?
+      (hint.illustration===0?'中心点击 · ':'')+'按输入时序示意 · 位置未知':
+      hint.type==='input'?
       '按下'+(t>=hint.move?'→移动':'')+(t>=hint.b?'→抬起':'')+' · 位置未知':
       (hint.type==='tap'?'点击':'滑动')+'示意 · '+
-      (hasPosition?(visual.bounds?'派发坐标':'有坐标，缺少尺寸'):'位置未知');
+      (hasPosition?(visual.bounds?hint.basis==='delivery'?'接收坐标':'派发坐标':'有坐标，缺少尺寸'):'位置未知');
     cue.textContent=holding?'上滑停顿 · '+Math.round((t-recent.begin)/1000)+' ms':
       recent&&t>=recent.at&&t<(recent.dismiss?.a??recent.clear??recent.end)?(t>=recent.confirmedAt?'已进入多任务':'多任务动效'):
       recent&&t>=recent.exit?'任务移除动效结束':
@@ -3236,7 +3255,7 @@ globalThis.PerfSageReplay=(()=>{
         showHint?'':input[1]==='input_dispatch'?'输入派发':'收到输入 · 位置未知'):'';
     if(inferredLabel){
       cue.textContent=[cue.textContent,inferredLabel].filter(Boolean).join(' · ');
-      cue.title=layers[hint.layer]+' · '+(hint.basis==='dispatch'?'输入派发起点':hint.basis)+' · Trace 行 '+hint.line;
+      cue.title=layers[hint.layer]+' · '+(hint.basis==='dispatch'?'输入派发起点':hint.basis==='delivery'?'输入接收起点':hint.basis)+' · Trace 行 '+hint.line;
     }
     const keyboard=phone.panel?.view==='keys';
     cue.style.bottom=keyboard||visual?.bounds&&active.some(c=>c.coords[0][2]>.72*visual.bounds.height)?'75%':'';
