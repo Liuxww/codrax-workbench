@@ -609,14 +609,14 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       supply_marks:Object.fromEntries([...supplyMarks].map(([tid,marks])=>[tid,[...marks.values()]])),
       supply_bands:w.supply_bands?.filter(b=>visible.has(String(b.thread_id))).map(b=>b.label?b:{...b,label:'算力供给'})};
   }
-  function windowView(w,label,open){
+  function windowView(w,label,open,sheetScale){
     if(!w)return '';
     w=conclusionFocus(w);
     const fenceContext=!startupSupport(w)&&(w.context_kind==='requested_window_raw_facts'||
       ['fence_chain_facts','fence_window_cohort'].includes(w.source_kind));
     const frameContext=!startupSupport(w);
     if(frameContext&&w.axis_origin_ms==null&&Number.isFinite(w.start_ns))w={...w,axis_origin_ms:w.start_ns/1e6};
-    const id='frame-evidence-'+(++serial),duration=Math.max(.01,w.duration_ms),x=t=>180+t/duration*920;
+    const id='frame-evidence-'+(++serial),duration=sheetScale||Math.max(.01,w.duration_ms),x=t=>180+t/duration*920;
     // A continuous single-frame group needs no artificial split every tenth of the axis.
     const singleFrame=!!w.supply_marks;
     const denseOutlines=spans=>{
@@ -731,7 +731,7 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
       let supplyDrawn=false;
       anchors.set(key,y+10);
       const fullName=threadName(key);
-      const nameLines=singleFrame&&/^\d+$/.test(key)?
+      const nameLines=(singleFrame||sheetScale)&&/^\d+$/.test(key)?
         [...recordedThreadName(key).match(/.{1,16}/gu),`TID ${key}`]:fullName.match(/.{1,23}/gu)||[''];
       pieces.push(`<text data-frame-trace-thread="${esc(key)}" x="5" y="${y+13}" font-size="13" font-weight="600"><title>${esc(fullName)}</title>${nameLines.map((line,i)=>`<tspan x="5" dy="${i?16:0}">${esc(line)}</tspan>`).join('')}</text>`);
       const notes=[...(relationNotes.get(key)||[])];
@@ -807,7 +807,12 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
             }
           }
           const labelOffset=key?Math.max(16,key.marks.length*16):0;
-          pieces.push(`<g data-frame-trace-event="${esc(e.id??'')}" data-frame-trace-source="${esc(scopeOf(e,track)[0])}" data-frame-trace-thread="${esc(scopeOf(e,track)[1])}" data-frame-trace-refkind="${esc(scopeOf(e,track)[2])}" data-frame-trace-depth="${esc(e.depth??0)}" data-frame-trace-detail="${esc(text)}" tabindex="0" role="button" aria-label="${esc(text)}" opacity="${evidence.size && !key && !selection ? 0.48 : 1}">${point?(wakeupChain?`<path d="M ${x(e.start_ms)} ${yy+2} L ${x(e.start_ms)} ${yy+16}" stroke="${color}" stroke-width="2"/>`:`<circle cx="${x(e.start_ms)}" cy="${yy+9}" r="5" fill="${color}"/>`):`<rect x="${x(e.start_ms)}" y="${yy}" width="${width}" height="18" rx="2" fill="${color}"/>`}<title>${esc(text)}</title>${highlights.join('')}${!point&&width>70+labelOffset?`<text x="${x(e.start_ms)+3+labelOffset}" y="${yy+13}" font-size="10" ${key&&wakeupChain&&!outlineEvidence?`font-weight="700" fill="${tone(key.rank)}"`:''} pointer-events="none">${esc(e.name.slice(0,Math.floor((width-labelOffset)/7)-1))}</text>`:''}</g>`);
+          const eventLabel=sheetScale&&!e.clipped&&width>labelOffset+7*(e.name.length+13)?
+            e.name+'  '+(e.end_ms-e.start_ms).toFixed(3)+' ms':e.name;
+          const role=track.kind==='slice'&&track.thread_role&&!point&&!e.clipped&&!e.open_end?track.thread_role:'';
+          const spot=sheetScale?` data-spot="${esc(JSON.stringify([e.start_ms,e.end_ms,e.name,track.thread_id??track.thread_key]))}"`+
+            (role?` data-call-role="${esc(role)}"`:''):'';
+          pieces.push(`<g${spot} data-frame-trace-event="${esc(e.id??'')}" data-frame-trace-source="${esc(scopeOf(e,track)[0])}" data-frame-trace-thread="${esc(scopeOf(e,track)[1])}" data-frame-trace-refkind="${esc(scopeOf(e,track)[2])}" data-frame-trace-depth="${esc(e.depth??0)}" data-frame-trace-detail="${esc(text)}" tabindex="0" role="button" aria-label="${esc(text)}" opacity="${!sheetScale && evidence.size && !key && !selection ? 0.48 : 1}">${point?(wakeupChain?`<path d="M ${x(e.start_ms)} ${yy+2} L ${x(e.start_ms)} ${yy+16}" stroke="${color}" stroke-width="2"/>`:`<circle cx="${x(e.start_ms)}" cy="${yy+9}" r="5" fill="${color}"/>`):`<rect x="${x(e.start_ms)}" y="${yy}" width="${width}" height="18" rx="2" fill="${color}"/>`}<title>${esc(text)}</title>${highlights.join('')}${!point&&width>70+labelOffset?`<text x="${x(e.start_ms)+3+labelOffset}" y="${yy+13}" font-size="10" ${key&&wakeupChain&&!outlineEvidence?`font-weight="700" fill="${tone(key.rank)}"`:''} pointer-events="none">${esc(eventLabel.slice(0,Math.floor((width-labelOffset)/7)-1))}</text>`:''}</g>`);
         });
         // Place narrow groups first. Overlapping causes keep their own outlines and numbers.
         const badgePositions=[],badges=[];
@@ -984,11 +989,12 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     const evidence=resolveEvidence(frame);
     return evidence?.then?evidence.then(value=>renderEvidence(value,side)):renderEvidence(evidence,side);
   }
-  function renderEvidence(evidence,side){
+  function renderEvidence(evidence,side,scale){
     if(!evidence)return '';
     if(evidence.startup)return `<section class="frame-trace-evidence"><h4>${esc(evidence.title)}</h4><div class="startup-timeline-legend"><span style="--c:#64ac8c">Running</span><span style="--c:#e0aa56">Runnable</span><span style="--c:#b5bdc9">等待</span><span style="--c:#7cabc0">函数调用栈</span><span style="--c:#c92539">关键耗时与唤醒关系</span></div>${startupView(evidence.target,evidence.single_group?'启动过程':'启动记录')}<p class="frame-trace-detail"></p></section>`;
     const cohort=evidence.target?.source_kind==='fence_window_cohort';
-    return `<section class="frame-trace-evidence"><h4>${esc(evidence.title||'Trace缩略图')}</h4><p>绿色 Running · 橙色 Runnable · 灰色等待 · ${evidence.target?.evidence_kind==='wakeup_chain'?'紫色等待关系':'蓝色函数'}${cohort?' · 浅黄分析窗口':''}</p>${windowView(evidence.target,cohort?'当前 Trace':side==='baseline'?'基线版本':'目标版本',true)}${windowView(evidence.baseline,side==='baseline'?'目标版本 · 对应帧':'基线版本 · 对应帧',true)}<p class="frame-trace-detail"></p></section>`;
+    const draw=(w,name)=>scale&&w?windowView({...w,axis_origin_ms:0},name,true,scale):windowView(w,name,true);
+    return `<section class="frame-trace-evidence"><h4>${esc(evidence.title||'Trace缩略图')}</h4><p>${scale?'按各自窗口起点对齐 · ':''}绿色 Running · 橙色 Runnable · 灰色等待 · ${evidence.target?.evidence_kind==='wakeup_chain'?'紫色等待关系':'蓝色函数'}${cohort?' · 浅黄分析窗口':''}</p>${draw(evidence.target,cohort?'当前 Trace':side==='baseline'?'基线版本':'目标版本',true)}${draw(evidence.baseline,side==='baseline'?'目标版本 · 对应帧':'基线版本 · 对应帧',true)}<p class="frame-trace-detail"></p></section>`;
   }
   if(typeof document!=='undefined'){
     const filterStageProblems=(panel,stage,overview=false)=>{
@@ -1129,6 +1135,11 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
     if(collapsed.size>4)release(collapsed.values().next().value);
   }
   return {render,renderEvidence,attributionWindow,causeTitle,resolveEvidence,savedEvidence,conclusionFocus,
+    sheetView(w,scale,region){
+      if(!region)return windowView({...w,axis_origin_ms:0},'',true,scale);
+      const zoom=cropStartup(w,{...region,phase_overview:true,evidence_events:w.evidence_events});
+      return windowView({...zoom,analysis_range:null,focus:null,supply_marks:null},'',true,scale);
+    },
     release,collapse,reopen:panel=>collapsed.delete(panel),
     beginFramePage:()=>{startupWindows.clear();collapsed.clear();}};
 })();

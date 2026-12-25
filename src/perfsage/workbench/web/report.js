@@ -66,23 +66,32 @@ function sendReportContext(){
 summaryReturn.addEventListener('click',()=>{
   frame.contentWindow.postMessage({type:'perfsage.return-to-summary',load_id:loadId},'*');
 });
-frame.addEventListener('load', () => { loading.hidden = true; });
+frame.addEventListener('load', () => {
+  document.body.classList.remove('opening-sheet');
+  loading.hidden = true;
+});
 frame.addEventListener('error', () => {
   loading.textContent = '报告加载失败，请刷新页面重试。';
   loading.hidden = false;
 });
 
 function loadReport(page='', platform='', issue=null) {
+  const sheet=!!issue?.has('sheet');
+  document.body.classList.toggle('opening-sheet',sheet);
+  document.body.classList.toggle('viewing-sheet',sheet);
   loadId = crypto.getRandomValues(new Uint32Array(4)).join('-');
   reportPlatform = platform;
   summaryReturn.hidden = true;
   const params = new URLSearchParams({load_id:loadId,feedback:'1',frame_chat:'1',summary_return:'1',viewer:'compact'});
+  params.set('sheet_revision',revision);
+  params.set('sheet_artifact',artifact);
   if(issue)for(const key of ['issue_key','issue_index','issue_side'])params.set(key,issue.get(key));
   if (platform) params.set('app_platform',platform);
   status.replaceChildren();
-  loading.textContent = '正在加载分析报告…';
+  loading.textContent = sheet?'正在加载问题证据单…':'正在加载分析报告…';
   loading.hidden = false;
-  frame.src = API + `/artifacts/${encodeURIComponent(artifact)}/online?${params}` + (page ? '#'+page : '');
+  const fragment=issue?.has('sheet')?'#'+issue.toString():page?'#'+page:'';
+  frame.src = API + `/artifacts/${encodeURIComponent(artifact)}/online?${params}` + fragment;
 }
 
 window.addEventListener('message',async event => {
@@ -94,6 +103,18 @@ window.addEventListener('message',async event => {
   if (event.source !== frame.contentWindow || event.origin !== 'null') return;
   const data = event.data;
   if (!data || data.load_id !== loadId) return;
+  if(data.type==='perfsage.sheet-opened'){
+    document.body.classList.add('viewing-sheet');
+    return;
+  }
+  if(data.type==='perfsage.sheet-closed'){
+    document.body.classList.remove('viewing-sheet');
+    const issue=new URLSearchParams(location.hash.slice(1));
+    if(!issue.has('sheet'))return;
+    issue.delete('sheet');
+    history.replaceState(null,'','#'+issue);
+    return;
+  }
   if(data.type==='perfsage.summary-return-visible'){
     summaryReturn.hidden=data.visible!==true;
     return;
@@ -180,10 +201,14 @@ window.addEventListener('message',async event => {
   }
 });
 assistantView.src='/?report_assistant=1';
-const issue = new URLSearchParams(location.hash.slice(1));
-if(issue.has('issue_key') && issue.get('revision')===revision){
-  loadReport('frame',issue.get('section'),issue);
-}else{
-  if(issue.has('issue_key'))result.textContent='报告已更新，无法定位原帧。';
-  loadReport();
+function openLocation(){
+  const issue = new URLSearchParams(location.hash.slice(1));
+  if(issue.has('issue_key') && issue.get('revision')===revision){
+    loadReport('frame',issue.get('section'),issue);
+  }else{
+    if(issue.has('issue_key'))result.textContent='报告已更新，无法定位原帧。';
+    loadReport();
+  }
 }
+window.addEventListener('hashchange',openLocation);
+openLocation();

@@ -11,7 +11,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from .artifact_reads import file_stamp, record_stamp, verified_file
 from .contracts import WorkbenchError, request_digest
@@ -436,6 +436,10 @@ def _project(value,*,label=False):
                 projected[key]=[link for ref in item if (link:=_http_link(ref))] if isinstance(item,list) else []
             elif key in ('trace_url','baseline_trace_url','base_trace_url'):
                 projected[key]=_http_link(item)
+                # Retain only an explicit capture version, never a local path.
+                if key=='trace_url' and 'vsync_id' in value and isinstance(item,str) and item.startswith('file:'):
+                    match=re.match(r'(\d+(?:\.\d+)*)版本_',unquote(item.rsplit('/',1)[-1]))
+                    if match:projected['trace_version_label']=match[1]+' 版'
             elif key in ('local_trace','file_url','source_path','trace_path','path','run_dir','workspace'):
                 projected[key]=''
             else:
@@ -598,8 +602,9 @@ def _online_projection_identity(request,link_inputs):
     # Trace and Fence reports embed the Trace link renderer in the saved HTML.
     version=3 if kind=='fence-gap' else 1
     if kind=='trace':
-        # Reproject saved frame differences with the slowdown-based display threshold.
-        version=30 if request.get('frame_platform')=='auto' else 29
+        # Reuse sealed results, including their lazy Trace windows, with the
+        # shareable evidence sheet UI instead of a pre-sheet HTML cache.
+        version=46 if request.get('frame_platform')=='auto' else 45
     prefix=TRACE_PRIORITY_ENCODING if kind=='trace' else TRACE_LINK_ENCODING
     # Gap delivery changes after publication and is shown in job details only.
     return prefix+request_digest((f'workbench-online-report/{version}',kind,link_inputs,None))

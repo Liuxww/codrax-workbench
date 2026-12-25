@@ -71,7 +71,8 @@ async function checkReportPlatform() {
   reportFrame.contentWindow={};
   const viewer={
     URLSearchParams,TextEncoder,TextDecoder,AbortController,crypto:require('node:crypto').webcrypto,location:{hash:'',origin:'http://testserver'},
-    document:{body:{dataset:{artifact:'published',job:'job',project:'p',revision:'saved'}},
+    document:{body:{classList:{toggle(k,v){this[k]=v;},add(k){this[k]=true;},remove(k){delete this[k];}},
+      dataset:{artifact:'published',job:'job',project:'p',revision:'saved'}},
       getElementById:control,createElement:tag=>new Element(tag),createTextNode:value=>Object.assign(new Element('#text'),{textContent:value})},
     window:{addEventListener:(key,handler)=>windowListeners[key]=handler},
     fetch:async url=>{
@@ -204,6 +205,31 @@ async function checkReportPlatform() {
   const layout=fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'report.html'),'utf8');
   assert.match(layout,/id="report-assistant-title">Codrax 助手/);
   assert.doesNotMatch(layout,/assistant-close|frame-chat-close|id="report-assistant" hidden/);
+  const direct=new URLSearchParams({section:'guest',issue_side:'target',issue_index:12,issue_key:'abc',
+    sheet:JSON.stringify({button:1,name:'锁等待',candidate:0}),revision:'saved'});
+  viewer.location.hash='#'+direct;
+  windowListeners.hashchange();
+  const shared=new URL(reportFrame.src,viewer.location.origin);
+  assert.equal(shared.searchParams.get('app_platform'),'guest');
+  assert.equal(shared.searchParams.get('sheet_artifact'),'published');
+  assert.equal(shared.searchParams.get('sheet_revision'),'saved');
+  assert.equal(shared.hash,viewer.location.hash);
+  assert(viewer.document.body.classList['viewing-sheet']);
+  viewer.history={replaceState(a,b,hash){viewer.location.hash=hash;}};
+  await receiveReportMessage({type:'perfsage.sheet-closed',load_id:shared.searchParams.get('load_id')});
+  assert(!viewer.document.body.classList['viewing-sheet']);
+  assert(!viewer.location.hash.includes('sheet='));
+  const previousHash=viewer.location.hash;
+  await receiveReportMessage({type:'perfsage.sheet-opened',load_id:shared.searchParams.get('load_id')});
+  assert(viewer.document.body.classList['viewing-sheet']);
+  await receiveReportMessage({type:'perfsage.sheet-closed',load_id:shared.searchParams.get('load_id')});
+  assert(!viewer.document.body.classList['viewing-sheet']);
+  assert.equal(viewer.location.hash,previousHash);
+  direct.set('revision','old');
+  viewer.location.hash='#'+direct;
+  windowListeners.hashchange();
+  assert.equal(new URL(reportFrame.src,viewer.location.origin).hash,'');
+  assert.match(control('feedback-result').textContent,/报告已更新/);
 }
 async function checkChatCopy() {
   const raw='## 标题\n\n**原文**\n- 中文';

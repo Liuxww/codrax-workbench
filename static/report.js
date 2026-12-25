@@ -203,7 +203,8 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     return target+' 对比基线 VSync '+ids;
   }
   tabs.forEach(t => t.addEventListener("click", () => showPage(t.dataset.pageTarget)));
-  const initial = location.hash.replace("#","") || (REPORT_DATA.frame?.evidence_preview_only?'frame':'overview');
+  const sheetLink=location.hash.includes('sheet=')?new URLSearchParams(location.hash.slice(1)):null;
+  const initial = sheetLink?'frame':location.hash.replace("#","") || (REPORT_DATA.frame?.evidence_preview_only?'frame':'overview');
   if (["overview","frame"].includes(initial)) showPage(initial);
   if(!['overview','frame'].includes(initial))showPage('overview');
 
@@ -3196,6 +3197,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const waits=(r.waitDetails||[]).map(w=>'<div class="analysis-result-evidence" data-wait-change><strong>'+
         esc(w.title)+'</strong>　'+esc(w.text)+'</div>');
       return resultItem(r.report_rank??idx+1,`
+            <button type="button" class="pager-btn share-cause" data-share-row="${results.indexOf(r)}"
+              data-share-rank="${esc(r.rank??'')}" data-share-kind="${matched?'difference':r.attribution_group?'ledger':'saved'}">传递问题</button>
             <div class="analysis-result-root" title="${esc(r.root_cause||'')}">${esc(name)}</div>
               ${frequencyCapEvidence(r)}
               ${dependencyOccupancy&&r.attribution_group?'<div class="analysis-result-evidence">影响时长 '+esc(r.amount)+'</div>':''}
@@ -3939,13 +3942,14 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           ${baselineTraceButtons(i.baseline_traces)}<p>未找到可信的目标对应帧，无法计算差异。</p></section>`
       : unmatchedPanel(i.baseline_match,i.baseline_traces,i.baseline_trace_missing,frame.drawing_series?.[i.drawing_timeline?.series_id]);
 
-    return `<article class="frame-card" data-frame-index="${idx}">
+    return `<article class="frame-card" data-frame-index="${idx}" data-visible-index="${index}">
       <div class="frame-header">
         <div>
           <div class="frame-title">
             <h2>${i.interval_label?`区间：${esc(i.interval_label)}`:`帧 ID：${esc(frameDisplayName(i,idx))}`}</h2>
               ${badge}${priorityBadge}
               <button type="button" class="pager-btn replay-open" data-replay-frame="${index}">▷ 用户操作回放</button>
+              <button type="button" class="pager-btn" data-share-frame>传递整帧</button>
               ${typeof feedbackLoad!=='undefined' && feedbackLoad && feedbackParams.has('frame_chat') ? `<button type="button" class="pager-btn" data-chat-card="${index}">对此帧提问</button>` : ''}
               ${frameMechanismBadges(i.target)}
               ${frameMechanismBadges(activeBaseline?.baseline||i.baseline, peer+' · ')}
@@ -4001,10 +4005,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     if(side==='target')trace.insertAdjacentHTML('beforebegin',drawingTimeline(item,option?.preview));
     if(!item.trace_evidence&&!detail){trace.remove();panel.dataset.thumbnailReady='1';return;}
     try{
-      const [evidence,baseline]=await Promise.all([api.resolveEvidence(item),
-        detail?api.resolveEvidence(detail):null]);
+      const window=await frameEvidence(item,detail);
       if(!trace.isConnected)return;
-      const window=detail?{...evidence,baseline:baseline?.baseline}:evidence;
       const frames={target:item.target,baseline:detail?.baseline||item.baseline};
       const projected={...window};
       for(const key of ['target','baseline']){
@@ -4013,8 +4015,14 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         const single=frameAttributionRows(frame);
         if(single)projected[key]=api.attributionWindow(window[key],frame,single);
       }
-      trace.innerHTML=api.renderEvidence(projected,side);
-      if(detail&&!baseline?.baseline){
+      const sheet=globalThis.PerfSageEvidenceSheet;
+      const pair=sheet?.pairing({item,frames:[frames.target,frames.baseline],side,
+        candidate:!!detail&&!option.original,comparison:framePairAttribution(item)});
+      const windows=[projected.target,projected.baseline];
+      const scale=pair?.confirmed&&windows.every(w=>w?.tracks?.length)?Math.max(...windows.map(w=>w.duration_ms)):null;
+      trace.innerHTML=api.renderEvidence(projected,side,scale);
+      if(scale)sheet.markDifferences(trace,windows,pair,scale);
+      if(detail&&!window.baseline){
         const gap=document.createElement('p');
         gap.className='muted';
         gap.textContent='未保存该基线帧的 Trace 缩略图。';
@@ -4035,7 +4043,59 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       }
     }
   }
+  async function frameEvidence(item,detail){
+    const api=globalThis.PerfSageFrameTraceEvidence;
+    const [evidence,baseline]=await Promise.all([api.resolveEvidence(item),
+      detail?api.resolveEvidence(detail):null]);
+    return detail?{...evidence,baseline:baseline?.baseline}:evidence;
+  }
+
+  const shareSelector='[data-share-frame],[data-share-row]';
+  function openFrameSheet(share,restore){
+      const card=share.closest('.frame-card');
+      const item=visibleFrames[Number(card.dataset.visibleIndex)];
+      const side=frSide?.value||'target';
+      const option=baselineOptions(item,codraxBaseline(item,side))[candidateIndex(item)];
+      const difference=share.dataset.shareKind==='difference';
+      // A folded pre-analysis difference always belongs to its original pair.
+      const detail=difference||option?.original?null:option?.detail||
+        (!item.baseline&&item.operation_frame_match?.candidates?.length?candidateDetails(item):null);
+      const peer=share.closest('.frame-analysis-column')?.previousElementSibling!=null;
+      const body=share.closest('.analysis-result-body');
+      const root=body?.querySelector('.analysis-result-root');
+      const frames=[item.target,detail?.baseline||item.baseline];
+      const rows=frames.map(f=>f&&frameAttributionRows(f));
+      const selected=peer?1:0;
+      const comparison=framePairAttribution(item);
+      const source=difference&&comparison?.status==='measured'?displayedFrameRows(item):
+        share.dataset.shareKind==='ledger'?rows[selected]:null;
+      const entry=source?.[Number(share.dataset.shareRow)];
+      const row=entry?.root_cause===root?.title?entry:null;
+      const issue=root&&{name:root.title||root.textContent,description:body.querySelector('.analysis-result-evidence')?.textContent,
+        rank:share.dataset.shareRank,row,selected,difference};
+      const name=issue?.name||getFrameFirstConclusion(item);
+      if(restore&&restore.name!==name)return false;
+      const impactSide=selected?(side==='target'?'baseline':'target'):side;
+      const scope=impactSide==='target'?targetItems:frame.baseline_items;
+      const impact=globalThis.PerfSageEvidenceSheet.impact(scope,item,name,impactSide,!issue,difference,card=>{
+        if(difference)return ['measured','new_frame'].includes(framePairAttribution(card)?.status)?displayedFrameRows(card):card.difference_results;
+        return frameAttributionRows(card.target)||card.target.analysis_results;
+      },causeClusterKey,frameComparisonKey);
+      const options=baselineOptions(item,codraxBaseline(item,side));
+      const matched=codraxBaseline(item,side)?options[0]?.detail?.baseline:
+        item.baseline_match?.matched&&!item.baseline_match.reference_only?item.baseline:null;
+      const links=[baselineTraceButtons(item.target_traces,frames[0]),baselineTraceButtons(item.baseline_traces,frames[1],matched)];
+      const locator={name,button:[...card.querySelectorAll(shareSelector)].indexOf(share),candidate:candidateIndex(item)};
+      const route={issue_index:items.indexOf(item),issue_key:item.frame_key,issue_side:side,
+        section:document.querySelector('[data-app-platform][aria-pressed="true"]')?.dataset.appPlatform||'report'};
+      globalThis.PerfSageEvidenceSheet.open({item,frames,rows,issue,side,candidate:!!detail,comparison,impact,links,locator,route,restore,
+        context:card.querySelector('.context-line').textContent.trim(),versions:REPORT_DATA.overview?.version_comparison,
+        load:()=>frameEvidence(item,detail)});
+      return true;
+  }
   frlist?.addEventListener('click',async event=>{
+    const share=event.target.closest(shareSelector);
+    if(share)return openFrameSheet(share);
     const replay=event.target.closest('[data-replay-frame],[data-drawing-replay]');
     if(replay){
       const index=replay.dataset.replayFrame??replay.closest('[id^="frame-thumbnail-"]').id.slice('frame-thumbnail-'.length);
@@ -4241,7 +4301,29 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   if(frm?.multiple)setOptions(frm,['matched','unmatched'],[],0,state=>state==='matched'?'已匹配':'未匹配');
   if(frb?.multiple)setOptions(frb,['jank','normal'],[],0,state=>state==='jank'?'基线丢帧':'基线未丢帧');
   cascadeFrame();frameUiReady=true;
-  if(feedbackLoad && feedbackParams.has('issue_key')){
+  if(sheetLink){
+    const side=sheetLink.get('issue_side');
+    const card=(side==='baseline'?frame.baseline_items:targetItems)?.[Number(sheetLink.get('issue_index'))];
+    let state;
+    try{state=JSON.parse(sheetLink.get('sheet'));}catch{ /* Invalid shared link. */ }
+    let opened=false;
+    if(card&&card.frame_key===sheetLink.get('issue_key')&&['target','baseline'].includes(side)&&
+        Number.isInteger(state?.button)&&Number.isInteger(state.candidate)&&
+        (state.candidate===0||baselineOptions(card,codraxBaseline(card,side))[state.candidate])){
+      candidateSelections.set(card,state.candidate);
+      focusReportFrame(card.frame_key,false,card,side);
+      const el=frlist.querySelector(`[data-visible-index="${visibleFrames.indexOf(card)}"]`);
+      const share=el?.querySelectorAll(shareSelector)[state.button];
+      opened=share&&openFrameSheet(share,state);
+    }
+    if(!opened){
+      renderFrames();
+      const notice=document.createElement('p');
+      notice.setAttribute('role','alert');
+      notice.textContent='证据链接已失效，无法定位原帧或问题。请从原报告重新传递。';
+      frlist.prepend(notice);
+    }
+  }else if(feedbackLoad && feedbackParams.has('issue_key')){
     const side=feedbackParams.get('issue_side');
     const card=(side==='baseline'?frame.baseline_items:targetItems)?.[Number(feedbackParams.get('issue_index'))];
     if(card && card.frame_key===feedbackParams.get('issue_key')){

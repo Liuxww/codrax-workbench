@@ -23,6 +23,13 @@ from perfsage.workbench.contracts import WorkbenchError
 from perfsage.workbench.online_view import online_view
 
 
+def test_trace_label_preserves_only_explicit_version():
+    frame = dict(vsync_id=3095, trace_url='file:///private/100%E7%89%88%E6%9C%AC_abc_ftrace-20261016.ftrace')
+    assert artifacts._project(frame) == dict(vsync_id=3095, trace_url='', trace_version_label='100 版')
+    frame['trace_url'] = 'file:///private/105版本/ftrace-20261016.ftrace'
+    assert artifacts._project(frame) == dict(vsync_id=3095, trace_url='')
+
+
 def render(name, view=None):
     rows = [dict(frame_key=name+str(i),target=dict(function_name='draw'),
                  trace_evidence=dict(target=dict(detail='x'*5000,which=name),label=name+str(i)))
@@ -87,6 +94,9 @@ def test_published_trace_and_download(tmp_path):
         assert "connect-src 'none'" in response.headers['content-security-policy']
         assert response.headers['cache-control'] == 'private, no-store'
         compact = body(response)
+        assert compact.count(b'globalThis.PerfSageEvidenceSheet=') == 1
+        assert b'data-share-row=' in compact and b'data-share-frame' in compact
+        assert b'perfsage.sheet-closed' in compact
         assert compact.count(b'perfsage.summary-return-visible') == 1
         assert b'perfsage.summary-return-visible' not in original
         assert compact.count('对此帧提问'.encode()) == 1

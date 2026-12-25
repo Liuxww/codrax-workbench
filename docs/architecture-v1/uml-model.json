@@ -1430,6 +1430,7 @@
       "members": [
         "project application_checks into overview; native absence/ambiguity keeps default results",
         "project(result_refs, snapshot_ref, viewer, prepared_frames?): ReportView",
+        "Frame evidence sheet: authorized report revision + section, side, frame key/index, selected cause and preview -> saved per-side Trace marks, scoped counts and shared brief. Confirmed pairs only for deltas. No analysis rerun.",
         "saved supply display: supply_preview_projection -> saved-supply-band/1; final cause IDs and exposed Sleep/lock detail own supply/cap/ramp witnesses, never unreferenced blocker candidates; >=1ms weighted display aggregation within continuous same-CPU Running; source/thread scoped, missing frequency unknown; no Trace query or root decision",
         "Frame marks bind each grouped function or lock call to its unique source/thread/Store index and clip its own range. Typed state intervals clip only matching scheduler tracks. Dependency supply never owns the waiting thread band.",
         "saved version roots: native-report-version-comparison/1 -> shared C++ category signatures, side/source/observation unions, complete expected populations or explicit unknown; Python binds native IDs and formats summaries",
