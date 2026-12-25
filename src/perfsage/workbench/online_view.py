@@ -24,6 +24,23 @@ SCRIPT = b'<script>/* Frame-key-bound evidence, not a standalone Trace explorer.
 CLOSE = b'</script>'
 BLOCK = re.compile(rb'<script type="application/(gzip|json)" id="(codrax-(?:answer|trace-window|frame-evidence|baseline-evidence)-[0-9]+)">')
 MISSING = "if(!node)throw new Error('报告证据数据缺失');".encode()
+# Keep the saved report in charge of restoring the dialog and its scroll position.
+SUMMARY_RETURN = b"""<script>
+(() => {
+  const button=document.getElementById('frameReturnToOperationSummary');
+  const params=new URLSearchParams(location.search);
+  const load_id=params.get('load_id');
+  if(!button || parent===window || !load_id || !params.has('summary_return'))return;
+  button.style.display='none';
+  new MutationObserver(()=>{
+    parent.postMessage({type:'perfsage.summary-return-visible',load_id,visible:!button.hidden},'*');
+  }).observe(button,{attributeFilter:['hidden']});
+  window.addEventListener('message',event=>{
+    if(event.source===parent && event.data?.type==='perfsage.return-to-summary' &&
+       event.data.load_id===load_id && !button.hidden)button.click();
+  });
+})();
+</script>"""
 # Reuse the saved reader's decompressor, recursive window resolution and LRU.
 # The opaque sandbox cannot fetch. Only its authenticated parent reads parts.
 BRIDGE = """
@@ -158,7 +175,7 @@ def _layout(html, platform):
     }
 """.encode(), (insert,len(html)))
     # Preserve the selected template's closing tag and the shared navigation.
-    return View(before+((begin,start),(end,limit),(tail,hook),None,*suffix),start,end)
+    return View(before+((begin,start),(end,limit),(tail,script),SUMMARY_RETURN,(script,hook),None,*suffix),start,end)
 
 
 def _parts(html, view):

@@ -84,6 +84,8 @@ def test_published_trace_and_download(tmp_path):
         assert "connect-src 'none'" in response.headers['content-security-policy']
         assert response.headers['cache-control'] == 'private, no-store'
         compact = body(response)
+        assert compact.count(b'perfsage.summary-return-visible') == 1
+        assert b'perfsage.summary-return-visible' not in original
         assert compact.count('对此帧提问'.encode()) == 1
         assert b'id="codrax-frame-evidence-0"' not in compact
         assert b'"frame_key":"single255"' in compact
@@ -126,6 +128,7 @@ def test_mixed_platform_ids_are_local(tmp_path):
         assert 'content-encoding' not in response.headers
         html = body(response)
         assert html.count(b'<template data-platform-report=') == 1
+        assert html.index(b'selectedSection.replaceWith') < html.index(b'perfsage.summary-return-visible')
         assert html.count(b'</template>') == html.count(b'<template ')
         assert html.count(b'data-app-platform="') >= 2
         assert f'"frame_key":"{key}0"'.encode() in html

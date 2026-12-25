@@ -16,6 +16,7 @@ label{display:block;font-weight:500;font-size:12px;margin:14px 0;color:#526072}i
 .report-page #report-loading{padding:12px 20px;color:var(--muted)}
 .feedback-bar{display:flex;align-items:center;gap:16px;padding:6px 18px;border-bottom:1px solid var(--border);background:#fafafa}
 .feedback-bar button{font-size:13px;padding:5px 12px}
+#return-operation-summary{white-space:nowrap;color:#245ba8}
 .feedback-bar a,.issue-card a{color:#245ba8;white-space:nowrap}
 #feedback-result{color:#37645c;margin-right:auto}
 #feedback-dialog{width:min(440px,95vw);padding:24px;border:1px solid var(--border);border-radius:14px}

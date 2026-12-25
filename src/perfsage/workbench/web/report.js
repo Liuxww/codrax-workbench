@@ -1,6 +1,7 @@
 const API = '/api/workbench/v1';
 const {artifact,job,project} = document.body.dataset;
 const frame = document.getElementById('report-frame');
+const summaryReturn = document.getElementById('return-operation-summary');
 const status = document.getElementById('evidence-status');
 const loading = document.getElementById('report-loading');
 let loadId, reportPlatform;
@@ -62,6 +63,9 @@ function sendReportContext(){
   pendingFrame=null;
 }
 
+summaryReturn.addEventListener('click',()=>{
+  frame.contentWindow.postMessage({type:'perfsage.return-to-summary',load_id:loadId},'*');
+});
 frame.addEventListener('load', () => { loading.hidden = true; });
 frame.addEventListener('error', () => {
   loading.textContent = '报告加载失败，请刷新页面重试。';
@@ -71,7 +75,8 @@ frame.addEventListener('error', () => {
 function loadReport(page='', platform='', issue=null) {
   loadId = crypto.getRandomValues(new Uint32Array(4)).join('-');
   reportPlatform = platform;
-  const params = new URLSearchParams({load_id:loadId,feedback:'1',frame_chat:'1',viewer:'compact'});
+  summaryReturn.hidden = true;
+  const params = new URLSearchParams({load_id:loadId,feedback:'1',frame_chat:'1',summary_return:'1',viewer:'compact'});
   if(issue)for(const key of ['issue_key','issue_index','issue_side'])params.set(key,issue.get(key));
   if (platform) params.set('app_platform',platform);
   status.replaceChildren();
@@ -89,6 +94,10 @@ window.addEventListener('message',async event => {
   if (event.source !== frame.contentWindow || event.origin !== 'null') return;
   const data = event.data;
   if (!data || data.load_id !== loadId) return;
+  if(data.type==='perfsage.summary-return-visible'){
+    summaryReturn.hidden=data.visible!==true;
+    return;
+  }
   if(data.type==='perfsage.report-part'){
     const {key,token,load_id}=data;
     if(typeof key!=='string'||!/^codrax-(answer|trace-window|frame-evidence|baseline-evidence)-[0-9]+$/.test(key)||
