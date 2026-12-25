@@ -41,7 +41,9 @@ def test_anonymous_demo_links_and_assets(service):
     assert 'style-src \'self\'' in guide.headers['content-security-policy']
     assert '<style>' not in guide.text
     demos = ('login', 'analysis', 'reports', 'shared', 'version', 'create',
-             'reading', 'operation', 'filters', 'evidence', 'issues', 'transfer', 'replay', 'matching')
+             'reading', 'operation', 'filters', 'evidence', 'issues', 'transfer', 'replay', 'matching',
+             'askframe', 'feedback', 'starttask', 'startread', 'single', 'coverage', 'candidates',
+             'chatdemo', 'personal', 'sheet')
     assert guide.text.count('<video ') == len(demos)
     for step, name in enumerate(demos, 1):
         section = guide.text.split(f'<h2 id="step-{step}">')[1].split('<h2')[0]
@@ -51,17 +53,25 @@ def test_anonymous_demo_links_and_assets(service):
         assert '<video controls playsinline preload="none"' in section
         if name == 'reading':
             assert 'href="guide/reading-en.mp4" hreflang="en"' in section
+        if step >= 15:
+            assert '无配音，画面有操作提示' in section
+            assert 'hreflang=' not in section and 'data-captions=' not in section
     resources = set(re.findall(r'(?:src|poster|href)="guide/([^"]+)"', guide.text))
     assert resources == guide_files(guide.content)
     assert {'manual.css', 'manual.js', 'compare.png', 'results.png'} <= resources
     assert {'shared-ready.png', 'directory-form.png', 'version-form.png', 'version-chosen.png'} <= resources
+    assert {'direct.png', 'retention.png', 'plug.png', 'admin.png'} <= resources
+    silent = {name + '.mp4' for name in demos[14:]}
     for name in resources:
         response = client.get('/help/guide/' + name)
         assert response.status_code == 200
         if name.endswith('.mp4'):
             assert response.headers['content-type'] == 'video/mp4'
             assert response.content[4:8] == b'ftyp'
-            assert b'soun' in response.content and b'mp4a' in response.content
+            if name in silent:
+                assert b'vide' in response.content and b'soun' not in response.content
+            else:
+                assert b'soun' in response.content and b'mp4a' in response.content
         elif name.endswith('.png'):
             assert response.headers['content-type'] == 'image/png'
             assert response.content.startswith(b'\x89PNG')
@@ -137,6 +147,9 @@ def test_guide_navigation_targets_existing_headings():
     for (_, menu), (_, section) in zip(groups, sections):
         assert re.findall(r'<a href="#([^"]+)">([^<]+)</a>', menu) == re.findall(r'<h2 id="([^"]+)">([^<]+)</h2>', section)
     assert '14 校验帧匹配结果' in dict(groups)['操作回放与帧匹配']
+    assert {'report-help', 'tools', 'differences', 'retention', 'account-help', 'admin'} <= ids
+    assert '24 使用 Excel 指定分析时间窗' in dict(groups)['数据准备与任务创建']
+    assert '#step-24' not in dict(groups)['对话与技能']
     assert '应用丢帧数量对比' in dict(sections)['应用统计与操作统计']
     assert '操作丢帧数量对比' in dict(sections)['应用统计与操作统计']
     assert '问题清单' not in html and '主要问题' not in html
