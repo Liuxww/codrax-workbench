@@ -429,6 +429,13 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         drafts=[AI(content=answer)]
     model=install([*calls,*drafts])
     bound=[]
+    if answer_mode=='cause':
+        prompts=[]
+        generate=type(model)._generate
+        def capture_prompt(self,messages,*args,**kwargs):
+            prompts.append(messages[0].text)
+            return generate(self,messages,*args,**kwargs)
+        monkeypatch.setattr(type(model),'_generate',capture_prompt)
     def bind(self,tools,**kwargs):
         bound.append({t.name for t in tools})
         return self
@@ -440,7 +447,11 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         reply=result.json()['reply']
         assert '40 ms' in reply and 'frame_start' in reply and '布局负载' not in reply
         assert ('Trace 快查实测' in reply)==(answer_mode=='details')
-        if answer_mode=='cause':assert '| frame_start | 40 ms[' in reply
+        if answer_mode=='cause':
+            assert '| frame_start | 40 ms[' in reply
+            assert '答复和表格都用日常中文' in prompts[0]
+            assert '不含它调用的其他函数' in prompts[-1]
+            assert '不能当作完整耗时差的下限' in prompts[-1]
         assert '{{M' not in reply and 'query_trace' not in reply
         assert sum(c['tool']=='query_trace' for c in result.json()['tool_calls'])==1
     assert not bound[0].intersection({'prepare_task','prepare_analysis','inspect_trace','inspect_saved_frame'})

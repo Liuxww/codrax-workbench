@@ -45,6 +45,22 @@ def test_frame_cause_keeps_supporting_rows_and_distinct_evidence_tables():
     assert '39.363 ms' in evidence.render(dump,sources,True)
 
 
+def test_inquiry_repair_keeps_table_structure_only_for_verified_rows():
+    evidence=TraceEvidence()
+    token=evidence.quick_token(2,'measure 178.12 ms，基线 134.776 ms，差值 43.344 ms。')
+    header='| 项目 | 目标 | 基线 | 判断 |\n|---|---:|---:|---|'
+    measured=f'| measure 运行 | 178.12 ms | 134.776 ms | 增加 43.344 ms。实测{token} |'
+    bad=f'| 未证实 | 999 ms | — | 不应保留。解释{token} |'
+    draft=f'结论{token}。\n{header}\n{bad}\n{measured}\n\n{header}\n{measured}\n{bad}'
+    with pytest.raises(WorkbenchError):
+        evidence.render(draft,[],True,focused_cause=True)
+    result=evidence.render(draft,[],False,focused_cause=True)
+    assert header+'\n'+measured.replace(token,'[2]') in result
+    assert '999' not in result and '不应保留' not in result and '解释[2]' not in result
+    assert header not in evidence.render(header+'\n'+bad,[],False,focused_cause=True)
+    assert header not in evidence.render(header.replace('目标','错误 999 ms')+'\n'+measured,[],False,focused_cause=True)
+
+
 def test_independent_inquiry_requires_selected_trace_and_does_not_promote_report_labels():
     evidence=TraceEvidence()
     wait=evidence.quick_token(2,'VSync 969 帧线程睡眠 113.038 ms')
@@ -200,7 +216,7 @@ def test_native_group_direction_and_review(platform):
                                    (3,'target',0,3,True),(4,'target',21_000_000,3,False),
                                    (5,'baseline',15_000_000,1,True)]),['other/name'])
     result=evidence.summarize(group_by=['test_case','observed_calls'])
-    line=next(v for v in result['measurements'].values() if '排他运行' in v and '每窗调用 1 次' in v)
+    line=next(v for v in result['measurements'].values() if '自身运行时间（不含子调用）' in v and '每窗调用 1 次' in v)
     assert '目标中位数低于基线' in line and '-4.000 ms' in line
     assert len(result['comparisons'])==2
     token,comparison=next(iter(result['comparisons'].items()))
@@ -276,7 +292,8 @@ def test_scans_keep_typed_scopes_and_deduplicate_repeated_pages(platform):
     receipts.record(p,['other/name'])
     receipts.record(page(platform,[(4,'baseline',2_000_000,1,True)]),['other/name'])
     lines=receipts.summarize()['measurements']
-    token=next(k for k,v in lines.items() if '排他运行' in v)
+    token=next(k for k,v in lines.items() if '自身运行时间（不含子调用）' in v)
+    assert any('各次调用在所选时段内的时长之和' in v for v in lines.values())
     assert '目标可量化 2/3' in lines[token] and '中位数 5.000 ms' in lines[token]
     assert '范围 1.000 ms[1] 至 9.000 ms[2]' in lines[token]
     assert '中位数差（目标减基线）+3.000 ms' in lines[token]

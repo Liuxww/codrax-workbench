@@ -376,8 +376,9 @@ class TraceEvidence:
         directions = {'higher':'高于','lower':'低于','equal':'等于'}
         for item in receipt['metrics']:
             dim = item['dimension']
-            label = {'exclusive_running_ns':'排他运行','summed_clipped_wall_ns':'累计墙钟'}.get(
-                dim['metric'],dim['metric'].removesuffix('_ns'))
+            label = {'exclusive_running_ns':'自身运行时间（不含子调用）','summed_clipped_wall_ns':'各次调用在所选时段内的时长之和',
+                     'running_ns':'运行时间','runnable_ns':'等 CPU 的时间','sleep_ns':'睡眠时间',
+                     'blocked_ns':'阻塞时间','io_wait_ns':'I/O 等待时间'}[dim['metric']]
             scope = [dim['platform'],dim['application'] or '应用待确认']
             if dim.get('function'):
                 scope.append(dim['function'])
@@ -520,15 +521,44 @@ class TraceEvidence:
 
         verified = []
         omitted = False
-        for block in re.split(r'\n+|(?<=[。！？])\s*(?=[^\s\[。！？])',text):
+        def checked(block):
+            nonlocal omitted
             if reason := problem(block):
                 if repair:
                     raise WorkbenchError('unsupported_performance_scope',503,message=reason)
                 omitted = True
                 if not focused_cause:
                     verified.extend(t[0] for t in TOKEN.finditer(block) if t[0] in lines)
-            elif TOKEN.search(block) or re.search(r'\[\d+\]',block):
-                verified.append(block)
+                return False
+            return True
+
+        # A Markdown row is one claim, including punctuation inside its cells.
+        # Keep its checked header with surviving rows when another claim fails.
+        divider = re.compile(r'\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*')
+        paragraphs = text.splitlines()
+        i = 0
+        while i < len(paragraphs):
+            line = paragraphs[i]
+            i += 1
+            if '|' in line and i < len(paragraphs) and divider.fullmatch(paragraphs[i]):
+                header = line+'\n'+paragraphs[i]
+                valid = checked(line)
+                i += 1
+                rows = []
+                while i < len(paragraphs) and '|' in paragraphs[i]:
+                    if i+1 < len(paragraphs) and divider.fullmatch(paragraphs[i+1]):
+                        break
+                    row = paragraphs[i]
+                    i += 1
+                    if checked(row) and (TOKEN.search(row) or re.search(r'\[\d+\]',row)):
+                        rows.append(row)
+                if rows and valid:
+                    verified.append(header+'\n'+'\n'.join(rows)+'\n')
+                continue
+            blocks = [line] if re.fullmatch(r'\s*\\?\|.*\|\s*',line) else re.split(r'(?<=[。！？])\s*(?=[^\s\[。！？])',line)
+            for block in blocks:
+                if checked(block) and (TOKEN.search(block) or re.search(r'\[\d+\]',block)):
+                    verified.append(block)
         if omitted:
             # Do not splice fragments of a rejected explanation into a complete
             # measured summary. Preserve both citations and the original clock.

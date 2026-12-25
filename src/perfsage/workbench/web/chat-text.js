@@ -87,7 +87,8 @@ function traceChatLines(text) {
         const headers=lines[0].split(' | ');
         const lockSummary=headers.join(' ')==='n lock max first last';
         const labels={n:'记录数',total:'累计时长',dur:'时长',max:'单次最长',lock:'锁竞争累计时长',
-          state:'线程状态',overlap:'重叠时长',side:'版本',covered:'覆盖时长',cut:'裁剪标记',
+          state:'线程状态',overlap:'重叠时长',side:'版本',covered:'覆盖时长',cut:'是否截断',
+          clipped:'是否截断',目标有裁剪:'目标是否截断',基线有裁剪:'基线是否截断',
           running:'运行',sleep:'睡眠',onrun:'运行重叠',onsleep:'睡眠重叠'};
         const columns=headers.map((key,index)=>{
           const [,side,metric]=key.match(/^(?:(target|baseline|delta)_)?(.*)$/);
@@ -98,7 +99,7 @@ function traceChatLines(text) {
             if(labels[name])return labels[name]+'差值';
           }
           if(key==='cut'&&headers.includes('baseline_n')&&headers.filter(x=>x==='cut').length===2)
-            return (index===headers.indexOf('cut')?'目标':'基线')+'裁剪标记';
+            return (index===headers.indexOf('cut')?'目标':'基线')+'是否截断';
           if(key==='n'&&headers.includes('baseline_n'))return '目标记录数';
           return labels[metric]?prefix+labels[metric]:key;
         });
@@ -109,6 +110,17 @@ function traceChatLines(text) {
         if(headers[0]==='state'){
           for(let j=2;j<lines.length;j++)lines[j]=lines[j].replace(/^(sleep|running|runnable|blocked|iowait) \|/,
             (_,key)=>({sleep:'睡眠',running:'运行',runnable:'等 CPU',blocked:'阻塞',iowait:'I/O 等待'})[key]+' |');
+        }
+        if(columns.some(label=>label.endsWith('是否截断'))){
+          for(let j=2;j<lines.length;j++){
+            if(lines[j]==='clipped=1 仅为窗口内片段。'){
+              lines[j]='被截断的调用只统计了所选时间范围内的部分，无法确定完整耗时。';
+              continue;
+            }
+            const values=lines[j].split(' | ');
+            if(values.length===columns.length)lines[j]=values.map((v,k)=>
+              columns[k].endsWith('是否截断')&&/^[01]$/.test(v)?(v==='1'?'是':'否'):v).join(' | ');
+          }
         }
         lines[0]=columns.join(' | ');
       }
@@ -167,7 +179,13 @@ function renderChatText(content,text,user=false,sources=[]) {
   if(text.includes('，Trace 快查实测'))text=traceChatLines(text);
   const lines=text.split('\n');let i=0;
   const add=(tag,value,parent=content)=>{const item=node(tag);chatInline(item,value);parent.append(item);return item;};
-  const cells=line=>line.trim().replace(/^\||(?<!\\)\|$/g,'').split(/(?<!\\)\|/).map(x=>x.trim().replace(/\\\|/g,'|'));
+  const cells=line=>line.trim().replace(/^\\?\||(?<!\\)\|$/g,'').split(/(?<!\\)\|/).map(x=>x.trim().replace(/\\\|/g,'|'));
+  const hasHeader=i=>lines[i].includes('|') && i+1<lines.length &&
+    /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i+1]);
+  // Earlier evidence filtering sometimes left just the cited rows.
+  const bareRow=line=>/^\s*\\?\|.*(?<!\\)\|\s*$/.test(line)&&cells(line).length>1&&!/^[-\s|:]+$/.test(line);
+  const tableStart=i=>hasHeader(i)||bareRow(lines[i])&&
+    (/\[\d+\]/.test(lines[i])||bareRow(lines[i+1])&&cells(lines[i]).length===cells(lines[i+1]).length);
   while(i<lines.length) {
     const line=lines[i];
     if(!line.trim()) {i++;continue;}
@@ -175,11 +193,30 @@ function renderChatText(content,text,user=false,sources=[]) {
       const body=[];i++;while(i<lines.length && !/^```/.test(lines[i].trim())) body.push(lines[i++]);
       const pre=node('pre');pre.append(node('code',body.join('\n')));content.append(pre);i++;continue;
     }
-    if(line.includes('|') && i+1<lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i+1])) {
-      const wrap=node('div',undefined,'chat-table-wrap'),table=node('table'),head=node('thead'),row=node('tr');
-      if(/运行|等待|睡眠|阻塞|耗时|时长|记录数/.test(line))table.className='chat-trace-table';
-      cells(line).forEach(value=>add('th',value,row));head.append(row);table.append(head);const body=node('tbody');i+=2;
-      while(i<lines.length && lines[i].trim() && lines[i].includes('|')) {const row=node('tr');cells(lines[i++]).forEach(value=>add('td',value,row));body.append(row);}
+    if(tableStart(i)) {
+      const wrap=node('div',undefined,'chat-table-wrap'),table=node('table'),body=node('tbody');
+      const header=hasHeader(i),columns=cells(line);
+      if(header&&/运行|等待|睡眠|阻塞|耗时|时长|记录数/.test(line))table.className='chat-trace-table';
+      if(header){
+        const head=node('thead'),row=node('tr');
+        columns.forEach(value=>add('th',value,row));head.append(row);table.append(head);
+        i+=2;
+      }
+      while(i<lines.length && (header?lines[i].includes('|'):bareRow(lines[i])) && !hasHeader(i)){
+        const values=cells(lines[i]);
+        if(values.length!==columns.length)break;
+        if(!header||values.slice(1).some(value=>value.length>24))table.className='chat-evidence-table';
+        // Older answers can include query terminology directly in cited evidence rows.
+        if(/\[\d+\]/.test(lines[i])){
+          values[0]=values[0].replace(/切片可见历时$/,'已记录的总时长')
+            .replace(/单次可见区间$/,'每次调用的起止时间（记录范围内）')
+            .replace(/的 running 片段数$/,'分几段运行')
+            .replace(/最大单条锁竞争排他睡眠$/,'单次锁竞争中最长的睡眠时间（不含子调用）');
+          for(let k=1;k<values.length;k++)values[k]=values[k].replace(/([，（])clipped=([01])(?=[，；）]|$)/g,
+            (_,before,flag)=>before+(flag==='1'?'记录不完整':'未截断'));
+        }
+        const row=node('tr');values.forEach(value=>add('td',value,row));body.append(row);i++;
+      }
       table.append(body);wrap.append(table);content.append(wrap);continue;
     }
     const heading=/^\s*(#{1,3})\s+(.+)$/.exec(line);
@@ -197,7 +234,7 @@ function renderChatText(content,text,user=false,sources=[]) {
       content.append(list);continue;
     }
     const paragraph=[line];i++;
-    while(i<lines.length && lines[i].trim() && !/^\s*(?:#{1,3}\s|[-*]\s|\d+[.)]\s|```)/.test(lines[i]) && !(lines[i].includes('|') && i+1<lines.length && /^[\s|:-]+$/.test(lines[i+1]))) paragraph.push(lines[i++]);
+    while(i<lines.length && lines[i].trim() && !/^\s*(?:#{1,3}\s|[-*]\s|\d+[.)]\s|```)/.test(lines[i]) && !tableStart(i)) paragraph.push(lines[i++]);
     add('p',paragraph.join('\n'));
   }
 }

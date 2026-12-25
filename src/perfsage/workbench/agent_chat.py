@@ -1398,6 +1398,12 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 dict(order=i,reference=card['reference'],excerpts=[
                     s['text'][:450] for s in references.sources.values() if s['reference']==card['reference']])
                 for i,card in related_cards.items()],ensure_ascii=False)
+        if window_queries and not recap_pair:
+            prompt+=('\n答复和表格都用日常中文。先说哪一步花了多久，有可靠对照时说多花或少花了多久。'
+                     '保留原函数名，含义明确时写成“测量界面尺寸（measure）”这样的说法。不要自造指标名或照抄查询字段。'
+                     '例如排他运行写“这一步自身在 CPU 上运行的时间”，说明不含它调用的其他函数。睡眠只说明线程暂停运行，不能据此认定在等锁。'
+                     'clipped=1 要说明“只记录到这一步的一部分，无法确定完整耗时”。两边都截断时，已记录部分的差值不能当作完整耗时差的下限。'
+                     '除非用户要求或直接影响判断，省略原始时间戳、截断标记、调度片段数。运行分成几段不等于调用了几次。')
         # Match the summary client for the public endpoint only. Internal
         # workbench endpoints must keep their direct connection.
         openai_api=endpoint['url'].startswith('https://api.openai.com/')

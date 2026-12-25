@@ -251,6 +251,8 @@ async function main() {
   assert.doesNotMatch(css,/#report-assistant[^{}]*#report-frame\s*\{/);
   assert.match(css,/\.task-progress\{[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow-wrap:anywhere/);
   assert.match(css,/\.runs-table th:nth-child\(1\)\{width:180px\}/);
+  assert.match(css,/\.chat-prose th,\.chat-prose td\{[^}]*\bborder:1px solid/);
+  assert.match(css,/\.chat-prose table\{[^}]*border-collapse:collapse/);
   run(fs.readFileSync(require('node:path').join(require('node:path').dirname(process.argv[2]),'chat-text.js'),'utf8'));
   run(fs.readFileSync(process.argv[2],'utf8'));await new Promise(resolve=>setImmediate(resolve));
   await checkReportPlatform();
@@ -525,6 +527,22 @@ async function main() {
   const table=run('conversationMessage("| 根因 | 帧数 |\\n| --- | --- |\\n| **布局** | 103 |").children[0]');
   assert.equal(table.children[0].className,'chat-table-wrap');
   assert.equal(table.children[0].children[0].tag,'table');
+  const orphanRows=[
+    '\\| measure 切片可见历时 | 2 次，合计 281.635 ms，clipped=1 | 2 次，合计 174.291 ms，clipped=0 | 合计差 107.344 ms [2] |',
+    '\\| measure 的单次可见区间 | 3186521201000→3186801914000（280.713 ms） | — | 尾段 0.922 ms [2] |',
+    '\\| measure 的 running 片段数 | 1567 段，合计 178.12 ms | 843 段，合计 134.776 ms | 运行增加 [2] |',
+    '\\| 最大单条锁竞争排他睡眠 | InternTable lock 10.273 ms | 1.223 ms | A\\|B [2] |'];
+  const orphanReply=['部分解释与所引样本不一致，已略去。','measure 运行增加 43.344 ms [2]。',...orphanRows,'- 不能相加。'].join('\n');
+  const recovered=context.conversationMessage(orphanReply).children[0];
+  assert.deepEqual(recovered.children.map(x=>x.tag),['p','div','ul']);
+  const recoveredTable=recovered.children[1].children[0];
+  assert.deepEqual(recoveredTable.children.find(x=>x.tag==='tbody').children.map(r=>r.children.length),[4,4,4,4]);
+  assert.match(text(recoveredTable),/measure 已记录的总时长.*281.635 ms，记录不完整.*174.291 ms，未截断.*A\|B/);
+  assert.match(text(recoveredTable),/每次调用的起止时间.*分几段运行.*1567 段.*单次锁竞争中最长的睡眠时间/);
+  assert.doesNotMatch(text(recoveredTable),/clipped=|排他睡眠|片段数|切片可见历时/);
+  assert.equal(recovered.dataset.rawText,orphanReply);
+  assert.equal(context.conversationMessage('正文 A | B\n另一个 A | B').children[0].children[0].tag,'p');
+  assert.equal(context.conversationMessage('```\n'+orphanReply+'\n```').children[0].children[0].tag,'pre');
   const frameLabel='报告选帧 [2]，Trace 快查实测';
   const frameWindow='VSync 12 · TID 13 · 整帧 [0, 9000000) ns（仅据可见记录）（调度覆盖 8.99 ms / 9 ms，缺口未知）';
   const frameHeader=frameLabel+'\n'+frameWindow+'\n';
@@ -542,6 +560,12 @@ async function main() {
   assert.match(text(rendered),/I\/O 等待.*0\.99 ms.*measure/);
   assert.doesNotMatch(text(rendered),/报告选帧|Trace 快查|TID 13|9000000|调度覆盖/);
   const pair=frameLabel+'\n目标 '+frameWindow+'\n确认基线 '+frameWindow.replace('VSync 12','VSync 10')+'\n';
+  const clipped=pair+'目标 | 基线 | 差值 | 目标有裁剪 | 基线有裁剪\n--- | --- | --- | --- | ---\n5 ms | 3 ms | 2 ms | 1 | 0\nclipped=1 仅为窗口内片段。';
+  const clippedView=context.conversationMessage(clipped).children[0];
+  assert.match(text(clippedView),/目标是否截断.*基线是否截断.*5 ms.*3 ms.*2 ms.*是.*否.*只统计了所选时间范围内的部分/);
+  assert.doesNotMatch(text(clippedView),/clipped/);
+  assert.equal(clippedView.dataset.rawText,clipped);
+  assert.match(text(context.conversationMessage(frameHeader+'名称 | clipped\n--- | ---\nmeasure | 1')),/是否截断.*measure.*是/);
   const locks='n | lock | max | first | last\n--- | --- | --- | --- | ---\n4 | 5 ms | 2 ms | 6000 ms | 6007 ms';
   const states='state | n | overlap\n--- | --- | ---\nsleep | 3 | 2 ms';
   const delta='target_running | baseline_running | 差值\n--- | --- | ---\n5 ms | 3 ms | 2 ms。补充说明';
