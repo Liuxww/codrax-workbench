@@ -99,6 +99,8 @@ def version_priority_fact(fact, row=None):
 
 
 EDITORIAL = (
+    'issue_comparison 的 delta_us 是全部 frames 的净差，禁止写成 positive_frames 的正差累计。'
+    '仅增加帧的累计增量取 increased_only 中 target_us 减 baseline_us。根因命中帧数与点位耗时增加帧数分别表述。'
     '现象或阶段、调度状态变化只定位耗时。先说明有证据的机制、对象、深层原因，再给作用范围、量级和反例。'
     '对同一帧对优先引用 native_frame_difference 的 explanation。level 1/2 仍待查因，3 为机制，4 为对象，5 为已核实的进一步解释。'
     'partial 只解释部分差异。不得用另一帧、单侧根因或另一操作解释这次状态差。保留影响大的未解问题并写清具体缺口。'
@@ -375,8 +377,9 @@ def apply_comparisons(summary, facts, *, frame_priority=False):
 
 
 def is_new_issue(fact):
-    """Classify the frames behind the headline, excluding offsets on other frames."""
-    return fact.get('increased_only', fact)['baseline_us'] == 0
+    """A zero on worsening pairs alone cannot establish absence in the baseline."""
+    return (not fact.get('baseline_present') and not fact.get('baseline_unverified')
+            and not fact.get('unmatched_frames') and fact['baseline_us']==0)
 
 
 def issue_impact_order(fact):
@@ -400,8 +403,10 @@ def impact_headlines(items, groups, *, single):
             if len(pairs)==1:
                 metrics[i]=pairs[0]
             elif (len({p.get('operation') for p in pairs})==len(pairs) and pairs[0].get('identity')
-                  and all((p['category'],p.get('identity'))==(pairs[0]['category'],pairs[0]['identity']) for p in pairs)):
+                  and all(p.get(k)==pairs[0].get(k) for p in pairs
+                          for k in ('category','identity','platform','domain','baseline_status'))):
                 metrics[i]=dict(positive_frames=sum(p['positive_frames'] for p in pairs),
+                                baseline_present=any(not is_new_issue(p) for p in pairs),
                                 delta_us=sum(p['delta_us'] for p in pairs),
                                 **{k:sum(p.get('increased_only',p)[k] for p in pairs)
                                    for k in ('target_us','baseline_us')})
@@ -441,6 +446,10 @@ def impact_headlines(items, groups, *, single):
         if single:
             fields['title']=re.sub(r'(?:[（(][^（）()]*\d+\s*(?:帧|次丢帧|ms|毫秒)[^（）()]*[）)]|'
                                    r'[，, ]*(?:涉及|影响)\s*\d+\s*帧)$','',items[i].get('title','')).strip()
+        if re.search(r'\d+(?:\.\d+)?\s*(?:ms|毫秒|(?:个|次)?(?:丢)?帧|次)',fields.get('title',items[i].get('title',''))):
+            display[i]=dict(fields,impact_scope='',new_issue=False)
+            continue
+        if single:
             if not fact['complete']:
                 known=values['target_us']
                 label='影响时长未量化' if known is None else (
@@ -455,9 +464,51 @@ def impact_headlines(items, groups, *, single):
         else:
             fields['new_issue']=is_new_issue(fact)
         fields['impact_scope']=(f"{'，估算' if estimated else '，'}影响{mean}ms，{count}次丢帧"
-                                if single or fields['new_issue'] else f"{mean}ms，影响{count}次丢帧")
+                                if single else f"，{count} 帧耗时增加，帧均增加 {mean} ms")
         display[i]=fields
     return display
+
+
+def change_title(root, totals, counts, sources):
+    """Keep the signed pair measurement separate from the independent root counts."""
+    from .summary_statistics import displayed_root, version_issue_population
+    category=root.get('category')
+    load=category=='function_load' and len(root.get('points',()))==1
+    wait_names={'art_runtime_lock':'ART 运行时锁竞争','lock_contention':'Java 锁竞争','sleep_dependency':'Sleep 依赖等待'}
+    wait=(root.get('pair_summary') or {}).get('wait_title') if category in wait_names else None
+    if not counts or not (wait or totals and (load or category in ('io_blocking','cpu_supply'))):
+        return ''
+    population,net,baseline=version_issue_population(counts)
+    if net is not None:
+        delta=f'减少 {-net} 次丢帧' if net<0 else '丢帧次数持平'
+        if net>0:
+            new=baseline==0
+            if new:
+                cause=dict(root_cause_id=category,function=root['points'][0] if load else None)
+                for label in counts:
+                    balance=(sources[label].get('operation_evidence') or {}).get('frame_count_balance') or {}
+                    keys=[key[2:] for key in balance.get('baseline_issue_keys',())]
+                    if wait:
+                        present=any(k[0]=='sleep' if category=='sleep_dependency' else
+                                    k[0]=='lock' and k[2]==('art_runtime_lock' if category=='art_runtime_lock' else 'java_monitor')
+                                    for k in keys)
+                    else:
+                        present=displayed_root(cause,keys)
+                    if present:
+                        new=False
+                        break
+            delta=('新增' if new else '增加')+f' {net} 次丢帧'
+        population=f'目标 {baseline+net} 帧，基线 {baseline} 帧，{delta}'
+    if wait:
+        return f'{wait_names[category]}，{population}，代表帧 {wait}'
+    name=(root['name'].removesuffix('高负载').strip()+'负载' if load else
+          '主线程 I/O 等待时间' if category=='io_blocking' else '估算 CPU 供给损失')
+    ns=totals['delta_ns']
+    direction='增加' if ns>0 else '减少' if ns<0 else '持平'
+    measure=frame_load(dict(totals,call_delta=totals.get('calls'))) if load else (
+        f'累计{direction} {abs(ns)/1e6:.3f} ms' if ns else '累计持平')
+    scope=f"{totals['operations']} 项操作的" if totals['operations']<len(counts) else ''
+    return f'{name}{direction}，{scope}{measure}，{population}'
 
 
 def _issue_rank(counts, totals, load):
@@ -596,7 +647,7 @@ def apply_version_priorities(summary,facts,*,sources=None,single=False):
                         title+='，目标记录影响 '+impact
                     else:
                         title+='，累计影响时长未核实'
-                    item['title']=title
+                    item['title']=change_title(root,totals,counts,sources) or title
             elif primary.get('metric') and all(f.get('source')=='native_frame_difference'
                                                and f.get('metric')==primary['metric'] for f in bound):
                 impact=version_positive_contribution(bound,sources)
@@ -632,7 +683,8 @@ def apply_version_priorities(summary,facts,*,sources=None,single=False):
 
 def version_impact_headlines(items,facts,*,single,order=None):
     groups=([facts[r] for r in item['refs'] if single or facts[r].get('scope')=='issue_comparison']
-            if item.get('priority') else [] for item in items)
+            if item.get('priority') and (single or all(facts[r].get('scope')=='issue_comparison'
+                                                       for r in item['refs'])) else [] for item in items)
     display=impact_headlines(items,groups,single=single)
     if order is None:
         order=range(len(items))

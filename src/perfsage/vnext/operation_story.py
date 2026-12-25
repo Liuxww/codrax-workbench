@@ -128,6 +128,55 @@ def comparison_focus(row, evidence, summary, facts, *, ranked=False):
         support_indices=[i for i in range(len(items)) if i not in primary])
 
 
+def operation_lead(row, evidence, revision, facts):
+    """Summarize one matched population. Keep the count reconciliation in the audit detail."""
+    from .finding_evidence import operation_counts
+    from .operation_summary import _frame_regressions, operation_patterns
+
+    review=revision.get('jank_review')
+    if not review or not review.get('normal_pairs'):
+        return ''
+    if (evidence.get('comparison_ledger') or {}).get('attributed_target_frames'):
+        return ''
+    delta=operation_counts(row)['comparable_delta']
+    frames=[f for f in evidence['frame_count_balance']['target_frames']
+            if f['status']=='normal' and not f.get('excluded') and f.get('frame_attribution_difference')]
+    groups=_frame_regressions(frames)
+    if delta is None or len(groups)!=1 or len(frames)!=review['normal_pairs']:
+        return ''
+    pattern=next(operation_patterns(frames,groups))
+    changes=pattern['changes']
+    names=dict(load='高负载耗时',sleep='Sleep 阻塞时间',lock='锁等待时间',io='I/O 等待时间',
+               supply='估算供给损失',d='D 状态阻塞时间')
+    metric=next(iter(changes),None)
+    if metric not in names:
+        return ''
+    lead=changes[metric]
+    n=len(frames)
+    change=f'比基线多丢 {delta} 帧' if delta>0 else f'比基线少丢 {-delta} 帧' if delta else '丢帧数与基线持平'
+    span=f"在 {lead['executions']} 次执行中，" if lead['executions']>1 else ''
+    text=f'本次操作{change}。'
+    if lead['positive_frames']==n:
+        text+=f"{span}{n} 个对应正常基线的丢帧都出现了{names[metric]}增加，帧均增加 "
+    else:
+        text+=f"基线正常的 {n} 个目标丢帧中，{lead['positive_frames']} 帧的{names[metric]}增加，全部 {n} 帧平均增加 "
+    text+=lead['mean_net_ms'].lstrip('+')+'。'
+    cited=[facts.get(ref,{}) for ref in revision['overview'].get('refs',())]
+    for key in reversed(list(changes)[1:3]):
+        if key not in names:
+            continue
+        amounts=[(f['frame_attribution_difference']['totals_us'].get(key,0),f) for f in frames]
+        peak,frame=max(amounts,key=lambda pair:pair[0])
+        if peak*2>sum(max(x,0) for x,_ in amounts) and frame.get('target') is not None:
+            text+=f"{names[key]}的增量主要集中在目标帧 {frame['target']}（+{peak/1000:.3f} ms）。"
+        elif key=='io' and any(f.get('category')=='io_blocking' for f in cited):
+            text+=f"其中 {changes[key]['positive_frames']} 帧的 I/O 等待时间增加"
+            if re.search(r'文件.{0,4}未定位',revision['overview']['text']):
+                text+='，具体文件尚未定位'
+            text+='。'
+    return text
+
+
 def single_comparison(text):
     return re.search(r'基线|对照版本|[上旧]一?版|(?<!当)前一?版|版本(?:间|差异|对比)|双侧|两侧|配对|匹配帧|净增|净减|'
                  r'劣化|性能回归|优化后|收益|节省|节约|预计可减少|新增(?:问题|丢帧|瓶颈)|'

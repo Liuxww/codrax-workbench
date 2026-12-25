@@ -3,7 +3,7 @@ import json
 from functools import lru_cache
 
 
-VERSION = "card-ledger-heads/17"
+VERSION = "card-ledger-heads/18"
 
 
 @lru_cache(maxsize=1)
@@ -38,7 +38,8 @@ _SELECT_HEADS = """
           mechanism:row.attribution_group, evidence};
       };
       const difference = framePairAttribution(card);
-      const single = frameAttributionRows(card.target);
+      const qualified = [];
+      const single = frameAttributionRows(card.target,false,false,false,qualified);
       const changes = ['measured','new_frame'].includes(difference?.status)
         ? displayedFrameRows(card,false,single) : null;
       // Keys follow operation_behavior_report.issue_operands. Use the displayed
@@ -63,6 +64,7 @@ _SELECT_HEADS = """
       return JSON.stringify({
         single:head(single),
         single_keys:keys(single),
+        qualified_keys:keys(qualified),
         difference_keys:keys(changes),
         baseline:card.baseline?.frame_information?.frame_attribution?.trace_truncation
           ? head(frameAttributionRows(card.baseline)) : undefined,

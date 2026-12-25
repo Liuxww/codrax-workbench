@@ -1151,7 +1151,7 @@ def test_comparison_keeps_cluster_parts_without_charging_their_parent_again():
 
 
 @pytest.mark.parametrize('status,prior,label', [
-    ('normal',100,'劣化'), ('normal',0,'新增'), ('unmatched',0,'新增')])
+    ('normal',100,'劣化'), ('normal',0,'新增'), ('unmatched',0,'未匹配')])
 def test_operation_issue_change_uses_issue_baseline_not_jank_status(status, prior, label):
     from perfsage.vnext.operation_summary import _finish_operation
     fact = dict(baseline_status=status, domain='ui', category='load', frames=1, unmatched_frames=int(status=="unmatched"), positive_frames=1,
@@ -1166,7 +1166,7 @@ def test_operation_issue_change_uses_issue_baseline_not_jank_status(status, prio
     assert ('按零记账' in line)==(status=='unmatched')
     item = summary['items'][0]
     assert item['new_issue']==(label=='新增')
-    assert item['impact_scope']==('0.400ms，影响1次丢帧' if prior else '，影响0.500ms，1次丢帧')
+    assert item['impact_scope']==('，1 帧耗时增加，帧均增加 0.400 ms' if prior else '，1 帧耗时增加，帧均增加 0.500 ms')
 
 
 @pytest.mark.parametrize('group', ['sleep','d'])

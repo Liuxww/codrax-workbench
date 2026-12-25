@@ -2024,6 +2024,8 @@ P1 是主要问题、P2 是次要问题、P3 是补充。按给出的排序从�
             finding = plan[item['index']]
             scope = finding.get('headline_scope') or {}
             baseline = scope.get('baseline_count')
+            if re.search(r'基线\s*\d+\s*(?:个)?(?:丢)?帧',item['title']):
+                continue
             if baseline is not None:
                 item['title'] += f'，基线 {baseline} 个丢帧'
             elif finding.get('basis')=='paired':

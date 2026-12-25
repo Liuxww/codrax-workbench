@@ -133,7 +133,17 @@ def _project_operation_review(evidence):
 def _project_codrax_reports(overview, has_baseline, pack_answer, frame_links=None):
     projected=dict(overview)
     if (summary:=overview.get('agent_version_summary')) and summary.get('html'):
-        projected['agent_version_summary']=dict(summary,html=_without_codrax_appendices(summary['html']))
+        html=_without_codrax_appendices(summary['html'])
+        # Retain the review receipt separately. Place its observation with the version conclusion.
+        opening='<section lang="zh-CN"><p>'
+        head,marker,tail=html.partition('<!-- goal-review --><p><strong>系统资源</strong> · ')
+        if marker and opening in head:
+            observation,end,after=tail.partition('</p><!-- end-goal-review -->')
+            if end:
+                prefix,_,body=head.partition(opening)
+                lead,close,rest=body.partition('</p>')
+                html=prefix+opening+lead+('' if observation in lead else observation)+close+rest+after
+        projected['agent_version_summary']=dict(summary,html=html)
     for group,rows_key in (('operation_comparison','rows'),('trace_frame_analysis','groups')):
         section=overview.get(group) or {}
         if not section.get(rows_key):
@@ -160,8 +170,35 @@ def _project_codrax_reports(overview, has_baseline, pack_answer, frame_links=Non
                 from .vnext.operation_summary_evidence import operation_overview_wording, summary_wording
 
                 wording = summary_wording if revision.get('presentation') == 'evidence_details' else operation_overview_wording
-                revision=dict(revision,overview=dict(published,text=wording(published['text'])),
-                              items=[dict(item,text=summary_wording(item['text'])) for item in revision['items']])
+                from .vnext.operation_summary import comparison_wording
+                from .vnext.operation_story import operation_lead
+                bindings=(revision.get('finding_ir') or {}).get('bindings',{})
+                facts={ref:b.get('fact',{}) for ref,b in bindings.items()}
+                revision=dict(revision,overview=dict(published,text=wording(comparison_wording(published,facts))),
+                              items=[dict(item,text=summary_wording(comparison_wording(item,facts))) for item in revision['items']])
+                resources=evidence.get('resource_review') or {}
+                if resources.get('highlight') or resources.get('frame_attribution'):
+                    revision['resource_conclusion']=resources['text'].removeprefix('仅核实客体主线程，宿主资源未知。')
+                if has_baseline and facts:
+                    from .vnext.attribution_review import change_title
+                    from .vnext.summary_statistics import version_issue_counts, version_pair_totals
+                    for item in revision['items']:
+                        cited=[facts[r] for r in item.get('refs',()) if facts.get(r)]
+                        roots=[dict(f,operation='current') for f in cited if f.get('kind')=='preanalysis_root']
+                        pairs=[f for f in cited if f.get('scope')=='issue_comparison']
+                        if len(roots)!=1 or len(pairs)!=1:
+                            continue
+                        root=roots[0]
+                        if not (pairs[0]['category']=='load' and pairs[0]['point'] in root.get('points',())
+                                or pairs[0]['category']=='io' and root.get('category')=='io_blocking'):
+                            continue
+                        sources={'current':row}
+                        counts=version_issue_counts(roots,sources)
+                        if title:=change_title(root,version_pair_totals(roots),counts,sources):
+                            item['change_title']=title
+                if has_baseline and evidence.get('frame_count_balance'):
+                    if lead:=operation_lead(row,evidence,revision,facts):
+                        revision['reading_summary']=lead
                 if frame_links is not None and group=='operation_comparison' and revision.get('finding_ir'):
                     frame_links.request(row,revision,evidence.get('frame_count_balance') or {})
                 evidence=dict(evidence,operation_summary=revision)

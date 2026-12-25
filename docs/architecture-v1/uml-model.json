@@ -3153,6 +3153,7 @@
     "FramewisePlan": {
       "kind": "adapter",
       "members": [
+        "FramewisePlan retains qualified_keys before the frame card display limit. Operation reports use baseline_issue_keys for novelty checks and preserve independent root populations and signed pair measurements.",
         "FramewiseCatalog shares source, case and execution indexes within one statistics pass. Each plan reads and hashes its own facts once and retains independent frame rows.",
         "Two-step version synthesis supplies a SHA-256 digest to execution accounting to include the raw header and all frame records in its input identity in one pass.",
         "ExecutionCatalog binds sources and scope coverage per case within a statistics pass. Operation results and window selections stay independent.",

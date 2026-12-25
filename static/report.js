@@ -473,20 +473,22 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
           html=html.replace(/<p><strong>启动条件(?:一致|不同|待确认) · [^<]*<\/strong><\/p>/,'');
         }
       }
-      if(html.includes('data-frame-ledger="target"')){
-      const cards=new Map(targetItems.map(card=>[card.frame_key,card]));
-      html=html.replace(/(data-frame-ledger="(target|regression)" data-observations="([^"]+)"[^>]*>[\s\S]*?<\/thead>)/g,
-        (head,_,kind,ids)=>head+frameRootStatistics(ids.split(' '),cards,kind==='regression'));
-    }
+      if(html.includes('data-frame-ledger=')){
+        const cards=new Map(targetItems.map(card=>[card.frame_key,card]));
+        const baseline=new Map((frame.baseline_items||[]).map(card=>[card.frame_key,card]));
+        html=html.replace(/(data-frame-ledger="(target|regression|baseline)" data-observations="([^"]+)"[^>]*>[\s\S]*?<\/thead>)/g,
+          (head,_,kind,ids)=>head+frameRootStatistics(ids.split(' '),kind==='baseline'?baseline:cards,
+            kind==='regression',kind==='baseline'?'baseline':'target'));
+      }
     const title='<h2>辅助统计与快速分析</h2>';
       let totals=hasBaseline&&(revision||stagedComparison)?html.match(operationTotals)?.[0]:'';
       if(totals)html=html.replace(totals,'');
       if(single&&revision&&operation.target_count!=null)
         totals='<div class="operation-statistics-totals"><strong>本版丢帧 '+esc(operation.target_count)+' 帧</strong></div>';
       const resources=evidence.resource_review;
-      const background=resources?'<div class="operation-resource-summary"><h3>系统资源与运行背景</h3><p>'+
-        esc(resources.text)+'</p>'+(resources.details.length?'<details><summary>查看资源量测与缺口</summary><ul>'+
-        resources.details.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul></details>':'')+'</div>':'';
+      const background=resources?'<details class="operation-resource-summary"><summary>查看资源量测与缺口</summary>'+
+        (revision?.resource_conclusion?'':'<p>'+esc(resources.text)+'</p>')+'<ul>'+
+        resources.details.map(line=>'<li>'+esc(line)+'</li>').join('')+'</ul></details>':'';
       const summaryHtml=revision||stagedComparison
         ?renderOperationSummary(revision,parts[0],totals||'',background)
         :'';
@@ -977,9 +979,14 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
               (counts&&!/(?:涉及(?:目标)?|影响)\s*\d+\s*(?:个)?(?:丢)?帧/.test(headline)?(hasBaseline?counts:'涉及 '+rows[0][1]):'');
             const meta=[category,item.impact_scope?'':scope].filter(Boolean).join('　·　');
             const heading=split?split[1]+'，'+split[3].replace(/^其中 /,''):parts?.[1]||annotated;
-            const issueHeading=item.new_issue
-              ?'<em class="op-new-issue">新增</em>'+esc(heading.replace(/^新增\s*|\s*(?:新增|增加)$/g,'')+item.impact_scope)
-              :esc(heading+(item.impact_scope||''));
+            const quantified=/\d+(?:\.\d+)?\s*(?:ms|毫秒|(?:个|次)?(?:丢)?帧|次)/.test(heading);
+            const savedScope=quantified?'':item.impact_scope||'';
+            const impact=hasBaseline?savedScope
+              .replace(/^([\d.]+)ms，影响(\d+)次丢帧$/,'，$2 帧耗时增加，帧均增加 $1 ms')
+              .replace(/^，影响([\d.]+)ms，(\d+)次丢帧$/,'，$2 帧耗时增加，帧均增加 $1 ms'):savedScope;
+            const issueHeading=item.change_title?esc(item.change_title):item.new_issue&&!quantified
+              ?'<em class="op-new-issue">新增</em>'+esc(heading.replace(/^新增\s*|\s*(?:新增|增加)$/g,'')+impact)
+              :esc(heading+impact);
             const proof=(explanation&&item.text!==explanation?'<p>'+esc(item.text)+'</p>':'')+evidence+chart+renderOperationStory(revision,item)+domain;
             const shared=(story?.repeated_locks||[]).filter(group=>revision.items[group.issues[0]]===item).map(group=>{
               const names=group.issues.map(i=>revision.items[i].title.split('（')[0]).join('和');
@@ -1025,24 +1032,25 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       }
       const measurements=observations.length?'<div class="op-secondary"><h3>补充量测</h3>'+observations.join('')+'</div>':'';
       const showOverview=story||!items.length||revision?.show_operation_overview;
-      const paragraphs=[];
-      if(core&&focus)paragraphs.push(['jank-review',focus.text]);
-      for(const pattern of revision?.pattern_overview||[])paragraphs.push(['operation-pattern',pattern]);
-      if((!core||showOverview)&&overviewText)paragraphs.push(['operation-overview',overviewText]);
-      const overview=core&&paragraphs.length>1
-        ?'<p>'+paragraphs.map(([key,value])=>'<span data-'+key+'>'+esc(value)+'</span>').join('')+'</p>'
-        :paragraphs.map(([key,value])=>'<p data-'+key+'>'+esc(value)+'</p>').join('');
+      const lead=revision?.reading_summary||((!core||showOverview)&&overviewText)||'';
+      const conclusion=lead+(revision?.resource_conclusion||'');
+      const overview=conclusion?'<p data-operation-overview>'+esc(conclusion)+'</p>':'';
+      const comparisons=(core&&focus?'<p data-jank-review>'+esc(focus.text)+'</p>':'')+
+        (revision?.pattern_overview||[]).map(value=>'<p data-operation-pattern>'+esc(value)+'</p>').join('')+
+        (revision?.reading_summary&&overviewText?'<p>'+esc(overviewText)+'</p>':'')+thresholdNotes;
+      const audit=comparisons?'<details class="op-support" data-operation-statistics><summary>查看丢帧对照与判定依据</summary>'+
+        comparisons+'</details>':'';
       if(core)return '<section class="op-summary op-core">'+(story?renderOperationStory(revision,null,totals):
         '<div class="op-core-heading"><h2>操作小结</h2>'+totals+'</div>')+
-        overview+(revision.application_review_html||'')+(showOverview?fallbackText:'')+thresholdNotes+
+        overview+(revision.application_review_html||'')+(showOverview?fallbackText:'')+audit+background+
         (items.some(Boolean)?'<ol>'+items.join('')+'</ol>':'')+
         (focus&&otherIssues.length?'<details class="op-support" data-other-findings><summary>其他发现与量测（'+otherIssues.length+'）</summary>'+otherIssues.join('')+'</details>':
          otherIssues.length?'<div class="op-secondary"><h3>'+(items.some(Boolean)?'其他问题':'问题明细')+'</h3>'+otherIssues.join('')+'</div>':'')+
         measurements+
-        background+(revision.jank_distribution_html||'')+'</section>';
+        (revision.jank_distribution_html||'')+'</section>';
       return (revision?.operation_story?'<section class="op-summary">':'<section>')+'<h2>操作小结</h2>'+totals+(revision?.application_review_html||'')+(hasDetails&&items.length&&!revision.show_operation_overview?'':overview+fallbackText)+
         renderOperationStory(revision)+(items.some(Boolean)?'<ol style="list-style:none;padding:0">'+items.join('')+'</ol>':'')+measurements+
-        background+(revision?.items?.some(item=>item.overview_evidence)?'':revision?.jank_distribution_html||'')+thresholdNotes+'</section>';
+        audit+background+(revision?.items?.some(item=>item.overview_evidence)?'':revision?.jank_distribution_html||'')+'</section>';
     }
     function withOperationEvidence(html,evidence,includeSummary=true){
       let summary=includeSummary?(evidence?.summary_html||evidence?.html||''):'';
@@ -1745,7 +1753,7 @@ function schedulerMetrics(data){
   }
 
 // BEGIN SHARED FRAME PROJECTION
-function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false){
+function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,qualified=null){
     const key=delta?'frame_attribution_difference':'frame_attribution';
     const data=frame?.[key]||frame?.frame_information?.[key];
     if(!data?.totals_us||!data.breakdown_us||(delta&&data.status!=='measured'))return null;
@@ -2326,6 +2334,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
     // Rank on the exclusive ledger only. A broader finding supplies context once.
     const shown=new Set();
     const annotated=new Set();
+    // Retain the qualifying identities before applying the five-row card limit.
+    if(qualified)qualified.push(...eligible);
     // A short capture gap remains visible even after five larger findings.
     return eligible.filter((row,i)=>i<5||row.attribution_group==='trace_truncated').map(candidate=>{
       let {source,parent,...row}=candidate;
@@ -2563,8 +2573,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
   }
 
   // END SHARED FRAME PROJECTION
-  function frameRootStatistics(ids,cards,regression){
+  function frameRootStatistics(ids,cards,regression,side='target'){
     const groups=new Map();
+    const waitTypes={sleep:'sleep',lock:'锁',io:'I/O',d:'D 状态'};
     let missing=0,truncated=0;
     for(const id of ids){
       const card=cards.get(id);
@@ -2576,7 +2587,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
       if(!rows){missing++;continue;}
       if(rows[0]?.root_cause_id==='trace_truncated'&&rows[0].impact_us==null){truncated++;continue;}
       for(const row of rows){
-        const [category,...path]=row.levels;
+        const [root,...path]=row.levels;
+        const wait=root==='同步等待'&&waitTypes[row.attribution_group];
+        const category=wait?root+'（'+wait+'）':root;
         const name=path.join('·')||category;
         if(!groups.has(category))groups.set(category,new Map());
         const group=groups.get(category);
@@ -2608,7 +2621,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false)
         const links=[...frames].sort((a,b)=>b[1]-a[1]).map(([id,us])=>{
           const card=cards.get(id);
           const pair=!regression?'':hasFrameMatch(card)?' → '+card.baseline.vsync_id:'（未匹配）';
-          return '<div><button type="button" class="root-frame-link" data-codrax-side="target" data-codrax-observation="'+
+          return '<div><button type="button" class="root-frame-link" data-codrax-side="'+side+'" data-codrax-observation="'+
             esc(id)+'">'+esc(card.target.vsync_id+pair)+'</button>'+(us==null?'':'　'+(regression?'+':'')+ms(us)+' ms')+'</div>';
         }).join('');
         const count=frames.size;

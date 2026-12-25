@@ -45,7 +45,7 @@ def test_resource_main_uses_unique_package_comm_per_source(tmp_path, platform):
     assert 'running_ns' in {m['metric'] for m in families['application_cpu']['shared_metrics']}
     if platform == 'guest':
         assert not families['system_cpu']['shared_metrics']
-        assert '仅核实客体主线程，宿主资源未知' in operation_review(packet['stages'], single=False)['limits']
+        assert any('缺少宿主进程映射' in s for s in operation_review(packet['stages'], single=False)['limits'])
         execution['observed_windows']['baseline'] = [1_000_000_001, 1_008_000_000]
         assert 'main_thread_id' not in measure()['stages'][0]['coverage']['target']
         execution['observed_windows'] = bounds

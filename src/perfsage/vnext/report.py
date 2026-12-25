@@ -172,7 +172,11 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
             rows[index]=dict(row,operation_evidence=dict(evidence,operation_summary=revision))
         overview['operation_comparison']=dict(comparison,rows=rows)
     summary=overview.get('agent_version_summary') or {}
-    if summary.get('version_agent') and 'class="version-counts"' in summary.get('html',''):
+    saved_html=summary.get('html','')
+    lead,section,rest=saved_html.partition('<section lang="zh-CN">')
+    _,end,tail=rest.partition('</section>')
+    if summary.get('version_agent') and ('class="version-counts"' in saved_html or
+            (section and end and '次丢帧' in rest and summary.get('finding_ir'))):
         # Older receipts include rendered statistics. Reproject only their published
         # findings, using the original evidence and the current operation row order.
         from .finding_evidence import operation_key, resolve_source
@@ -191,8 +195,12 @@ def _render_projected(data,result,transform,scratch_dir=None,gap_collection_stat
         else:
             body=version_findings_html(ir,rows,facts,summary['version_agent'].get('audit'),
                                        overview.get('version_problem_groups'),single=not layout.get('has_baseline'))
-            overview['agent_version_summary']=dict(summary,html=_version_result_html(body,
-                overview.get('version_execution_account'),overview.get('version_comparison') or {},rows))
+            if 'class="version-counts"' in saved_html:
+                html=_version_result_html(body,overview.get('version_execution_account'),
+                                          overview.get('version_comparison') or {},rows)
+            else:
+                html=lead+body+tail
+            overview['agent_version_summary']=dict(summary,html=html)
     if (layout.get('has_baseline') and summary.get('generation_mode')=='deterministic_saved_operations'
             and '<!-- codrax-investigation-summary -->' in summary.get('html','')):
         from .version_summary import published_operation_findings_html

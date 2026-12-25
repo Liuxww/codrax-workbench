@@ -528,7 +528,7 @@ def operation_patterns(frames, regressions):
                    frames=len(members), changes=changes, allowed_claims=['measurement'])
 
 
-def paired_issue_facts(frames):
+def paired_issue_facts(frames, baseline_issue_keys=None):
     """Rank new jank only. Match supplementary evidence by the complete issue key."""
     from .attribution_review import issue_impact_order
     from .blocking_evidence import lock_notes, lock_populations
@@ -555,6 +555,8 @@ def paired_issue_facts(frames):
         common = affected_issues(f for f in batch.values() if f['status']=='jank')
         ranked = []
         for key, observations, shared, context in populations(issues, common):
+            if baseline_issue_keys is not None:
+                context['baseline_present']=[platform,domain,*key] in baseline_issue_keys
             current = sum(r['target_us'] for r,_ in observations)
             prior = sum(r['baseline_us'] for r,_ in observations)
             if current <= prior:
@@ -689,6 +691,8 @@ def _evidence_quantities(facts):
         if fact.get('scope')=='issue_comparison':
             supported.update((fact[k],'帧') for k in ('frames','positive_frames','target_frames','baseline_frames'))
             supported.update((Decimal(fact[k])/1000,'ms') for k in ('target_us','baseline_us','delta_us'))
+            if increased:=fact.get('increased_only'):
+                supported.add((Decimal(increased['target_us']-increased['baseline_us'])/1000,'ms'))
         if fact.get('scope') == 'operation_pattern':
             supported.add((fact['frames'],'帧'))
             supported.update((v['positive_frames'],'帧') for v in
@@ -2246,7 +2250,9 @@ def _prepare_operation_summary(row, settings, check, *, has_baseline, investigat
             if all('issue_operands' in f['frame_attribution_difference'] for f in frames
                    if f.get('frame_attribution_difference') and not f.get('excluded')):
                 frame_balance['has_issue_ledger'] = True
-                for comparison in paired_issue_facts(frames):
+                for comparison in paired_issue_facts(frames,account.get('baseline_issue_keys')):
+                    if 'baseline_issue_keys' not in account:
+                        comparison['baseline_unverified']=True
                     facts[f'F{len(facts)+1}'] = comparison
             # Signed inputs have been reduced into group facts. Keep only the
             # existing bounded examples in the per-observation model context.
@@ -3202,8 +3208,28 @@ items 每项含 title（问题标题）、text（量测及代表帧）、refs、
                              review=bool(has_reviewed_evidence or balance),has_baseline=has_baseline)
 
 
-def _display_load(summary):
+def comparison_wording(item, facts):
+    """Repair a net total attributed to the positive subset in current or saved prose."""
+    text=item['text']
+    for ref in item.get('refs',()):
+        fact=facts.get(ref) or {}
+        if fact.get('scope')!='issue_comparison' or not fact.get('increased_only'):
+            continue
+        n=fact['positive_frames']
+        net=f"{fact['delta_us']/1000:.3f}"
+        amount=rf'\+?{re.escape(net)}\s*ms'
+        prefix=rf'(?:新增(?:区间)?\s*)?(?<!\d){n}\s*帧(?:全部)?正差'
+        text=re.sub(rf'；{prefix}累计\s*{amount}(?=。)', '',text)
+        text=re.sub(prefix+rf'，(?:同口径)?累计\s*{amount}',
+                    f"{n} 帧增加，全部 {fact['frames']} 帧净增 {net} ms",text)
+        text=re.sub(prefix+rf'累计\s*{amount}',f'{n} 帧耗时增加',text)
+    return text
+
+
+def _display_load(summary, facts=None):
     for entry in (summary['overview'], *summary['items']):
+        if facts and entry.get('text'):
+            entry['text']=comparison_wording(entry,facts)
         for key in ('title','text','reason','limit','evidence_detail','chart_explanation'):
             if entry.get(key):
                 text=re.sub(r'排他\s*CPU(?:\s*(?:时间|耗时))?|排他耗时','负载',entry[key])
@@ -3280,7 +3306,7 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
             if shared := fact.get('shared_jank'):
                 item['shared_jank_note'] = (
                     f"双方均丢帧的样本中，目标另有 {shared['frames']} 帧涉及同一问题，"
-                    f"其中 {shared['positive_frames']} 帧耗时增加，帧均差 {shared['mean_delta']}。")
+                    f"其中 {shared['positive_frames']} 帧耗时增加，全部 {shared['frames']} 帧的帧均差 {shared['mean_delta']}。")
             for s in fact['samples']:
                 label = f"目标 {s['target']}" + (f" 对基线 {s['baseline']}" if s['baseline'] is not None else '')
                 item['sample_observations'].append(label+'。'+s['observation'])
@@ -3400,7 +3426,7 @@ def _finish_operation(row, evidence, summary, facts, phase, identity, attempt, f
         pattern_order(summary, facts, [f for f in facts.values() if f.get('scope')=='operation_pattern'])
     from .operation_story import comparison_focus
     comparison_focus(row,evidence,summary,facts,ranked=bool(ranks))
-    _display_load(summary)
+    _display_load(summary, facts)
     supplemental_evidence = {ref:facts[ref] for ref in cited if ref.startswith('T')}
     return dict(row, operation_evidence=dict(evidence, operation_summary=dict(
         summary, phase=phase, input_id=identity, last_attempt=dict(attempt, status='succeeded'),
@@ -3976,7 +4002,7 @@ def synthesize_version(rows, settings, check, *, account=None, summaries=(), sin
         attach_wait_evidence((fact for fact in facts.values() if fact['operation'] == label),
                              source.get('operation_evidence') or {})
     present_wait_evidence(summary, facts, version=True)
-    _display_load(summary)
+    _display_load(summary, facts)
     cited = dict.fromkeys(ref for item in (summary['overview'], *summary['items']) for ref in item['refs'])
     bindings = {ref:version_source(sources[facts[ref]['operation']], facts[ref]) for ref in cited}
     ir = bind_findings(summary, facts, stable_id('version-input', (model_facts, prior, catalog)), sources=bindings)
@@ -4219,7 +4245,8 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
                         if item['case_count'] else f'证据来自 {len(operations)} 项操作')
             from .summary_statistics import version_issue_counts
             bound = [facts[r] for r in item['refs']]
-            counts = {} if single else version_issue_counts(bound, catalog_sources or {label:rows[i] for label,i in operations.items()})
+            sources=catalog_sources or {label:rows[i] for label,i in operations.items()}
+            counts = {} if single else version_issue_counts(bound, sources)
             members = dict(operations)
             members.update((label,catalog_indices[label]) for label in counts if label not in operations)
             baseline_only = {label for label,(target,base) in counts.items() if target == 0 and base}
@@ -4246,7 +4273,20 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
                 for sample in fact.get('independent_samples',()):
                     independent.setdefault((index,sample['target_frame'],sample['observation']),sample)
                 detail=''
-                if fact['kind']=='operation_measurement':
+                if fact.get('scope')=='issue_comparison':
+                    from .operation_behavior_report import mean_impact
+                    increased=fact.get('increased_only',fact)
+                    growth=increased['target_us']-increased['baseline_us']
+                    count=fact['positive_frames']
+                    point=fact['point']+' · '+dict(normal='基线正常',mixed='含未匹配帧',
+                                                    unmatched='未匹配',jank='双方丢帧')[fact['baseline_status']]
+                    value=(f"{count} 帧耗时增加，累计增加 {growth/1000:.3f} ms，"
+                           f"帧均增加 {mean_impact(growth,count)[1:]} ms")
+                    if count!=fact['frames']:
+                        detail=f"全部 {fact['frames']} 帧净增 {fact['delta_us']/1000:.3f} ms。"
+                    if fact['unmatched_frames']:
+                        detail+=f"未匹配 {fact['unmatched_frames']} 帧，基线按零记账。"
+                elif fact['kind']=='operation_measurement':
                     point=fact.get('phase_name') or fact['title']
                     if fact.get('milestone_scope'):
                         point+=' · '+fact['scope']
@@ -4291,7 +4331,7 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
                     point=('目标' if fact['side']=='target' else '基线')+f' VSync {fact["vsync"]} · '+fact['root_cause']
                     value='记录影响　'+fact['recorded_impact']
                 elif fact['kind']=='preanalysis_root' and fact.get('target',{}).get('recorded_impact'):
-                    point=fact['name']+' · 独立样本累计'
+                    point=fact['name']+' · 原始根因命中帧累计'
                     value='　'.join(f'{title} {side["affected"]} {side["recorded_impact"]}' for key,title in
                                    [('target','目标'),('baseline','基线')] if (side:=fact.get(key)) and side.get('recorded_impact'))
                 else:
@@ -4330,6 +4370,14 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
                 label,sample=witness
                 index=operations[label]
                 paired='<p>'+escape(names.get(index,label)+'，'+sample['observation'].replace('排他 CPU 时间','负载'))+'</p>'
+            if counts and (bound[0].get('kind')=='preanalysis_root' and '，目标 ' in item['title']
+                           or bound[0].get('source')=='supply_breakdown'):
+                from .attribution_review import change_title
+                from .summary_statistics import version_pair_totals
+                root=next((f for f in bound if f.get('kind')=='preanalysis_root'),bound[0])
+                change=change_title(root,version_pair_totals(bound),counts,sources)
+                if change:
+                    item.update(title=change,impact_scope='',new_issue=False)
             title_html=linked_text(item['title'],item['refs'])
             if item.get('new_issue'):
                 title_html='<em class="op-new-issue">新增</em>'+title_html.removeprefix('新增').removesuffix('增加')
@@ -4340,7 +4388,7 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
             # The grade and its justification remain in the review receipt.
             # A supplementary example belongs with the measurements, not above the explanation.
             more = f'{detail}{paired}{links}</details>' if evidence or scope or links or paired else ''
-            text=item['text']
+            text=comparison_wording(item,facts)
             title=item['title']
             for index in operations.values():
                 name=names.get(index)
@@ -4363,6 +4411,8 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
                 text=re.sub(r'，主线程等待 [^，]+ ([\d.]+) ms，',lambda m:'，' if '目标等待 '+m[1]+' ms' in title else m[0],text)
                 text=text.replace('，基线未确认同一依赖。','。').replace('；基线未确认同一依赖。','。')
             limit=item['limit']
+            if counts and all(base==0 for _,base in counts.values()):
+                limit=re.sub(r'基线\s*0\s*帧可能为缺测[；。]?', '', limit)
             if limit and limit.rstrip('。') in title+'。'+text:
                 limit=''
             if '基线未确认同一依赖' in title:

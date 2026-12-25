@@ -51,7 +51,7 @@ def operation_review(windows, *, single, leads=(), stages=()):
             if single or not all(s.get('main_thread_layer') == 'guest' for s in scopes):
                 limits.add('宿主与客体归属未核实')
                 continue
-            limits.add('仅核实客体主线程，宿主资源未知')
+            limits.add('客体主线程已核实，缺少宿主进程映射，不能将系统负载归因于宿主')
         for family, group in window.get('families', {}).items():
             if guest and family != 'application_cpu':
                 continue
@@ -179,9 +179,30 @@ def operation_review(windows, *, single, leads=(), stages=()):
         text = '已测阶段未见明显的主线程资源开销增加。'
     else:
         text = '只有运行背景记录，证据不足以判断资源劣化。'
-    if '仅核实客体主线程，宿主资源未知' in limits:
-        text = '仅核实客体主线程，宿主资源未知。' + text
-    elif '宿主与客体归属未核实' in limits:
+    if not failed and highlight and highlight['layer']=='guest':
+        # Display the native counters in the very same stage as the main-thread example.
+        # These are trace-wide observations, never host attribution or shared_metrics.
+        stage=next(w for w in windows if w['execution_id']==highlight['execution']
+                   and w['index']==highlight['stage_index'])
+        readings=[]
+        for side,label in (('target','目标'),('baseline','基线')):
+            cpu=stage['families'].get('system_cpu',{}).get(side) or {}
+            counters=defaultdict(dict)
+            for row in cpu.get('metrics',()):
+                if row['metric'] in ('busy_ns','observed_ns'):
+                    counters[row['object']][row['metric']]=row['value']
+            observed=sum(c.get('observed_ns',0) for c in counters.values())
+            if observed and all('busy_ns' in c and 'observed_ns' in c for c in counters.values()):
+                busy=sum(c['busy_ns'] for c in counters.values())
+                readings.append(f'{label} {busy/observed:.1%}')
+                lines.append(f"{label}同阶段记录 {len(counters)} 个 CPU，忙碌 {ms(busy)}，"
+                             f"观测合计 {ms(observed)}，占已观测核时的 {busy/observed:.1%}。")
+        if len(readings)==2:
+            lines.append(text)
+            text=(f"执行 {highlight['execution']} 的第 {highlight['stage_index']+1} 阶段，"
+                  f"{_duration(highlight)}增加 {ms(highlight['delta'])}，"
+                  '已观测 CPU 时间中的忙碌占比为'+'、'.join(readings)+'，尚不能判定存在宿主争用。')
+    if '宿主与客体归属未核实' in limits and not covered:
         text = '宿主与客体归属未核实，不能据此判断资源影响。'
     return dict(status=status, scope=scope, total=total, covered=dict(covered), missing=missing,
                 limits=sorted(limits), examples=list(examples.values()), highlight=highlight,
@@ -284,9 +305,9 @@ def with_paired_evidence(review, analysis, operation_id):
         return review
     best = max(candidates, key=lambda c:(c['states'][0]['metric'] in ('main.runnable','main.io'),
                                          c['states'][0]['delta']))
-    guest = best['platform']=='guest' or '仅核实客体主线程，宿主资源未知' in review['limits']
+    guest = best['platform']=='guest' or any(s.get('layer')=='guest' for s in review['examples'])
     best['layer'] = 'guest' if guest else 'native'
-    text = ('仅核实客体，宿主资源未知。' if guest else '') + (
+    text = ('客体应用的' if guest else '') + (
         f'目标帧 {best["target_vsync"]} 与基线帧 {best["baseline_vsync"]} 的对应分析窗口内，')
     details = []
     for i, state in enumerate(best['states']):
@@ -360,7 +381,7 @@ def version_review(checks, rows):
         who = '、'.join(n for n,_ in group[:2]) + (f'等 {len(group)} 项操作' if len(group)>2 else '')
         if kind == 'paired':
             state = first['states'][0]
-            prefix = '仅看客体，宿主未知。' if layer=='guest' else ''
+            prefix = '卓易通客体应用中，' if layer=='guest' else ''
             example = f'以{name}为例，' if len(group)>1 else '该项'
             return (f'{prefix}{who}的代表帧对应窗口内，主线程{_STATES[point]}时间增加。'
                     f'{example}从 {ms(state["baseline"]["value"])} 增至 {ms(state["current"]["value"])}。')

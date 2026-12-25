@@ -673,7 +673,7 @@ def test_version_issue_uses_both_jank_populations_not_pair_counts():
               text='测量阶段',reason='有反向样本',limit='')
     ir=dict(items=[item],overview=dict(text='汇总'),bindings=bindings)
     apply_version_priorities(ir,facts,sources=rows)
-    assert item['title']=='测量高负载（measure），目标 16 帧，基线 15 帧，净增 1 帧，主线程帧均负载增加 25.349 ms'
+    assert item['title']=='测量负载增加，帧均负载增加 25.349 ms，目标 16 帧，基线 15 帧，增加 1 次丢帧'
     html=version_findings_html(ir,list(rows.values()),facts)
     # The overview displays the iframe, even when the platform payload has newer titles.
     data=_assemble_report(result={},profile=dict(pages=['overview'],has_baseline=True),comparison_summary={},
@@ -706,7 +706,7 @@ def test_version_issue_uses_both_jank_populations_not_pair_counts():
                           statistics=dict(target_frames=0,baseline_comparison=dict(target_frames=1)))]))
     ir['operation_context']={op:dict(operation_id=operation_key(row)) for op,row in rows.items()}
     apply_version_priorities(ir,facts,sources=rows)
-    assert '目标 16 帧，基线 16 帧，持平，3 项操作的主线程帧均负载增加 25.349 ms' in item['title']
+    assert '3 项操作的帧均负载增加 25.349 ms，目标 16 帧，基线 16 帧，丢帧次数持平' in item['title']
     html=version_findings_html(ir,list(rows.values()),facts)
     assert '用例丁' not in html and '涉及 3 项操作' in html and 'version-operation-list' not in html
     assert '基线 16 帧' in html

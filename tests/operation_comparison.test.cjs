@@ -19,7 +19,11 @@ function fixture(rows,available=true,hasBaseline=true,frameCards,baselineCards=[
    addEventListener(event,fn){messages[event]=fn;},focusReportFrame(key,fromSummary,card,side){focused.push(key);focusedCards.push(card);focusedSides.push(side);context.showPage('frame',fromSummary);},
    REPORT_DATA:{report_layout:{has_baseline:hasBaseline},frame:{items:frameCards??rows.flatMap(row=>(row.agent_analysis?.frame_comparisons||[]).map(result=>({...row,frame_key:result.target_frame.observation_id}))),baseline_items:baselineCards}},ov:{operation_comparison:{rows,count_comparison_available:available},trace_frame_analysis:{groups},operation_summary_completed_stages:stages},
    document:{getElementById(id){return {operationComparisonRows:body,operationComparisonPager:pager,operationAnalysisDialog:dialog,operationAnalysisAnswer:answer,operationAnalysisTitle:title,operationAnalysisClose:close,frameReturnToOperationSummary:returnButton}[id]||null;}}};
- vm.createContext(context);vm.runInContext(helpers+showPageCode+functionCode+'initOperationComparison();',context);
+ vm.createContext(context);
+ context.frame=context.REPORT_DATA.frame;
+ context.targetItems=context.frame.items;
+ vm.runInContext(code.slice(code.indexOf('function frameAttributionRows('),code.indexOf('function frameInformation(')),context);
+ vm.runInContext(helpers+showPageCode+functionCode+'initOperationComparison();',context);
  function clickFrameLink(attributes){
   const capture=[],bubble=[],sent=[];
   const iframe={document:{addEventListener(type,fn,useCapture){if(type==='click')(useCapture?capture:bubble).push(fn);}},
@@ -281,8 +285,8 @@ test('operation titles use the mean increase and count on worsening frames only'
  const report=fixture([{...rows[0],operation_statistics:{html:'<body>原统计</body>'},
    operation_evidence:{summary_html:summaryList,operation_summary}}]);
  report.open(0);
- assert.match(report.answer.srcdoc,/traversal 负载增加6\.716ms，影响6次丢帧/);
- assert.match(report.answer.srcdoc,/<em class="op-new-issue">新增<\/em>锁竞争，影响3\.210ms，1次丢帧/);
+ assert.match(report.answer.srcdoc,/traversal 负载增加，6 帧耗时增加，帧均增加 6\.716 ms/);
+ assert.match(report.answer.srcdoc,/<em class="op-new-issue">新增<\/em>锁竞争，1 帧耗时增加，帧均增加 3\.210 ms/);
  assert.match(report.answer.srcdoc,/全部 8 帧帧均净增 4\.996 ms/);
  assert.doesNotMatch(report.answer.srcdoc,/新增丢帧中/);
 });
@@ -295,8 +299,8 @@ test('published operation keeps its scoped resource evidence in both layouts',()
     schema:hasBaseline?'operation-evidence-ledger/1':'single-version-summary/1',summary_html:summaryList,operation_summary,resource_review}}],
     true,hasBaseline);
   report.open(0);
-  assert.match(report.answer.srcdoc,/核对布局。[^]*系统资源与运行背景[^]*主线程调度覆盖不完整。[^]*CPU &lt;0&gt; 忙碌时间 10 ms[^]*未采集内存。[^]*原统计/);
-  assert.equal(report.answer.srcdoc.match(/系统资源与运行背景/g).length,1);
+  assert.match(report.answer.srcdoc,/核对布局。[^]*查看资源量测与缺口[^]*主线程调度覆盖不完整。[^]*CPU &lt;0&gt; 忙碌时间 10 ms[^]*未采集内存。[^]*原统计/);
+  assert.equal(report.answer.srcdoc.match(/查看资源量测与缺口/g).length,1);
  }
 });
 
@@ -1160,16 +1164,37 @@ test('operation notes keep distinct examples and avoid repeating the headline',(
  assert.doesNotMatch(html,/同类问题目标涉及/);
 });
 
-test('net jank, pattern and model overview share one paragraph above the evidence',()=>{
+test('one operation conclusion precedes the folded counts, model wording and threshold evidence',()=>{
  const operation_summary={presentation:'evidence_details',finding_ir:{},overview:{text:'I/O 文件尚未定位。'},
-   jank_review:{text:'净增 7 帧。',support_indices:[]},pattern_overview:['高负载帧均 +76.819 ms。'],
+   reading_summary:'本次操作多丢 7 帧。',resource_conclusion:'客体主线程运行时间增加。',jank_review:{text:'净增 7 帧。',support_indices:[]},pattern_overview:['高负载帧均 +76.819 ms。'],
    show_operation_overview:true,items:[{priority:'P1',title:'主线程等待',text:'等待变长。',refs:[]}]};
  const report=fixture([{...rows[0],operation_statistics:{html:'<body></body>'},
    operation_evidence:{summary_html:summaryList,operation_summary}}],true,true,[],[],[],[1,2,6]);
  report.open(0);
  const html=report.answer.srcdoc;
- assert(html.includes('<p><span data-jank-review>净增 7 帧。</span><span data-operation-pattern>高负载帧均 +76.819 ms。</span><span data-operation-overview>I/O 文件尚未定位。</span></p>'));
+ assert.match(html,/<p data-operation-overview>本次操作多丢 7 帧。客体主线程运行时间增加。<\/p><details [^>]+data-operation-statistics>[^]*净增 7 帧。[^]*高负载帧均 \+76.819 ms。[^]*I\/O 文件尚未定位。<\/p>/);
  assert.equal(html.match(/I\/O 文件尚未定位/g).length,1);
+});
+
+test('baseline statistics keep the selected side and split identical wait labels by ledger category',()=>{
+ const ledger=(kind,id)=>'<table data-frame-ledger="'+kind+'" data-observations="'+id+'"><thead></thead></table>';
+ const row={...rows[1],operation_statistics:{html:'<body>'+ledger('target','t')+ledger('baseline','b')+'</body>'},
+   operation_evidence:{summary_html:summaryList,operation_summary:{overview:{text:'操作结论。'},items:[]}}};
+ const card=(id,vsync_id)=>({...rows[1],frame_key:id,target:{vsync_id,frame_attribution:{duration_us:10000,
+   totals_us:{load:8000},breakdown_us:{load:{main:8000}},functions:[{role:'main',name:'draw',load_us:8000}]}}});
+ const target=card('t',99),baseline=card('b',99);
+ const drawer=fixture([row],true,true,[target],[baseline]);
+ drawer.open(0);
+ assert.match(drawer.answer.srcdoc,/data-frame-ledger="baseline"[^]*data-codrax-side="baseline" data-codrax-observation="b"/);
+ drawer.clickFrameLink({'codrax-side':'baseline','codrax-observation':'b'});
+ assert.equal(drawer.focusedCards.at(-1),baseline);
+ assert.equal(drawer.focusedSides.at(-1),'baseline');
+ const ctx={esc:String,frameAttributionRows:()=>['sleep','io','lock','d'].map(attribution_group=>({
+   levels:['同步等待','相同线程'],attribution_group,impact_us:1000}))};
+ vm.runInNewContext(code.slice(code.indexOf('  function frameRootStatistics('),code.indexOf('function frameInformation(')),ctx);
+ const table=ctx.frameRootStatistics(['t'],new Map([['t',target]]),false);
+ for(const wait of ['sleep','I/O','锁','D 状态'])assert(table.includes('同步等待（'+wait+'）'));
+ assert.equal(table.match(/data-codrax-observation="t"/g).length,4);
 });
 
 test('net jank keeps primary comparisons visible and folds minor findings together',()=>{

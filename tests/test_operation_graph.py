@@ -35,7 +35,7 @@ def test_issue_means_pair_only_affected_new_target_frames(platform,domain):
     summary = dict(impact_ordered=True,overview=dict(refs=['F1']),items=[dict(refs=['F1'],priority='P1')])
     _finish_operation({}, {}, summary, {'F1':fact}, 'first','input',{},None,balance=dict(text=''))
     item, = summary['items']
-    assert not item['new_issue'] and item['impact_scope']=='4.500ms，影响2次丢帧'
+    assert not item['new_issue'] and item['impact_scope']=='，2 帧耗时增加，帧均增加 4.500 ms'
     assert '2 帧累计增加 9.000 ms，帧均增加 4.500 ms' in item['impact_comparison']
     assert '基线 1.000 ms → 目标 5.500 ms' in item['impact_comparison']
     assert '未匹配 1 帧按零记账' in item['impact_comparison']
@@ -75,7 +75,7 @@ def test_lock_patterns_replace_parent_and_use_only_their_own_frames(platform,pat
                      items=[dict(refs=['F1'],priority='P1',title='List锁竞争')])
         _finish_operation({}, {},summary,{'F1':fact},'first','id',{},None,balance=dict(text=''))
         item,=summary['items']
-        assert fact['lock_pattern'] in item['title'] and '影响4.500ms，2次丢帧' in item['impact_scope']
+        assert fact['lock_pattern'] in item['title'] and '2 帧耗时增加，帧均增加 4.500 ms' in item['impact_scope']
         assert '同一锁共 4 帧' in item['blocking_note'] and '10.100 ms' in item['blocking_note']
     for frame in frames:
         frame['execution_id']='same'
@@ -94,7 +94,7 @@ def test_impact_plan_uses_positive_frame_count_then_signed_time():
                            frame_attribution_difference=dict(issue_operands=operands)))
     facts={f['point']:f for f in paired_issue_facts(frames)}
     facts['measure']['shared_jank'] = dict(frames=100,mean_delta='+500.000 ms')
-    # A baseline cost on an improving frame must not mask a new issue on the worsening frame.
+    # An improving baseline occurrence also rules out an operation-wide new issue.
     facts['lock'] = dict(facts['measure'],point='ClassLinker',increased_only=dict(
         target_us=1500,baseline_us=0,improved_frames=1),baseline_us=100,delta_us=1400)
     facts['other'] = dict(facts['measure'], baseline_status='jank',positive_frames=100)
@@ -108,8 +108,8 @@ def test_impact_plan_uses_positive_frame_count_then_signed_time():
         assert 'other' not in data['issues'] and 'shared_jank' not in turns[-1].content
         if 'order' in data:
             assert data['order']==['layout','draw','measure','lock']
-            assert data['change']['lock']=='新增'
-            answer=dict(overview='布局负载增加',items={name:dict(priority='P1',title='新增锁竞争' if name=='lock' else name+'负载增加',
+            assert data['change']['lock']=='增加'
+            answer=dict(overview='布局负载增加',items={name:dict(priority='P1',title='锁竞争增加' if name=='lock' else name+'负载增加',
                         text='存在多次调用。') for name in data['order']})
         else:
             # The editor missed the leading regression when selecting evidence.

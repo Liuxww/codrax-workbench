@@ -206,7 +206,16 @@ def target_frame_balance(plan, flow):
         remaining = plan.operation['baseline_count'] - len(paired_jank)
         net = len(frames) - plan.operation['baseline_count']
         text += f'基线另有 {remaining} 帧丢帧未抵消，净差 {net:+d} 帧。'
-    return dict(text=text, target_frames=frames)
+    # Baseline-only jank is not represented by any target pair. Use each baseline
+    # card's thresholded identities, including rows below the display cutoff.
+    baseline=[r.get('frame_metrics',{}) for r in plan.rows.values()
+              if r.get('side')=='baseline' and r.get('metric_kind')=='jank']
+    result=dict(text=text, target_frames=frames)
+    if len(baseline)==plan.operation.get('baseline_count') and all('qualified_keys' in m for m in baseline):
+        result['baseline_issue_keys']=[list(k) for k in dict.fromkeys(
+            (m['frame_attribution'].get('platform'),m['frame_attribution'].get('domain'),*key)
+            for m in baseline for key in m['qualified_keys'])]
+    return result
 
 
 def mean_impact(total_us, count):
@@ -227,7 +236,7 @@ def affected_issues(sample):
 
 def _ledger_table(sample, kind):
     ids = escape(' '.join(f['observation_id'] for f in sample))
-    if kind == 'target':
+    if kind != 'regression':
         widths = (14,34,12,12,14,14)
         headers = ('一级分类','二级分类','影响帧数','涉及占比','累计影响 (ms)','帧均影响 (ms)')
     else:
@@ -237,9 +246,10 @@ def _ledger_table(sample, kind):
     table = [f'<div class="root-cause-table-wrap"><table class="root-cause-table" data-frame-ledger="{kind}" data-observations="{ids}">',
              f'<colgroup>{columns}</colgroup><thead><tr>',
              ''.join(f'<th scope="col">{h}</th>' for h in headers), '</tr></thead>']
-    # The report fills both tables from the same selected rows as the frame cards.
+    # The report uses the same selected rows as each side's frame cards.
     if not sample:
-        table.append('<tbody><tr><td colspan="7">缺少可用的差异量测</td></tr></tbody>')
+        table.append('<tbody><tr><td colspan="7">缺少可用的差异量测</td></tr></tbody>' if kind=='regression'
+                     else '<tbody><tr><td colspan="6">基线无丢帧</td></tr></tbody>')
     return ''.join(table) + '</table></div>'
 
 
@@ -253,7 +263,11 @@ def aligned_operation_statistics(row, evidence, document):
         by_execution[str(frame.get('execution_id'))].append(frame)
         if not frame.get('excluded') and (frame.get('target_totals_us') or frame.get('frame_attribution_difference')):
             groups[frame.get('platform'),frame.get('domain')].append(frame)
-    if not groups:
+    # Execution membership includes baseline-only jank. A selected match may be a normal frame.
+    executions = (evidence.get('execution_flow') or {}).get('executions', ())
+    baseline = dict.fromkeys(ref for ex in executions if (ex.get('execution_review') or {}).get('scope')!='excluded'
+                             for ref in ex.get('frame_refs', {}).get('baseline', ()))
+    if not groups and not baseline:
         return document, evidence
 
     segment = '<details class="root-statistics-section"><summary><h3 style="display:inline">'
@@ -266,11 +280,9 @@ def aligned_operation_statistics(row, evidence, document):
     if not slot:
         return document, evidence
     platforms = dict(guest='卓易通客体',aosp='安卓',android='安卓',harmony='鸿蒙',openharmony='鸿蒙')
-    sections = [marker]
+    sections = [marker, '<p>下表按帧卡展示的根因统计。总结中的目标和基线帧数按原始根因记录统计。</p>']
     for (platform, domain), targets in sorted(groups.items(), key=lambda item:str(item[0])):
         label = escape(platforms.get(platform, platform or '')+' '+(domain or '').upper())
-        sections.append(f'<h4>目标丢帧单帧根因统计 · {label} · {len(targets)} 帧</h4>')
-        sections.append(_ledger_table(targets,'target'))
         sample = [f for f in targets if f.get('frame_attribution_difference')]
         net = sum(f['frame_attribution_difference']['duration_us'] for f in sample)
         duration = f' · 帧长差 {net/1000:+.3f} ms' if sample else ''
@@ -283,6 +295,15 @@ def aligned_operation_statistics(row, evidence, document):
         if any(f['frame_attribution_difference'].get('window_basis_changed') for f in sample):
             sections.append('<p>部分帧的分析窗口口径发生变化，详见帧卡。</p>')
         sections.append(_ledger_table(sample,'regression'))
+    for (platform, domain), targets in sorted(groups.items(), key=lambda item:str(item[0])):
+        label = escape(platforms.get(platform, platform or '')+' '+(domain or '').upper())
+        sections.append(f'<h4>目标丢帧单帧根因统计 · {label} · {len(targets)} 帧</h4>')
+        sections.append(_ledger_table(targets,'target'))
+    if baseline or row.get('baseline_count')==0:
+        sections.append(f'<h4>基线丢帧单帧根因统计 · {len(baseline)} 帧</h4>')
+        sections.append(_ledger_table([dict(observation_id=ref) for ref in baseline],'baseline'))
+    elif row.get('baseline_count'):
+        sections.append('<h4>基线丢帧单帧根因统计</h4><p>缺少基线丢帧清单，无法按帧统计。</p>')
     skipped = len(frames)-sum(map(len,groups.values()))
     if skipped:
         sections.append(f'<p>另有 {skipped} 帧因执行排除或缺少根因账本未计入统计。</p>')

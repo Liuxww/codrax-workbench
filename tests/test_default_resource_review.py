@@ -36,7 +36,8 @@ def test_single_uses_observed_windows_not_unknown_zeros(platform):
 def test_guest_and_failed_query_cannot_inherit_other_layers():
     pair = stage(1, 10, guest=True)
     result = operation_review([pair], single=False)
-    assert result['covered']=={'application_cpu':1} and '宿主资源未知' in result['text']
+    assert result['covered']=={'application_cpu':1} and '宿主资源未知' not in result['text']
+    assert any('缺少宿主进程映射' in s for s in result['limits'])
     assert result['examples'][0]['layer']=='guest'
     pair['coverage']['target'] = dict(layer='host_or_guest_unresolved')
     assert operation_review([pair], single=False)['status']=='unavailable'
