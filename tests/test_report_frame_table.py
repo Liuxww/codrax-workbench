@@ -356,7 +356,7 @@ def test_frame_chat_workspace_drills_into_selected_card(service,fake_model,monke
     assert 'read_report' in bound and not bound.intersection({'prepare_task','prepare_analysis','inspect_trace','investigate_frame'})
 
 
-@pytest.mark.parametrize('action',['trace_frame_context','query_trace','query_trace_failure','no_dataset','investigate_frame','report_only','cause','details','no_measurement','recheck'])
+@pytest.mark.parametrize('action',['trace_frame_context','query_trace','query_trace_failure','no_dataset','investigate_frame','report_only','cause','details','no_measurement','recheck','contradiction'])
 def test_frame_followup_binds_original_trace_before_model(service,investigation,fake_model,monkeypatch,action):
     import hashlib
     from perfsage.workbench.report_index import backfill
@@ -376,7 +376,7 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
     install,AI=fake_model
     question='这帧的根因还有哪些调用证据？'
     answer_mode=action
-    if answer_mode in ('cause','details','no_measurement','recheck'):
+    if answer_mode in ('cause','details','no_measurement','recheck','contradiction'):
         question='这帧丢帧的原因是什么'+('，列出线程明细' if answer_mode=='details' else '')
         action='query_trace'
     expected_failure={'query_trace_failure':'选帧数据库查询失败，未打开 Trace',
@@ -419,6 +419,9 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         drafts=[AI(content='帧线程的调用明细如下。\n{{M1}}')]
     elif answer_mode=='recheck':
         drafts=[AI(content='报告将这帧归为布局负载[1]。{{M1}}'),AI(content=measured)]
+    elif answer_mode=='contradiction':
+        drafts=[AI(content='frame_start 持续 40 ms，所以可以排除供给不足{{M1}}。'),
+                AI(content='frame_start 持续 40 ms{{M1}}。仅凭这一时长无法判断算力供给是否充足。')]
     elif answer_mode=='query_trace':
         drafts=[AI(content=measured)]
     elif answer_mode=='investigate_frame':
@@ -429,11 +432,13 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
         drafts=[AI(content=answer)]
     model=install([*calls,*drafts])
     bound=[]
-    if answer_mode=='cause':
+    if answer_mode in ('cause','contradiction'):
         prompts=[]
+        reviews=[]
         generate=type(model)._generate
         def capture_prompt(self,messages,*args,**kwargs):
             prompts.append(messages[0].text)
+            reviews.append(messages[-1].text)
             return generate(self,messages,*args,**kwargs)
         monkeypatch.setattr(type(model),'_generate',capture_prompt)
     def bind(self,tools,**kwargs):
@@ -443,10 +448,15 @@ def test_frame_followup_binds_original_trace_before_model(service,investigation,
     result=browser.post('/api/workbench/v1/chat?stream=false',headers=headers,json=dict(
         message=question,selected_job_id=case['job'],report_frame=dict(revision=sha,section='report',side='target',index=1)))
     assert result.status_code==200,result.text
-    if answer_mode in ('cause','details','query_trace','recheck'):
+    if answer_mode in ('cause','details','query_trace','recheck','contradiction'):
         reply=result.json()['reply']
         assert '40 ms' in reply and 'frame_start' in reply and '布局负载' not in reply
         assert ('Trace 快查实测' in reply)==(answer_mode=='details')
+        if answer_mode=='contradiction':
+            assert '可以排除' not in reply and '无法判断算力供给' in reply
+            assert '已有调度供给记录' in prompts[0] and '布局负载' not in prompts[0]
+            assert '同一指标' in reviews[-1]
+            assert '已有调度供给记录' not in reply
         if answer_mode=='cause':
             assert '| frame_start | 40 ms[' in reply
             assert '答复和表格都用日常中文' in prompts[0]

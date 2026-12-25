@@ -141,8 +141,12 @@ class TraceEvidence:
     def pending_contrasts(self):
         return sorted({field for scan in self.scans.values() for field in scan['contrasts']})
 
-    def sampling_review(self, draft='', sources=(), question=''):
+    def sampling_review(self, draft='', sources=(), question='', *, preanalysis=()):
         refs={int(n) for n in re.findall(r'\[(\d+)\]',draft)}
+        if preanalysis and re.search(r'(?:可以|足以|完全|已能|已经)排除|(?:并非|不是).{0,16}(?:主因|原因|导致|引起)|'
+                                     r'(?:主因|原因)(?:并非|不是)|(?:预分析|原结论|归因).{0,8}(?:错误|不成立|有误)',draft):
+            return ('请复核排除判断。核对所选帧同一线程、同一时间段和同一指标，必要时补查关联线程。'
+                    '有直接反证就保留并引用。只有局部未命中或其他耗时更长时，写明查到的补充因素和仍无法核实的部分，勿据此排除原有机制。')
         if self.brief_refs and re.search(r'而不是[^。\n]{0,16}(?:锁|等 CPU)|(?:不能归因于|(?:可以|完全|足以)排除)[^。\n]{0,12}(?:锁|调度)',draft):
             return ('复核排除性结论。最长调用和直接唤醒者只能说明可见的耗时路径，不能排除其他时段的锁竞争或调度等待。'
                     '保留已核实的主阶段和 brief_token，删去无独立证据的排除判断。')

@@ -304,7 +304,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     # A scoped scan may need discovery, sampling, measurement and a follow-up before synthesis.
     window_queries = 'query_trace_windows' in handlers
     frame_inquiry=bool(report_frame and window_queries
-        and re.search(r'为什么|为何|怎么回事|怎么.*(?:掉帧|丢帧|卡顿)|原因|主因|根因|导致|瓶颈|独立调查|重新调查|(?:分析|排查|调查).{0,8}帧|帧.{0,8}(?:分析|排查|调查)',message)
+        and re.search(r'为什么|为何|怎么回事|怎么.*(?:掉帧|丢帧|卡顿)|原因|主因|根因|导致|瓶颈|独立调查|重新调查|预分析.{0,10}(?:准吗|对吗|有误|不一致)|(?:分析|排查|调查).{0,8}帧|帧.{0,8}(?:分析|排查|调查)',message)
         and not re.search(r'报告原文|报告里怎么写|已发布结论|转述|改写|发群|领导',message))
     can_find_frames=bool(window_queries and workspace and workspace.get('selected_job_id') and not report_frame
                          and all(job==workspace['selected_job_id'] for job in workspace.get('explicit_job_ids',())))
@@ -1278,10 +1278,14 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
         check_session()
         trace_first = window_queries and report_frame and len(frame_references)==1
         independent=trace_first and frame_inquiry
+        preanalysis=[]
         focused_cause=independent and not re.search(r'逐[项条帧]|所有|全部|完整明细|对比|差异|基线|时间线|上[一个]帧',message)
         inquiry_rule=('独立调查所选帧。报告和历史只用于定位和提供待验证线索，不能作为本轮实测依据。'
                       '用 query_trace 核对实际耗时分布，自主选择需要追踪的调用、等待或关键依赖。'
-                      '同时检查可能改变判断的其他耗时来源和反例。分析结果可以不同于线索，证据不足时保留未知。'
+                      '按原顺序核查预分析的主要机制。先对齐平台、版本侧、所选帧、线程和时间区间，再复查同一指标。'
+                      '有依赖链时查对应等待段、对端线程同期状态及具体调用。整帧状态、最长单次、累计影响和相对基线增量不能互相替代。'
+                      '可补充并存因素。另一个阶段更长、局部未命中或记录不全都不能推翻已有原因。'
+                      '只有同口径实测直接矛盾时才指出冲突，说明哪项事实不符并附本轮证据。无法复核时只说明尚未查清的环节。'
                       '直接写查到的现象、机制和证据边界，不转述报告，不用报告编号替代实测。'
                       '唤醒关系不能证明持锁。等 CPU 只能说明调度延迟，未核实依赖及同一调度语义下双方的优先级时不能断言优先级反转。')
         cause_answer=('先回答所选帧的原因，再按判断组织有用证据。保留支持、反驳或限定结论的实测，说明各自能证明什么。'
@@ -1351,7 +1355,12 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                 candidate=next(f for f in initial_report['frame_candidates'] if f['observation_id']==oid)
                 frame_input={k:candidate[k] for k in ('observation_id','vsync_id','source_id','thread_id','side',
                                                        'start_ns','end_ns','window_ms') if k in candidate}
-                frame_input['待核实线索']=trace_evidence.candidates.get(oid,{}).get('primary_cause')
+                # Only the pinned observation's projections, never the card's paired baseline or history.
+                preanalysis=[s['text'] for s in initial_report['excerpts']
+                             if s['text'].startswith(('帧内根因｜','依赖线程调度｜'))]
+                if not preanalysis and (primary:=trace_evidence.candidates.get(oid,{}).get('primary_cause')):
+                    preanalysis=[primary]
+                frame_input['待核实线索']=preanalysis
             answer_format=cause_answer if focused_cause else (
                 '只回答所问，实测只选直接支持结论的结果。实测已包含线程、区间和数据，不重复抄写。'
                 '直接使用 measurement_token 的值，单独成行如 {{M1}}，自动包含引用。报告主张另引 [数字]。')
@@ -1849,7 +1858,8 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                             '不要把刚才的草稿作为证据。'))])
                     if (window_queries and not reviewed_contrasts and not citation_repair and not partial_frames
                             and calls<=model_limit-2 and tool_count<tool_limit
-                            and (sampling:=trace_evidence.sampling_review(answer.text,() if independent else references.sources.values(),message))):
+                            and (sampling:=trace_evidence.sampling_review(answer.text,() if independent else references.sources.values(),
+                                                                         message,preanalysis=preanalysis))):
                         reviewed_contrasts=True
                         return dict(jump_to='model',messages=[HumanMessage(content=(
                             '上一条是待核对的草稿。'+sampling+'若不影响回答或受用户限制，直接给出有依据的终稿。'

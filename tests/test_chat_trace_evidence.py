@@ -159,6 +159,12 @@ def test_saved_causes_keep_order_and_scoped_measurements(platform):
                 top_occupants_by_cpu=[dict(cpu=6,threads=[occupant])],causal_limit='不代表整帧收益'))]
     row=dict(side='target',source_id='s',thread_id=10,frame_card=dict(target=dict(platform=platform,analysis_results=causes)))
     detail=_frame_causes(row,88)
+    investigation=TraceEvidence()
+    for draft in ('其他调用更长，所以可以排除锁等待。','锁等待不是主因。','预分析有误。'):
+        assert '有直接反证就保留' in investigation.sampling_review(draft,preanalysis=[detail])
+        assert not investigation.sampling_review(draft)
+    assert not investigation.sampling_review('本次未查到持锁者，不能排除锁等待。',preanalysis=[detail])
+    assert not investigation.sampling_review('同时还发现界面测量耗时增加。',preanalysis=[detail])
     assert detail.index('锁等待')<detail.index('高算力核被占用')
     assert all(s in detail for s in ('[10, 20)','核簇损失 1 ms','CPU 6','runner','4 ms','不代表整帧收益'))
     assert '核簇损失' not in _frame_causes(dict(row,side='baseline'),88)
