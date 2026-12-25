@@ -143,6 +143,24 @@ def test_three_platform_ledger_heads_exclude_stale_titles_and_missing_difference
         assert core==[single] and single['affected_frames']==2
 
 
+def test_difference_threshold_uses_net_slowdown_or_target_duration():
+    from perfsage.vnext.ledger_overview import project_heads
+    for platform in ('android','guest','openharmony-ui','openharmony-rs'):
+        cards=[]
+        for net,amount in [(165878,8293),(165878,8294),(165878,16681),
+                           (0,20654),(0,20655),(-2000,20654),(-2000,20655)]:
+            ledger=dict(revision=5,duration_us=413081,totals_us=dict(supply=amount),
+                        breakdown_us=dict(supply=dict(frequency_ramp=amount)))
+            delta=dict(ledger,status='measured',duration_us=net,target_duration_us=413081,
+                       baseline_duration_us=413081-net)
+            cards.append(dict(baseline_match=dict(matched=True),target=dict(
+                platform=platform,frame_attribution=ledger,frame_attribution_difference=delta)))
+        project_heads(cards)
+        rows=[card['ledger_heads']['difference'] for card in cards]
+        assert [row and row['impact_us'] for row in rows]==[None,8294,16681,None,20655,None,20655]
+        assert cards[2]['ledger_heads']['single_keys']==[]
+
+
 def test_pending_is_a_fallback_per_panel_after_threshold_and_before_ranking():
     from perfsage.vnext.ledger_overview import project_heads
     costs=dict(revision=5,duration_us=10000,totals_us=dict(load=9500,supply=500),
@@ -150,7 +168,7 @@ def test_pending_is_a_fallback_per_panel_after_threshold_and_before_ranking():
     cards=[dict(baseline_match=dict(matched=status=='measured'),target=dict(
         frame_attribution=costs,frame_attribution_difference=dict(costs,status=status,target_duration_us=10000)))
         for status in ('measured','new_frame')]
-    delta=dict(costs,status='measured',target_duration_us=10001)
+    delta=dict(costs,status='measured',duration_us=10001,target_duration_us=20001)
     cards.append(dict(baseline_match=dict(matched=True),target=dict(
         frame_attribution=costs,frame_attribution_difference=delta)))
     project_heads(cards)

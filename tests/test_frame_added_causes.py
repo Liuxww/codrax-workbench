@@ -6,7 +6,8 @@ from test_native_frame_difference import pair
 
 
 @pytest.mark.parametrize("platform", ["aosp", "guest", "harmony"])
-@pytest.mark.parametrize("baseline_us,expected", [(0, 6000), (1000, 5000), (1500, None)])
+# The target is 20 ms slower. A 1 ms increase qualifies, 999 us does not.
+@pytest.mark.parametrize("baseline_us,expected", [(0, 6000), (1000, 5000), (1500, 4500), (5000, 1000), (5001, None)])
 def test_function_compares_against_hidden_baseline_work(tmp_path, platform, baseline_us, expected):
     common = dict(platform=platform, frequency=[(.9, 2000), (1.12, 2000)])
     fixed = [(1.015 + i * .006, 1.020 + i * .006, "Fixed" + c) for i, c in enumerate("ABCDEFGHIJ")]

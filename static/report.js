@@ -2288,8 +2288,10 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
       const remainder=row=>row.impact_us*10000%data.duration_us;
       for(const row of [...rows].sort((a,b)=>remainder(b)-remainder(a)).slice(0,left))row.share++;
     }
-    // A signed frame delta is never the denominator for a regression.
-    const minimum=delta?Math.ceil((data.target_duration_us??frame.targetDurationUs??0)/20)
+    // Use the net slowdown only when the whole frame got slower.
+    // For a faster or unchanged frame, scale local increases to the target frame.
+    const differenceBasis=data.duration_us>0?data.duration_us:(data.target_duration_us??frame.targetDurationUs??0);
+    const minimum=delta?Math.ceil(differenceBasis/20)
       :data.impact_threshold_us??Math.ceil((data.duration_us||0)/20);
     // Keep the signed ledger through all parent/child reconciliation. Improvements
     // neither fill vacant TOP slots nor suppress unresolved regressions.

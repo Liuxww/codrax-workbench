@@ -27,21 +27,35 @@ function traceChatLines(text) {
   const parts=text.split(/\n{2,}/),output=[];
   let fenced=false;
   for(let i=0;i<parts.length;i++){
-    const block=parts[i];
+    let block=parts[i];
     if(fenced||/^\s*\x60{3}/m.test(block)){
       if((block.match(/^\s*\x60{3}/gm)||[]).length%2)fenced=!fenced;
       output.push(block);continue;
     }
-    const [label,window,...rows]=block.split('\n');
-    const origin=window?.match(/^VSync (\d+) · TID (\d+) · 整帧 \[(\d+), (\d+)\) ns/);
-    if(!/^报告选帧 \[\d+\]，Trace 快查实测$/.test(label)||!origin||!rows.length){
-      output.push(block);continue;
+    // Quick results may be adjacent without a blank line between them.
+    const chunks=block.split(/\n(?=报告选帧 \[\d+\]，Trace 快查实测\n)/);
+    if(chunks.length>1){
+      block=chunks.shift();
+      parts.splice(i+1,0,...chunks);
     }
+    // Keep the frame reference clickable without showing internal trace coordinates.
+    const start=block.search(/报告选帧 \[\d+\]，Trace 快查实测\n(?:目标 )?VSync \d+ · TID \d+ · 整帧 /);
+    if(start<0){output.push(block);continue;}
+    if(start)output.push(block.slice(0,start).trimEnd());
+    const [label,window,...rows]=block.slice(start).split('\n');
+    const origin=window.match(/^(?:目标 )?VSync (\d+) · TID (\d+) · 整帧 \[(\d+), (\d+)\) ns/);
+    if(!origin||window.includes('同窗对端')){
+      output.push(block.slice(start));continue;
+    }
+    const baseline=rows[0]?.match(/^确认基线 VSync (\d+) · TID \d+ · 整帧 /);
+    if(baseline)rows.shift();
+    if(!rows.length&&parts[i+1]?.includes(' | '))rows.push(...parts[++i].split('\n'));
+    const title=baseline?'目标 VSync '+origin[1]+' · 基线 VSync '+baseline[1]:'VSync '+origin[1];
     const prefix=label+'\n'+window+'\n';
     const views=[rows];
-    while(parts[i+1]?.startsWith(prefix))views.push(parts[++i].slice(prefix.length).split('\n'));
+    while(!baseline&&parts[i+1]?.startsWith(prefix))views.push(parts[++i].slice(prefix.length).split('\n'));
     const scheduler=views.find(lines=>lines.length===1&&/^运行 [\d.]+ ms，等 CPU /.test(lines[0]));
-    output.push('### '+label+'\n'+window);
+    output.push('### '+title+' '+label.match(/\[\d+\]/)[0]);
     if(scheduler){
       const states=scheduler[0].split('，').map(field=>field.match(/^(.+) ([\d.]+ ms)$/));
       if(states.every(Boolean)){
@@ -59,11 +73,46 @@ function traceChatLines(text) {
       }
     }
     for(const lines of views){
+      if(!lines.length)continue;
       // Older saved query results used a bare pipe-separated header.
       const width=lines[0].split(' | ').length;
       if(width>1&&lines[1]?.split(' | ').length===width&&!/^[\s|:-]+$/.test(lines[1]))
         lines.splice(1,0,Array(width).fill('---').join(' | '));
+      // A measurement token may end mid-sentence. Keep prose outside the last cell.
+      const last=lines.length-1;
+      const tail=lines[last].includes(' | ')&&lines[last].match(/ ms。([^|]*)$/);
+      if(width>1&&tail)lines[last]=lines[last].slice(0,tail.index+3);
+      if(width>1&&lines[1]?.includes('---')){
+        const headers=lines[0].split(' | ');
+        const lockSummary=headers.join(' ')==='n lock max first last';
+        const labels={n:'记录数',total:'累计时长',dur:'时长',max:'单次最长',lock:'锁竞争累计时长',
+          state:'线程状态',overlap:'重叠时长',side:'版本',covered:'覆盖时长',cut:'裁剪标记',
+          running:'运行',sleep:'睡眠',onrun:'运行重叠',onsleep:'睡眠重叠'};
+        const columns=headers.map((key,index)=>{
+          const [,side,metric]=key.match(/^(?:(target|baseline|delta)_)?(.*)$/);
+          const prefix={target:'目标',baseline:'基线'}[side]||'';
+          if(side==='delta'&&labels[metric])return labels[metric]+'差值';
+          if(key==='差值'&&headers[0].startsWith('target_')&&headers.length>3){
+            const name=headers[0].slice(7);
+            if(labels[name])return labels[name]+'差值';
+          }
+          if(key==='cut'&&headers.includes('baseline_n')&&headers.filter(x=>x==='cut').length===2)
+            return (index===headers.indexOf('cut')?'目标':'基线')+'裁剪标记';
+          if(key==='n'&&headers.includes('baseline_n'))return '目标记录数';
+          return labels[metric]?prefix+labels[metric]:key;
+        });
+        if(lockSummary){
+          columns.splice(3);
+          for(let j=1;j<lines.length;j++)lines[j]=lines[j].split(' | ').slice(0,3).join(' | ');
+        }
+        if(headers[0]==='state'){
+          for(let j=2;j<lines.length;j++)lines[j]=lines[j].replace(/^(sleep|running|runnable|blocked|iowait) \|/,
+            (_,key)=>({sleep:'睡眠',running:'运行',runnable:'等 CPU',blocked:'阻塞',iowait:'I/O 等待'})[key]+' |');
+        }
+        lines[0]=columns.join(' | ');
+      }
       output.push(lines.join('\n'));
+      if(width>1&&tail?.[1])output.push(tail[1]);
     }
   }
   return output.join('\n\n');
@@ -76,7 +125,7 @@ function renderChatText(content,text,user=false,sources=[]) {
     if(className)item.className=className;
     return item;
   }
-  function chatInline(parent,text) {
+  function chatInline(parent,text,frameTitle='') {
     const pattern=/(\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)\]\(([^\s)]+)\)|〔?\[(\d+)\]〕?)/g;
     let start=0,match;
     while((match=pattern.exec(text))) {
@@ -85,9 +134,9 @@ function renderChatText(content,text,user=false,sources=[]) {
       else if(match[3]) parent.append(node('code',match[3]));
       else if(match[6]){
         const source=sources.find(row=>String(row.reference)===match[6]);
-        if(!source?.text)parent.append(document.createTextNode(match[0]));
+        if(!source?.text)parent.append(document.createTextNode(frameTitle || match[0]));
         else{
-          const button=node('button','['+match[6]+']','chat-ref');
+          const button=node('button',frameTitle || '['+match[6]+']','chat-ref');
           button.type='button';button.title='查看报告证据 '+match[6];
           button.setAttribute('aria-expanded','false');
           const excerpt=node('span',undefined,'chat-excerpt');
@@ -127,13 +176,19 @@ function renderChatText(content,text,user=false,sources=[]) {
     }
     if(line.includes('|') && i+1<lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i+1])) {
       const wrap=node('div',undefined,'chat-table-wrap'),table=node('table'),head=node('thead'),row=node('tr');
-      if(/运行|等待|睡眠|阻塞|耗时/.test(line))table.className='chat-trace-table';
+      if(/运行|等待|睡眠|阻塞|耗时|时长|记录数/.test(line))table.className='chat-trace-table';
       cells(line).forEach(value=>add('th',value,row));head.append(row);table.append(head);const body=node('tbody');i+=2;
       while(i<lines.length && lines[i].trim() && lines[i].includes('|')) {const row=node('tr');cells(lines[i++]).forEach(value=>add('td',value,row));body.append(row);}
       table.append(body);wrap.append(table);content.append(wrap);continue;
     }
     const heading=/^\s*(#{1,3})\s+(.+)$/.exec(line);
-    if(heading) {add('h'+(heading[1].length+1),heading[2]);i++;continue;}
+    if(heading) {
+      const frame=heading[2].match(/^((?:目标 )?VSync \d+(?: · 基线 VSync \d+)?) (\[\d+\])$/);
+      if(frame){
+        const title=node('h4');chatInline(title,frame[2],frame[1]);content.append(title);
+      }else add('h'+(heading[1].length+1),heading[2]);
+      i++;continue;
+    }
     const bullet=/^\s*(?:[-*]|\d+[.)])\s+(.+)$/.exec(line);
     if(bullet) {
       const ordered=/^\s*\d/.test(line),list=node(ordered?'ol':'ul');
