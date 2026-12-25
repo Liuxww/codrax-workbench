@@ -99,7 +99,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
     app=FastAPI(title='codrax API',docs_url='/docs',redoc_url=None,openapi_url='/openapi.json',lifespan=lifespan)
     from .report_snapshots import SnapshotReads
     app.add_middleware(SnapshotReads)
-    from .ui_assets import load_ui, workbench_version
+    from .ui_assets import guide_files, load_ui, workbench_version
     from .default_codrax import agent_versions
     release, index_html, ui_assets = load_ui()
     runtime_root=Path(__file__).resolve().parents[3]
@@ -2800,9 +2800,13 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             release=release,artifact=escape(row['id']),job=escape(row['job_id']),project=escape(row['project_id']),
             revision=escape(row['sha256']),categories=''.join('<option>'+escape(c)+'</option>' for c in report_issues.CATEGORIES)))
     @app.get('/help/user-guide')
-    def user_guide(request:Request):
-        user(request)
+    def user_guide():
         return HTMLResponse(ui_assets['user-guide.html'])
+    guide_assets=guide_files(ui_assets['user-guide.html'])
+    @app.get('/help/guide/{name}')
+    def guide_asset(name:str):
+        if name not in guide_assets:raise WorkbenchError('not_found',404)
+        return FileResponse(web/'guide'/name)
     @app.get('/help/reference/{name}')
     def help_reference(name:str,request:Request):
         user(request)

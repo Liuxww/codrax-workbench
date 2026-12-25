@@ -15,6 +15,10 @@ def test_systemd_bundle_has_single_deployment_model(tmp_path):
     output=tmp_path/'systemd.zip';module.build(None,output)
     with zipfile.ZipFile(output) as archive:
         names=set(archive.namelist())
+        from perfsage.workbench.ui_assets import guide_files
+        web='src/perfsage/workbench/web/'
+        for name in guide_files(archive.read(web+'user-guide.html')):
+            assert archive.read(web+'guide/'+name)==(root/web/'guide'/name).read_bytes()
         assert {'start.py','update.py','deploy/workbench-linux/install.sh','deploy/workbench-linux/perfsage.service','deploy/workbench-linux/nginx.conf.in'}<=names
         assert 'deploy/workbench-linux/native_deployment.py' in names
         service=archive.read('deploy/workbench-linux/perfsage-update@.service')

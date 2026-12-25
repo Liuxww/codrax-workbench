@@ -54,7 +54,8 @@ def build(wheel,output):
         for path in (ROOT/directory_name).rglob('*'):
             vendored=directory_name=='native' and 'boost' in path.relative_to(ROOT).parts
             if path.is_symlink():raise ValueError('Source bundle cannot include a link: '+str(path))
-            if path.is_file() and '__pycache__' not in path.parts and (vendored or path.suffix in ('.py','.json','.html','.css','.js','.xlsx','.svg','.png','.woff2','.cpp','.h')):
+            demo=path.parent==ROOT/'src/perfsage/workbench/web/guide' and path.suffix=='.mp4'
+            if path.is_file() and '__pycache__' not in path.parts and (vendored or demo or path.suffix in ('.py','.json','.html','.css','.js','.xlsx','.svg','.png','.woff2','.cpp','.h')):
                 files[path.relative_to(ROOT).as_posix()]=path.read_bytes()
     # First deployment runs the canonical native smoke suite. Ship its sources
     # and synthetic fixtures, without Python test environments or build outputs.

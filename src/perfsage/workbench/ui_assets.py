@@ -49,6 +49,11 @@ def workbench_version(root, *, building=False):
                 workbench_revision=revision, workbench_dirty=dirty, workbench_date_source=origin)
 
 
+def guide_files(html):
+    """Only publish local resources referenced by the packaged manual."""
+    return set(re.findall(r'(?:src|href|poster)="guide/([a-z0-9-]+\.(?:css|js|png|mp4))"', html.decode('utf-8')))
+
+
 def load_ui():
     root = Path(__file__).parent
     web = root / 'web'
@@ -62,6 +67,9 @@ def load_ui():
     digest.update(html.encode())
     for name, content in sorted(assets.items()):
         digest.update(name.encode()); digest.update(content)
+    for name in sorted(guide_files(assets['user-guide.html'])):
+        digest.update(name.encode())
+        digest.update((web / 'guide' / name).read_bytes())
     release = digest.hexdigest()[:24]
     html = html.replace('</head>', '<meta name="workbench-release" content="' + release + '"></head>')
     for name in assets:

@@ -6,15 +6,16 @@ import pytest
 
 from perfsage.workbench.console_help import REFERENCES, reference_document
 from perfsage.workbench.contracts import WorkbenchError
-from perfsage.workbench.ui_assets import load_ui
+from perfsage.workbench.ui_assets import guide_files, load_ui
 from test_workbench_app import service
 
 
-def test_guide_link_and_authenticated_online_reading(service):
+def test_public_guide_and_authenticated_references(service):
     _, client, _, _, _ = service
     home = client.get('/').text
     assert '<title>codrax workbench</title>' in home
     assert 'href="/help/user-guide" target="_blank" rel="noopener"' in home
+    assert '/help/user-guide' in home.split('id="login-panel"')[1].split('</section>')[0]
     response = client.get('/help/user-guide')
     assert response.status_code == 200
     assert response.headers['content-type'].startswith('text/html')
@@ -27,9 +28,45 @@ def test_guide_link_and_authenticated_online_reading(service):
         assert download.status_code == 200
         assert download.headers['content-type'].startswith('text/markdown')
     client.cookies.clear()
-    assert client.get('/help/user-guide').status_code == 401
+    assert client.get('/help/user-guide').content == response.content
+    assert client.get('/api/workbench/v1/projects').status_code == 401
     assert client.get('/help/reference/workbench-statistics.md').status_code == 401
     assert client.get('/web/user-guide.html').status_code == 404
+
+
+def test_anonymous_demo_links_and_assets(service):
+    _, client, _, _, _ = service
+    client.cookies.clear()
+    guide = client.get('/help/user-guide')
+    assert 'style-src \'self\'' in guide.headers['content-security-policy']
+    assert '<style>' not in guide.text
+    demos = ('login', 'analysis', 'reports', 'shared', 'version', 'create',
+             'reading', 'operation', 'filters', 'evidence', 'issues', 'transfer', 'replay', 'matching')
+    assert guide.text.count('<video ') == len(demos)
+    for step, name in enumerate(demos, 1):
+        section = guide.text.split(f'<h2 id="step-{step}">')[1].split('<h2')[0]
+        assert f'href="#step-{step}"' in guide.text
+        assert f'poster="guide/{name}.png"' in section
+        assert f'src="guide/{name}.mp4"' in section
+        assert '<video controls playsinline preload="none"' in section
+        if name == 'reading':
+            assert 'href="guide/reading-en.mp4" hreflang="en"' in section
+    resources = set(re.findall(r'(?:src|poster|href)="guide/([^"]+)"', guide.text))
+    assert resources == guide_files(guide.content)
+    assert {'manual.css', 'manual.js', 'compare.png', 'results.png'} <= resources
+    assert {'shared-ready.png', 'directory-form.png', 'version-form.png', 'version-chosen.png'} <= resources
+    for name in resources:
+        response = client.get('/help/guide/' + name)
+        assert response.status_code == 200
+        if name.endswith('.mp4'):
+            assert response.headers['content-type'] == 'video/mp4'
+            assert response.content[4:8] == b'ftyp'
+            assert b'soun' in response.content and b'mp4a' in response.content
+        elif name.endswith('.png'):
+            assert response.headers['content-type'] == 'image/png'
+            assert response.content.startswith(b'\x89PNG')
+    for name in ('private.mp4', 'app.js', 'user-guide.html', 'codrax-windows-template.xlsx'):
+        assert client.get('/help/guide/' + name).status_code == 404
 
 
 def test_guide_is_packaged_release_asset_and_matches_source():
@@ -39,10 +76,11 @@ def test_guide_is_packaged_release_asset_and_matches_source():
     source = (root / 'docs/codrax-console-user-guide.md').read_text(encoding='utf-8')
     digest = hashlib.sha256(source.encode('utf-8')).hexdigest()
     assert 'content="' + digest + '"' in content
-    titles = re.findall(r'^#{1,3} (.+)$', source, re.M)
+    titles = re.findall(r'^#{1,3} (.+?)(?: \{#[a-z0-9-]+\})?$', source, re.M)
     assert all(title in content for title in titles)
     package = (root / 'pyproject.toml').read_text(encoding='utf-8')
     assert 'workbench/web/*.html' in package
+    assert all('workbench/web/guide/*' + Path(name).suffix in package for name in guide_files(assets['user-guide.html']))
     assert all('docs/' + name in package for name in REFERENCES)
 
 
@@ -76,14 +114,29 @@ def test_published_natural_language_examples_open_supported_drafts_without_model
         drafts.append(result['plan']['parameters'])
     assert drafts[0]['mode']=='frame_duration' and drafts[0]['duration_threshold_ms']==50
     assert drafts[2]['analysis_kind']=='startup'
-    assert drafts[3]['time_range']==dict(start_ms=12000,end_ms=18000)
+    assert drafts[3]['time_range']==dict(start_ms=12000,end_ms=18000,
+        start_ns='12000000000',end_ns='18000000000',time_basis='trace-auto')
     assert drafts[5]['frame_platform_by_side']==dict(target='guest',baseline='aosp')
     assert drafts[6]['relative_path']=='music_01/hitrace'
     assert drafts[8]['product_name']=='示例手机' and drafts[8]['version_name']=='build-20261014'
 
 
 def test_guide_navigation_targets_existing_headings():
-    _,_,assets=load_ui();html=assets['user-guide.html'].decode('utf-8')
-    links=re.findall(r'href="#([^"]+)"',html)
-    ids=set(re.findall(r'id="([^"]+)"',html))
-    assert len(links)>=10 and set(links)<=ids
+    _, _, assets = load_ui()
+    html = assets['user-guide.html'].decode('utf-8')
+    links = re.findall(r'href="#([^"]+)"', html)
+    ids = set(re.findall(r'id="([^"]+)"', html))
+    assert set(links) <= ids
+    nav = html.split('<nav aria-label="手册目录">')[1].split('</nav>')[0]
+    examples, reference = nav.split('<p>功能参考</p>')
+    assert '<p>视频示例</p>' in examples and '#step-' not in reference
+    groups = re.findall(r'<details name="guide-category"><summary>([^<]+)</summary>(.*?)</details>', nav, re.S)
+    sections = re.findall(r'<section aria-label="([^"]+)">(.*?)</section>', html, re.S)
+    assert [name for name, _ in groups] == [name for name, _ in sections]
+    assert re.findall(r'href="#([^"]+)"', nav) == re.findall(r'<h2 id="([^"]+)">', html)
+    for (_, menu), (_, section) in zip(groups, sections):
+        assert re.findall(r'<a href="#([^"]+)">([^<]+)</a>', menu) == re.findall(r'<h2 id="([^"]+)">([^<]+)</h2>', section)
+    assert '14 校验帧匹配结果' in dict(groups)['操作回放与帧匹配']
+    assert '应用丢帧数量对比' in dict(sections)['应用统计与操作统计']
+    assert '操作丢帧数量对比' in dict(sections)['应用统计与操作统计']
+    assert '问题清单' not in html and '主要问题' not in html

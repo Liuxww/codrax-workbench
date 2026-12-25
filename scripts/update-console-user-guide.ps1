@@ -15,10 +15,22 @@ $guideStart = $guideTemplate.IndexOf('<main>') + '<main>'.Length
 $guideEnd = $guideTemplate.LastIndexOf('<div class="watermark">')
 if ($guideStart -lt 6 -or $guideEnd -lt $guideStart) { throw 'Invalid guide HTML template' }
 $guideOutput = $guideTemplate.Substring(0, $guideStart) + $guideBody + $guideTemplate.Substring($guideEnd)
-$guideLinks = foreach ($guideHeading in [regex]::Matches($guideBody, '<h2 id="([^"]+)">([^<]+)</h2>')) {
-    '<a href="#' + $guideHeading.Groups[1].Value + '">' + $guideHeading.Groups[2].Value + '</a>'
+$guideType = ''
+$guideGroups = foreach ($group in [regex]::Matches($guideBody, '<section aria-label="([^"]+)">([\s\S]*?)</section>')) {
+    $section = $group.Groups[2].Value
+    $type = if ($section.Contains('<video ')) { '视频示例' } else { '功能参考' }
+    if ($type -ne $guideType) {
+        '<p>' + $type + '</p>'
+        $guideType = $type
+    }
+    '<details name="guide-category"><summary>' + $group.Groups[1].Value + '</summary>'
+    foreach ($heading in [regex]::Matches($section, '<h2 id="([^"]+)">([^<]+)</h2>')) {
+        '<a href="#' + $heading.Groups[1].Value + '">' + $heading.Groups[2].Value + '</a>'
+    }
+    '</details>'
 }
-$guideNav = '<nav aria-label="手册目录">' + ($guideLinks -join '') + '</nav>'
-$guideOutput = [regex]::Replace($guideOutput, '<nav aria-label="手册目录">[\s\S]*?</nav>', [System.Text.RegularExpressions.MatchEvaluator]{param($match) $guideNav})
+$guideNav = '<aside><details class="directory" open><summary>操作目录<span></span></summary>' +
+    '<nav aria-label="手册目录">' + ($guideGroups -join "`n") + '</nav></details></aside>'
+$guideOutput = [regex]::Replace($guideOutput, '<aside>[\s\S]*?</aside>', [System.Text.RegularExpressions.MatchEvaluator]{param($match) $guideNav})
 [System.IO.File]::WriteAllText($guideTarget, $guideOutput, [System.Text.UTF8Encoding]::new($false))
 Write-Output 'Updated packaged codrax workbench user guide'
