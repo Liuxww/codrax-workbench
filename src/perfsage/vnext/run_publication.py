@@ -10,6 +10,7 @@ from perfsage.memory_observation import MemoryObservation
 from .run_store import write_json, append_event
 from .report_publication import render_mode_report
 from .execution_control import check_cancelled
+from .application_summary import add_application_summaries
 from perfsage.report_recovery import atomic_json
 from contextlib import contextmanager,nullcontext
 from tempfile import TemporaryDirectory
@@ -335,6 +336,7 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
                         on_progress=refresh,resume_investigation=resume or single)
             if single and investigate and not groups:
                 scoped=finalize_version(selected_context,scoped,lambda:check_cancelled(cancelled))
+            scoped=add_application_summaries(selected_context,scoped,cancelled)
             reports[key]={**meta,'overview':scoped['overview']}
             publication.state.pop('platform_progress',None)
             publication.state.pop('frame_progress',None)
@@ -370,6 +372,7 @@ def resume_frame_investigation(context,result,rows,*,cancelled):
             result=add_summaries(context,result,cancelled=cancelled,on_progress=publication.operation_progress,resume_investigation=True)
         else:
             result=_investigate_published_frames(context,result,groups,publication,cancelled,resume=True)
+        result=add_application_summaries(context,result,cancelled)
         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=publication.finding_reader,cancelled=cancelled)
         publication.published()
         return result
@@ -414,6 +417,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                                     publish_first=not has_first_summary or not report_path(context.run).is_file())
                             else:
                                 result=finalize_version(context,result,lambda:check_cancelled(cancelled))
+                        result=add_application_summaries(context,result,cancelled)
                         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=summaries.finding_reader,cancelled=cancelled)
                         summaries.state.update(finished=summaries.state['total'],report_available=True)
                         summaries.published()
@@ -423,6 +427,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                     result=without_narratives(result)
                     result=add_summaries(context,result,cancelled=cancelled,statistics_only=True)
                     if context.manifest.get('config',{}).get('analysis_intensity','medium')!='high':
+                        result=add_application_summaries(context,result,cancelled)
                         return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=direct_reader,cancelled=cancelled)
                     groups=frame_groups(result,lambda:check_cancelled(cancelled))
                     publication=SummaryPublication(context,result,rows,cancelled,total=sum(len(g['target_ids']) for g in groups))
@@ -430,6 +435,7 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                     with publication:
                         publication.refresh(result,finished=0)
                         result=analyze(context,result,groups,cancelled=cancelled,on_progress=publication.refresh)
+                        result=add_application_summaries(context,result,cancelled)
                         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=publication.finding_reader,cancelled=cancelled)
                         publication.published()
                         return result
@@ -444,10 +450,12 @@ def publish_trace(context,result,history,*,cancelled=lambda:False,summarize_vers
                         if not framewise:
                             summaries.refresh(result,finished=0)
                         result=add_summaries(context,result,cancelled=cancelled,on_progress=summaries.operation_progress)
+                        result=add_application_summaries(context,result,cancelled)
                         result=persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=summaries.finding_reader,cancelled=cancelled)
                         summaries.published()
                         return result
                 else:result=add_summaries(context,result,cancelled=cancelled)
+                result=add_application_summaries(context,result,cancelled)
             return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),finding_reader=direct_reader,cancelled=cancelled)
         finally:rows.close()
     reviews=result.get('history_reviews')

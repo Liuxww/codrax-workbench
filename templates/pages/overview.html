@@ -375,6 +375,29 @@
   </details>
   {% endif %}
   {% set operation_comparison = report_data.overview.operation_comparison | default({}) %}
+  {% if (report_data.overview.application_comparison | default({})).rows | default([]) %}
+  {% set application_title = '应用丢帧数量对比' if layout.has_baseline else '应用丢帧数量' %}
+  <section class="panel" id="applicationComparisonPanel" aria-label="{{ application_title }}">
+    <div class="panel-header"><h2>{{ application_title }}</h2></div>
+    {% if not report_data.overview.application_comparison.count_comparison_available %}
+    <p class="muted">仅统计已分析范围，覆盖不完整。</p>
+    {% endif %}
+    <div class="table-wrap"><table class="data-table">
+      <thead><tr><th>应用</th><th>涉及用例</th><th>涉及操作</th>{% if layout.has_baseline %}<th>目标丢帧</th><th>基线丢帧</th><th>差值（目标 − 基线）↓</th><th>操作增加 / 减少</th>{% else %}<th>丢帧数量 ↓</th><th>丢帧占比</th>{% endif %}<th>应用分析</th></tr></thead>
+      <tbody id="applicationComparisonRows"></tbody>
+    </table></div>
+    <div id="applicationComparisonPager" class="core-issue-pager" aria-label="应用统计分页"></div>
+    <dialog id="applicationAnalysisDialog" class="operation-analysis-dialog" aria-labelledby="applicationAnalysisTitle">
+      <div class="operation-analysis-window">
+        <div class="operation-analysis-header">
+          <h2 id="applicationAnalysisTitle"></h2>
+          <button id="applicationAnalysisClose" type="button" class="pager-btn">关闭</button>
+        </div>
+        <div id="applicationAnalysisBody"></div>
+      </div>
+    </dialog>
+  </section>
+  {% endif %}
   {% set operation_title = '操作丢帧数量对比' if layout.has_baseline else '操作丢帧数量' %}
   <section class="panel" id="operationComparisonPanel" aria-label="{{ operation_title }}">
     <div class="panel-header">

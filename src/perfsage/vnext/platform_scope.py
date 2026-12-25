@@ -14,6 +14,8 @@ def frame_application_label(scope, application, *, card_title=False):
     owner = scope.get('frame_application')
     if not owner:
         return application
+    if owner['status'] == 'resolved_process':
+        return owner['application']
     if name := inferred_application(scope):
         return name + ('（推断）' if card_title else '')
     return '应用未识别'

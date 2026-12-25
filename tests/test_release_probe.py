@@ -385,7 +385,7 @@ def test_single_summary_probe_accepts_interleaved_operations(batch):
     first=['single-'+phase for phase in batch]
     revised=[phase.replace('first','revised') for phase in first]
     phases=(['followup']+first+['frame-decision']*2+revised+
-            ['version-plan','version-write','version-audit'])
+            ['version-plan','version-write','version-audit','application-plan','application-verify','application-write','application-audit'])
     verify_single_summary_phases(dict(summary_phases=phases),2)
 
 
@@ -393,17 +393,18 @@ def test_single_summary_probe_accepts_revision_before_last_decision():
     from release_probe_service import verify_single_summary_phases
     phases=(['followup']+['single-first','single-select','single-write']*2+
             ['frame-decision','single-revised','single-select','single-write']*2+
-            ['version-plan','version-write','version-audit'])
+            ['version-plan','version-write','version-audit','application-plan','application-verify','application-write','application-audit'])
     verify_single_summary_phases(dict(summary_phases=phases),2)
 
 
 @pytest.mark.parametrize('fault',['missing','duplicate','single-select','single-write','frame-decision',
-                                  'single-revised','version-plan','version-audit'])
+                                  'single-revised','version-plan','version-audit','application-plan',
+                                  'application-verify','application-write','application-audit'])
 def test_single_summary_probe_rejects_incomplete_or_out_of_order_calls(fault):
     from release_probe_service import verify_single_summary_phases
     phases=(['followup']+['single-first','single-select','single-write']*2+
             ['frame-decision']*2+['single-revised','single-select','single-write']*2+
-            ['version-plan','version-write','version-audit'])
+            ['version-plan','version-write','version-audit','application-plan','application-verify','application-write','application-audit'])
     if fault=='missing':phases.remove('single-write')
     elif fault=='duplicate':phases[phases.index('single-write')]='single-select'
     elif fault=='single-revised':
@@ -473,7 +474,8 @@ def test_probe_runs_service_cancel_resume_and_owned_native_checks(tmp_path,monke
         evidence=scenarios[name]['evidence']
         assert evidence['agent_request_kinds']==['single_trace_interval_analysis']*count
         assert evidence['summary_phases'].count('operation-revised')==count
-        assert evidence['summary_phases'][-3:]==['version-plan','version-write','version-audit']
+        assert evidence['summary_phases'][-7:]==['version-plan','version-write','version-audit',
+            'application-plan','application-verify','application-write','application-audit']
     overview=read_result(Path(scenarios['version_target']['evidence']['result']),('overview',))['overview']
     checks=overview['main_agent']['review']['operations']
     assert len(checks)==2

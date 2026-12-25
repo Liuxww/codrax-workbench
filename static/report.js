@@ -338,6 +338,107 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     if(hasBaseline&&startup?.status==='different')marks.push('<span class="startup-difference">启动条件不同</span>');
     return name+`<div class="operation-startup" title="按主线程生命周期点位推断。预启动依据鸿蒙 OnStart 内创建窗口的特征。多种状态分别列出记录数。">${marks.join('')}</div>`;
   }
+  function initApplicationComparison(operations,hasBaseline,filter,openOperation,operationDialog){
+    const body=document.getElementById('applicationComparisonRows');
+    if(!body)return;
+    const apps=ov.application_comparison.rows;
+    const byId=new Map(operations.map(row=>[row.operation_id,row]));
+    const pager=document.getElementById('applicationComparisonPager');
+    const dialog=document.getElementById('applicationAnalysisDialog');
+    const content=document.getElementById('applicationAnalysisBody');
+    const total=ov.version_comparison.target_frame_count;
+    const size=5,pages=Math.ceil(apps.length/size);
+    let page=1,active,restore=false;
+    const delta=n=>n==null?'—':n>0?'+'+n:String(n);
+    const change=n=>`<span class="${n>0?'diff-positive':'diff-neutral'}"${n<0?' style="color:var(--success-text,#15803d)"':''}>${esc(delta(n))}</span>`;
+    const label=a=>esc(a.app_name||'应用未识别')+(a.inferred?'（含推断）':'');
+    const operation=link=>byId.get(link.operation_id);
+    const cases=links=>new Set(links.map(link=>operation(link).test_scene_name)).size;
+    function renderApps(){
+      body.innerHTML=apps.slice((page-1)*size,page*size).map((a,i)=>{
+        const index=(page-1)*size+i,links=a.operations;
+        const up=links.filter(l=>l.frame_count_delta>0).length,down=links.filter(l=>l.frame_count_delta<0).length;
+        const name=links.length?`<button type="button" class="app-analysis-link" data-app-filter="${index}" title="筛选下方操作">${label(a)}</button>`:label(a);
+        const comparison=hasBaseline?`<td>${esc(a.baseline_count)}</td><td>${change(a.frame_count_delta)}</td><td>${a.frame_count_delta==null?'—':up+' / '+down}</td>`:
+          `<td>${total?(100*a.target_count/total).toFixed(1)+'%':'—'}</td>`;
+        return `<tr><td>${name}</td><td>${cases(links)}</td><td>${links.length}</td><td>${esc(a.target_count)}</td>${comparison}<td><button type="button" class="pager-btn" data-app-analysis="${index}">查看分析</button></td></tr>`;
+      }).join('');
+      pager.innerHTML=`<span class="muted">共 ${apps.length} 项 · 每页 ${size} 项</span><button type="button" class="pager-btn" data-app-page="-1" ${page===1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${pages}</span><button type="button" class="pager-btn" data-app-page="1" ${page===pages?'disabled':''}>下一页</button>`;
+    }
+    function show(a){
+      active=a;
+      document.getElementById('applicationAnalysisTitle').textContent=(a.app_name||'应用未识别')+(hasBaseline?' · 应用差异分析':' · 应用丢帧分析');
+      const links=a.operations,summary=a.application_summary,roots=a.roots||[];
+      const opLink=i=>{
+        const link=links[i],row=operation(link);
+        const name=esc(row.atom_scene_operation.startsWith(row.test_scene_name)?row.atom_scene_operation:
+          row.test_scene_name+' · '+row.atom_scene_operation);
+        return row.operation_statistics||row.operation_evidence||row.agent_analysis?.status==='succeeded'||row.drawing_observations?.length
+          ?`<button type="button" class="app-analysis-link" data-app-operation="${i}">${name}</button>`:name;
+      };
+      const ms=n=>n==null?'—':(n/1e6).toFixed(2);
+      const table=(head,rows)=>`<div class="table-wrap"><table class="data-table"><thead><tr>${head.map(h=>'<th>'+h+'</th>').join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+      const ranked=links.map((link,i)=>({...link,i})).sort((x,y)=>hasBaseline&&a.frame_count_delta!=null?
+        y.frame_count_delta-x.frame_count_delta:y.target_count-x.target_count);
+      const citations=sources=>[...new Set(sources.map(s=>s.operation))].map(opLink).join('、');
+      const issues=(summary?.issues||[]).map((issue,i)=>`<article><h4>${i+1}. ${esc(issue.title)}</h4><p>${esc(issue.text)}</p>
+        ${citations(issue.sources)}${issue.counter_sources?.length?'<p>反例与限制 · '+citations(issue.counter_sources)+'</p>':''}</article>`).join('');
+      const lead=ranked[0];
+      const key=hasBaseline&&a.frame_count_delta!=null?'frame_count_delta':'target_count';
+      const top=lead&&lead[key]>0?`<p>${opLink(lead.i)} ${key==='target_count'?'丢帧':'净增'} ${lead[key]} 帧，居首。</p>`:'';
+      const highlights=ranked.filter(l=>l.summarized).slice(0,3).map(l=>{
+        const revision=operation(l).operation_evidence.operation_summary;
+        const text=revision.overview?.text||revision.reading_summary;
+        return text?`<article>${opLink(l.i)}<p>${esc(text)}</p></article>`:'';
+      }).join('');
+      const fallback=top+(highlights|| (roots[0]?.target_frames?`<p>预分析中，${esc(roots[0].title)} 涉及目标侧 ${roots[0].target_frames} 帧。</p>`:''));
+      const balance=a.balance;
+      const differences=balance?`<details open><summary>差异统计</summary><p>已对账的目标丢帧中，基线正常 ${balance.normal} 帧，基线也丢帧 ${balance.jank} 帧，未匹配 ${balance.unmatched} 帧，排除或状态未知 ${balance.excluded} 帧。</p><p class="muted">参考对应和未匹配帧不能单独证明性能变化。</p></details>`:'';
+      const warnings=[!a.coverage_complete?'部分丢帧未关联到操作。':'',a.inferred?'包含推断的应用归属。':'',
+        !ov.application_comparison.count_comparison_available?'仅统计已分析范围。':'',
+        links.some(l=>!l.whole_operation)?'跨应用操作仅统计本应用帧，链接打开完整操作。':'',
+        summary?.reason?'应用总结未生成，以下展示已保存统计。':''].join('');
+      const details=ranked.map(l=>{
+        const c=l.coverage;
+        const comparison=hasBaseline?`<td>${l.baseline_count}</td><td>${a.frame_count_delta==null?'—':change(l.frame_count_delta)}</td><td>${c?.common_executions??'—'}</td><td>${change(c?.comparable_delta)}</td><td>${c?.excluded_frames??'—'}</td>`:'';
+        const status=!l.whole_operation?'部分归属':l.investigated?'已调查':l.summarized?'已总结':'统计';
+        return `<tr><td>${opLink(l.i)}</td><td>${l.target_count}</td>${comparison}<td>${status}</td></tr>`;
+      });
+      const rootRows=roots.map(r=>`<tr><td>${esc(r.title)}</td><td>${r.operations.length}</td><td>${r.target_frames}</td><td>${ms(r.target_ns)}</td>${
+        hasBaseline?`<td>${r.baseline_frames??'—'}</td><td>${ms(r.baseline_ns)}</td>`:''}</tr>`);
+      content.innerHTML=`<div class="app-counts"><span>目标丢帧<strong>${a.target_count}</strong></span>${
+        hasBaseline?`<span>基线丢帧<strong>${a.baseline_count}</strong></span><span>差值<strong>${change(a.frame_count_delta)}</strong></span>`:''}</div>
+        <h3>应用总结</h3>${warnings?'<p class="muted">'+warnings+'</p>':''}${issues||fallback||'<p>暂无可归纳的操作结论。</p>'}
+        <h3>操作统计与执行覆盖</h3><p class="muted">涉及 ${cases(links)} 个用例、${links.length} 项操作，${links.filter(l=>l.summarized).length} 项有可引用的总结，${links.filter(l=>l.investigated).length} 项有逐帧调查结果。</p>
+        ${details.length?table(['用例 · 操作','目标丢帧',...(hasBaseline?['基线丢帧','原始差值','共同执行','同次差值','排除帧数']:[]),'分析'],details):''}
+        ${roots.length?'<details open><summary>预分析根因统计</summary><p class="muted">仅统计已保存的操作根因，同一帧可能涉及多项，累计影响可重叠。</p>'+
+          table(['根因','涉及操作','目标帧数','目标影响 (ms)',...(hasBaseline?['基线帧数','基线影响 (ms)']:[])],rootRows)+'</details>':''}${differences}`;
+      dialog.showModal();
+      content.scrollTop=0;
+    }
+    pager.addEventListener('click',event=>{
+      const button=event.target.closest('[data-app-page]');
+      if(button){page+=Number(button.dataset.appPage);renderApps();}
+    });
+    body.addEventListener('click',event=>{
+      const target=event.target.closest('button');
+      if(target?.dataset.appAnalysis!=null)show(apps[target.dataset.appAnalysis]);
+      if(target?.dataset.appFilter!=null)filter(apps[target.dataset.appFilter]);
+    });
+    content.addEventListener('click',event=>{
+      const button=event.target.closest('[data-app-operation]');
+      if(!button)return;
+      dialog.close();
+      restore=true;
+      openOperation(operation(active.operations[button.dataset.appOperation]));
+    });
+    operationDialog.addEventListener('close',()=>{
+      if(restore&&!operationSummaryReturn&&!operationDialog.open){restore=false;dialog.showModal();}
+    });
+    document.getElementById('applicationAnalysisClose').onclick=()=>dialog.close();
+    dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
+    renderApps();
+  }
   function initOperationComparison(){
     const body=document.getElementById('operationComparisonRows');
     const pager=document.getElementById('operationComparisonPager');
@@ -379,7 +480,7 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       : b.target_count-a.target_count);
     const supplementalRows=rows.filter(row=>row.supplemental_analysis);
     const pageSize=5;
-    let page=1,allPage=1;
+    let page=1,allPage=1,applicationFilter=null;
     const dialog=document.getElementById('operationAnalysisDialog');
     const answer=document.getElementById('operationAnalysisAnswer');
     const title=document.getElementById('operationAnalysisTitle');
@@ -1280,6 +1381,15 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
       close.addEventListener('click',()=>dialog.close());
       dialog.addEventListener('close',()=>{if(!dialog.open&&!operationSummaryReturn)clearAnalysis();});
       dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
+      initApplicationComparison(operations,hasBaseline,app=>{
+        if(rows===allRows)allPage=page;
+        applicationFilter=app;
+        const ids=new Set(app.operations.map(link=>link.operation_id));
+        rows=allRows.filter(row=>ids.has(row.operation_id));
+        page=1;
+        render();
+        document.getElementById('operationComparisonPanel').scrollIntoView({block:'start'});
+      },openOperationSummary,dialog);
     }
     function render(){
       body.innerHTML=rows.slice((page-1)*pageSize,page*pageSize).map((row,index)=>{
@@ -1321,11 +1431,13 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
         return `<tr><td>${esc(row.app_name)}</td><td>${caseName}</td><td>${operation}</td><td>${esc(row.target_count)}</td><td>${esc(row.baseline_count)}</td><td class="${color}"${style}>${esc(rawLabel)}${coverageLabel}${thresholdLabel}</td><td>${analysis}</td></tr>`;
       }).join('')||`<tr><td colspan="${hasBaseline?7:5}">${operations.length?'两侧均无丢帧':'暂无操作记录'}</td></tr>`;
       const totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
-      const filter=supplementalRows.length?`<button type="button" class="pager-btn" data-operation-page="supplemental" aria-pressed="${rows===supplementalRows}">${rows===allRows?'只看补充分析（'+supplementalRows.length+'）':'返回全部操作'}</button>`:'';
+      const filter=applicationFilter?`<span>${esc(applicationFilter.app_name)}</span><button type="button" class="pager-btn" data-operation-page="supplemental">返回全部操作</button>`:
+        supplementalRows.length?`<button type="button" class="pager-btn" data-operation-page="supplemental" aria-pressed="${rows===supplementalRows}">${rows===allRows?'只看补充分析（'+supplementalRows.length+'）':'返回全部操作'}</button>`:'';
       pager.innerHTML=`${filter}<span class="muted">共 ${rows.length} 项 · 每页 ${pageSize} 项</span><button type="button" class="pager-btn" data-operation-page="prev" ${page<=1?'disabled':''}>上一页</button><span class="pager-status">${page} / ${totalPages}</span><button type="button" class="pager-btn" data-operation-page="next" ${page>=totalPages?'disabled':''}>下一页</button>`;
       if(hasBaseline&&comparison.count_comparison_available===false)
         pager.innerHTML+='<span class="muted">仅统计已记录的丢帧，不代表完整版本变化</span>';
-      if(supplementalRows.length)pager.querySelector('[data-operation-page="supplemental"]').addEventListener('click',()=>{
+      if(applicationFilter||supplementalRows.length)pager.querySelector('[data-operation-page="supplemental"]').addEventListener('click',()=>{
+        applicationFilter=null;
         if(rows===allRows){allPage=page;rows=supplementalRows;page=1;}
         else{rows=allRows;page=allPage;}
         render();
