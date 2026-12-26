@@ -18,7 +18,7 @@ _THREAD_INSTANCE_RULES=(
     (re.compile(r'^(CompThread|PresentFence)_[0-9]+$'),None),
     (re.compile(r'^(DDGRTask)__[0-9]+$'),None),
     (re.compile(r'^(dh-irq-bind|udk-irq|tppmgr-idle|keva)-[0-9]+$'),None),
-    (re.compile(r'^(#tp-(?:default|io|scheduled))-[0-9]+$'),None),
+    (re.compile(r'^(#tp-(?:default|io|scheduled|fixed))-[0-9]+$'),None),
     (re.compile(r'^(#pty-(?:wqp|twqp))-[0-9]+-t$'),None),
     (re.compile(r'^(ledThreadPool)-[0-9]+$'),None),
     (re.compile(r'^(#pool)-[0-9]+-thread$'),None),
