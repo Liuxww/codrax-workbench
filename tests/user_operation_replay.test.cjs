@@ -764,6 +764,12 @@ test('saved drawing positions and baseline card links override analysis timing',
     assert.equal(ref.at,expected);
   }
   assert.equal(timeline(owners.get(a).op).events[0][1],'click');
+  // A baseline drop can be visible in more than one series. Replay the card's own clock.
+  b.drawing_timeline={series_id:'pair',positions:[null,310]};
+  doc.frame.drawing_series.other={...series,baseline_jank_cards:{420:b.frame_key},baseline:'420,95,1;'};
+  const chosen=buildCase(doc,'用例').owners.get(b);
+  assert.equal(chosen.ref.series,series);
+  assert.deepEqual(timeline(chosen.op).marks.map(m=>m.at),[310]);
 });
 test('single version keeps unrecorded frames unknown and excludes the end boundary',()=>{
   const a=card('a',1,2000),b=card('a',1,1200);

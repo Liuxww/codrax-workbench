@@ -127,16 +127,16 @@ std::string matching_application(const V& frame) {
     return facts::package_label(name)?name:std::string{};
 }
 // Shared by light candidate discovery, sequence assignment and report diagnostics.
-const char* matching_thread_rejection(const V& target,const V& baseline) {
+const char* matching_thread_rejection(const V& target,const V& baseline,bool reverse=false) {
     const auto a=matching_application(target),b=matching_application(baseline);
     const bool attributed=get(target,"_frame_application")||get(baseline,"_frame_application");
     if(attributed||!a.empty()||!b.empty()) {
         if(a.empty()||b.empty())return a.empty()&&b.empty()?"两侧应用归属均未确定":
-            a.empty()?"目标应用归属未确定":"基线应用归属未确定";
+            (a.empty()!=reverse)?"目标应用归属未确定":"基线应用归属未确定";
         if(!facts::same_application(a,b))
             return "两侧匹配使用的应用名不一致，且不符合包名截断规则";
         if(str(target,"thread_role")=="main"&&str(baseline,"thread_role")=="main")return nullptr;
-        if(attributed)return str(target,"thread_role")!="main"?
+        if(attributed)return (str(target,"thread_role")!="main")!=reverse?
             "使用应用归属时要求双方为主线程，目标未确认为主线程":
             "使用应用归属时要求双方为主线程，基线未确认为主线程";
     }
@@ -146,7 +146,7 @@ const char* matching_thread_rejection(const V& target,const V& baseline) {
     if(process.empty()||str(baseline,"process_name").empty())
         return "线程名未能对应，且缺少可核对的进程名";
     if(process!=str(baseline,"process_name"))return "线程名和进程名均不一致";
-    if(role.empty()||role=="unknown")return "线程名未能对应，且目标线程角色未确定";
+    if(role.empty()||role=="unknown")return reverse?"线程名未能对应，且基线线程角色未确定":"线程名未能对应，且目标线程角色未确定";
     if(role!=str(baseline,"thread_role"))return "线程名未能对应，且线程角色不一致";
     return nullptr;
 }
@@ -6415,19 +6415,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     const bool prefer_longer=str(input,"baseline_frame_preference")=="longer";
     const bool event_priority=cleanup_policy||truthy(get(input,"_event_priority_longest_fallback"));
     A drawing_audit,joined;
-    const auto finish_audit=[&](){
-        current=nullptr;
-        step="operation_alignment";
-        O routes{{"aligned",0},{"unmatched",0}};
-        if(const auto* items=array(get(output.document,"rows")))for(const auto& row:*items) {
-            const auto route=str(row,"status")=="unmatched"?"unmatched":str(row,"matching_route");
-            const auto found=routes.find(route);if(found!=routes.end())found->second=found->second.integer()+1;
-        }
-        output.document["route_counts"]=std::move(routes);
-        if(prefer_longer) {
-            output.document["algorithm"]="exact_operation_frame_correspondence/5-longer-no-gate";
-            output.document["baseline_frame_preference"]="longer";
-        }
+    const auto finish_drawings=[&](bool reverse) {
         if(!joined.empty()) {
             // An operation may be captured while this particular thread is
             // idle. Include that coverage without borrowing another thread's
@@ -6440,7 +6428,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                     return first_string(sources.entries[op.source_index].descriptor,{"frame_platform","platform"});
                 };
                 for(const auto& op:operations.operations) {
-                    if(op.side!=side||op.match_identity!=own.match_identity||op.status!="observed"||
+                    if(op.side!=own.side||op.match_identity!=own.match_identity||op.status!="observed"||
                        !op.start_ns||!op.end_ns||platform(op)!=platform(own)||
                        scalar_key(get(op.scope,"operation_index"))!=scalar_key(get(own.scope,"operation_index")))continue;
                     if(std::any_of(parts.begin(),parts.end(),[&](const V& p){return str(p,"source_id")==op.source_id;}))continue;
@@ -6456,13 +6444,32 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             }
             drawing_audit.insert(drawing_audit.end(),std::make_move_iterator(joined.begin()),std::make_move_iterator(joined.end()));
         }
-        if(plan.frames&&!operations.operations.empty()&&std::any_of(operations.operations.begin(),
+        // Only forward evidence contributes to operation statistics.
+        if(!reverse&&plan.frames&&!operations.operations.empty()&&std::any_of(operations.operations.begin(),
                 operations.operations.end(),[](const auto& op){return !op.match_identity.empty();})) {
             output.document["operation_alignment"]=operation_alignment(sources,plan,operations,input,drawing_audit,control);
         }
         if(!joined.empty())drawing_audit.erase(std::remove_if(drawing_audit.begin(),drawing_audit.end(),
             [](const V& row){return get(row,"_alignment_only")!=nullptr;}),drawing_audit.end());
-        if(cleanup_policy||!drawing_audit.empty())output.document["drawing_stages"]=std::move(drawing_audit);
+        if(!drawing_audit.empty()||(!reverse&&cleanup_policy))
+            output.document[reverse?"reverse_drawing_stages":"drawing_stages"]=std::move(drawing_audit);
+        drawing_audit.clear();
+        joined.clear();
+    };
+    const auto finish_audit=[&](){
+        current=nullptr;
+        step="operation_alignment";
+        O routes{{"aligned",0},{"unmatched",0}};
+        if(const auto* items=array(get(output.document,"rows")))for(const auto& row:*items) {
+            const auto route=str(row,"status")=="unmatched"?"unmatched":str(row,"matching_route");
+            const auto found=routes.find(route);if(found!=routes.end())found->second=found->second.integer()+1;
+        }
+        output.document["route_counts"]=std::move(routes);
+        if(prefer_longer) {
+            output.document["algorithm"]="exact_operation_frame_correspondence/5-longer-no-gate";
+            output.document["baseline_frame_preference"]="longer";
+        }
+        finish_drawings(false);
         if(cleanup_policy) {
             output.document["algorithm"]="exact_operation_frame_correspondence/9-harmony-radar-window";
             output.document["routing_policy"]="logical-event-aligned-frame-matching/3";
@@ -6520,15 +6527,6 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             rows.push_back(row);output.by_target_scope[index]=std::move(row);
         }
         counts["unmatched"]=I(rows.size());output.document=O{{"schema","perfsage-vnext-frame-matching/1"},{"algorithm","exact_operation_frame_correspondence/5-no-gate"},{"rows",std::move(rows)},{"counts",std::move(counts)},{"target_jank_frames",I(output.by_target_scope.size())},{"all_target_janks_attempted",true},{"aligned_groups",0},{"baseline_references",A{}}};finish_audit();return output;
-    }
-    bool baseline_observed=false,baseline_frames_observed=false;
-    const auto* source_counts=array(get(plan.frame_inventory,"source_counts"));
-    for(std::size_t source=0;source<sources.entries.size();++source){
-        const auto& entry=sources.entries.at(source);const auto* side=audit_borrow_text(get(entry.descriptor,"side"));
-        const auto* status=audit_borrow_text(get(entry.descriptor,"status"));
-        if(!side||*side!="baseline"||!entry.store||(status&&*status!="observed"))continue;
-        baseline_observed=true;if(source_counts&&source<source_counts->size())
-            baseline_frames_observed|=int_at((*source_counts)[source],"frame_count").value_or(0)>0;
     }
     step="matching_demand";
     auto forward=cleanup_policy?matching_demand(sources,plan,operations,control,false):MatchingDemand{};
@@ -6712,7 +6710,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     const auto drawing_bucket=[](const Group& group) {
         return DrawingGroup{std::get<1>(group),std::get<2>(group),std::get<3>(group)};
     };
-    if(cleanup_policy&&!reverse)for(const auto& [group,members]:groups)
+    if(cleanup_policy)for(const auto& [group,members]:groups)
         drawing_groups[drawing_bucket(group)].push_back(&members);
     PublishedDrawings published;
     std::vector<std::size_t> target_sources,baseline_sources;for(std::size_t i=0;i<sources.entries.size();++i){const auto side=first_string(sources.entries.at(i).descriptor,{"side","role"});if(side==owner)target_sources.push_back(i);if(side==peer)baseline_sources.push_back(i);}
@@ -7006,19 +7004,16 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         current=nullptr;
         step="populate_frame_groups";
     }
-    if(reverse) {
-        for(std::size_t i=0;i<plan.scopes.size();++i) {
-            const auto& scope=plan.scopes[i];
-            if(result.by_target_scope.count(i)||observation_metric_kind(scope.observation,scope.purpose)!="jank"||
-               first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!=owner)continue;
-            V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},
-                {"reason",target_frames.count(i)?"frame_matcher_no_reliable_pair":"target_frame_not_located"}};
-            if(const auto failed=failures_by_scope.find(i);failed!=failures_by_scope.end())row["reason"]=failed->second.at("reason");
-            result.by_target_scope[i]=std::move(row);
-        }
-        return;
-    }
     step="unmatched_frames";
+    bool baseline_observed=false,baseline_frames_observed=false;
+    const auto* source_counts=array(get(plan.frame_inventory,"source_counts"));
+    for(const auto source:baseline_sources){
+        const auto& entry=sources.entries.at(source);
+        const auto* status=audit_borrow_text(get(entry.descriptor,"status"));
+        if(!entry.store||(status&&*status!="observed"))continue;
+        baseline_observed=true;if(source_counts&&source<source_counts->size())
+            baseline_frames_observed|=int_at((*source_counts)[source],"frame_count").value_or(0)>0;
+    }
     // Retain one directory row per distinct baseline producer, not every
     // callback. Rejected threads need no additional Trace or feature queries.
     using Producer=std::tuple<std::size_t,std::uint8_t,I,I>;
@@ -7026,7 +7021,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     if(cleanup_policy)for(std::size_t i=0;i<prepared.size();++i) {
         if(identities[i].empty())continue;
         const auto& frame=plan.frames->rows[i];
-        if(first_string(sources.entries[frame.source_index].descriptor,{"side","role"})!="baseline")continue;
+        if(first_string(sources.entries[frame.source_index].descriptor,{"side","role"})!=peer)continue;
         baseline_producers[identities[i]].emplace(Producer{operations.frame_operation_keys.at(i),
             frame.frame_platform,frame.tid,frame.application_code},i);
     }
@@ -7044,7 +7039,28 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             {"platform",platform},{"frame_type",frame_family(i)==3?"RS":frame.frame_platform==2?"ReceiveVsync":
                 frame.frame_platform==1?"doFrame":"unknown"}});
     };
-    for(std::size_t s=0;s<plan.scopes.size();++s){const auto& scope=plan.scopes[s];if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!="target"||completed.count(s))continue;V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason",target_frames.count(s)?"frame_matcher_no_reliable_pair":"target_frame_not_located"}};auto rejection_cost=audit_object_cost({"sub_reason"});rejection_cost.add(audit_string_cost("insufficient_identity_or_position_evidence"));
+    const std::string own_name=reverse?"基线":"目标",peer_name=reverse?"目标":"基线";
+    const std::map<std::string,std::string> labels={
+        {"target_frame_not_located","无法在"+own_name+" Trace 中唯一定位该帧"},
+        {"baseline_population_unavailable","缺少可用的"+peer_name+" Trace"},
+        {"baseline_population_empty",peer_name+" Trace 未检测到帧"},
+        {"target_thread_name_unavailable","缺少"+own_name+"线程名，无法确认线程对应关系"},
+        {"baseline_thread_or_frame_type_unavailable_or_ambiguous",peer_name+"同次操作中没有平台、帧类型和线程均兼容的帧"},
+        {"compatible_thread_sequence_unavailable",peer_name+"同次操作中没有兼容的线程序列"},
+        {"no_comparable_drawing",peer_name+"绘制区间均与"+own_name+"行为不符"},
+        {"drawing_region_mismatch",peer_name+"可比帧均位于绘制间断的另一侧"},
+        {"event_position_mismatch","同一事件区间内没有动效进度或相对事件时间相符的可用"+peer_name+"帧"},
+        {"event_segment_mismatch",peer_name+"可比帧均不在"+own_name+"帧对应的关键事件区间内"},
+        {"baseline_state_unavailable","对应阶段内的"+peer_name+"帧检测状态均不可用"},
+        {"baseline_candidates_occupied",reverse?"目标丢帧已参与统一配对，且没有可分配的目标正常帧":"符合条件的基线帧已全部分配给其他目标帧，不能重复使用"},
+        {"order_or_candidate_ambiguity","候选帧未满足序列顺序和一对一分配要求"},
+        {"insufficient_identity_or_position_evidence","候选帧的行为身份或事件位置证据不足"}};
+    for(std::size_t s=0;s<plan.scopes.size();++s) {
+        const auto& scope=plan.scopes[s];
+        if(observation_metric_kind(scope.observation,scope.purpose)!="jank"||
+           first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!=owner||
+           result.by_target_scope.count(s))continue;
+        V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason",target_frames.count(s)?"frame_matcher_no_reliable_pair":"target_frame_not_located"}};auto rejection_cost=audit_object_cost({"sub_reason"});rejection_cost.add(audit_string_cost("insufficient_identity_or_position_evidence"));
         current=&scope;
         std::string diagnostic=!target_frames.count(s)?"target_frame_not_located":!baseline_observed?"baseline_population_unavailable":
             !baseline_frames_observed?"baseline_population_empty":"no_compatible_candidates";
@@ -7061,25 +7077,28 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             }
         }}
         const auto failure=failures_by_scope.find(s);
-        if(failure!=failures_by_scope.end())diagnostic=str(failure->second,"reason");
+        if(failure!=failures_by_scope.end()){
+            diagnostic=str(failure->second,"reason");
+            if(reverse)row["reason"]=diagnostic;
+        }
         if(cleanup_policy||audit_budget.admit(rejection_cost,6))row["sub_reason"]=diagnostic;else ++omitted_rows;
         if(diagnostic=="operation_behavior_mismatch") {
             const auto& evidence=failure->second.at("operation_behavior");
             row["operation_behavior"]=evidence;
             if(str(evidence,"signal")=="short_tail"||str(evidence,"signal")=="continued_tail")
-                row["reason_summary"]="目标 "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
-                    fixed(value(evidence,"end_us")/1e6,2)+" 秒与基线绘制行为分离，"+
-                    (str(evidence,"signal")=="short_tail"?"目标":"基线")+"出现节奏转折并持续绘制极短帧，另一侧未出现对应转折。";
+                row["reason_summary"]=own_name+" "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
+                    fixed(value(evidence,"end_us")/1e6,2)+" 秒与"+peer_name+"绘制行为分离，"+
+                    (str(evidence,"signal")=="short_tail"?own_name:peer_name)+"出现节奏转折并持续绘制极短帧，另一侧未出现对应转折。";
             else if(str(evidence,"signal")=="event_tail")
-                row["reason_summary"]="同一对齐事件后，基线绘制到 "+fixed((value(evidence,"context_end_us")-
-                    value(evidence,"context_start_us"))/1000.,1)+" ms，目标停顿后在事件后 "+
-                    fixed((value(evidence,"start_us")-value(evidence,"anchor_us"))/1000.,1)+" ms 重新绘制，基线无对应帧";
+                row["reason_summary"]="同一对齐事件后，"+peer_name+"绘制到 "+fixed((value(evidence,"context_end_us")-
+                    value(evidence,"context_start_us"))/1000.,1)+" ms，"+own_name+"停顿后在事件后 "+
+                    fixed((value(evidence,"start_us")-value(evidence,"anchor_us"))/1000.,1)+" ms 重新绘制，"+peer_name+"无对应帧";
             else if(str(evidence,"signal")=="coverage")
-                row["reason_summary"]="目标 "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
-                    fixed(value(evidence,"end_us")/1e6,2)+" 秒仍在绘制，按绘制节奏对齐后已超出基线观测范围，无法匹配。";
-            else row["reason_summary"]="目标在操作内 "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
+                row["reason_summary"]=own_name+" "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
+                    fixed(value(evidence,"end_us")/1e6,2)+" 秒仍在绘制，按绘制节奏对齐后已超出"+peer_name+"观测范围，无法匹配。";
+            else row["reason_summary"]=own_name+"在操作内 "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
                 fixed(value(evidence,"end_us")/1e6,2)+" 秒出现持续低绘制阶段（"+
-                (str(evidence,"signal")=="density"?"绘制稀疏":"绘制负荷低")+"），基线 "+
+                (str(evidence,"signal")=="density"?"绘制稀疏":"绘制负荷低")+"），"+peer_name+" "+
                 fixed(value(evidence,"context_start_us")/1e6,2)+"–"+fixed(value(evidence,"context_end_us")/1e6,2)+
                 " 秒持续绘制，无对应阶段。";
         } else if(diagnostic=="no_same_operation_baseline"&&cleanup_policy) {
@@ -7089,7 +7108,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             const auto execution=first_string(scope,{"test_case_execution_id","execution_id"});
             const auto name=first_string(scope,{"operation_name","atom_scene_operation","operation"});
             int level=0;
-            for(const auto& base:operations.operations)if(base.side=="baseline") {
+            for(const auto& base:operations.operations)if(base.side==peer) {
                 if(first_string(base.scope,{"test_case_name","test_case","test_scene_name"})!=
                    first_string(scope,{"test_case_name","test_case","test_scene_name"}))continue;
                 level=std::max(level,1);
@@ -7099,32 +7118,17 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 level=std::max(level,3);
                 if(base.match_identity==target.match_identity){level=4;break;}
             }
-            if(level==0)row["reason_summary"]="基线缺少相同测试用例";
-            else if(level==1)row["reason_summary"]="基线同用例下缺少相同执行 ID（"+execution+"）";
-            else if(level==2)row["reason_summary"]="基线同执行 ID 下缺少同名操作“"+name+"”";
+            if(level==0)row["reason_summary"]=peer_name+"缺少相同测试用例";
+            else if(level==1)row["reason_summary"]=peer_name+"同用例下缺少相同执行 ID（"+execution+"）";
+            else if(level==2)row["reason_summary"]=peer_name+"同执行 ID 下缺少同名操作“"+name+"”";
             else if(level==3)row["reason_summary"]="同次执行的应用或操作身份不一致";
-            else row["reason_summary"]="基线同次操作窗口内没有可用帧";
+            else row["reason_summary"]=peer_name+"同次操作窗口内没有可用帧";
         } else {
-            static const std::map<std::string,std::string> labels={
-                {"target_frame_not_located","无法在目标 Trace 中唯一定位该帧"},
-                {"baseline_population_unavailable","缺少可用的基线 Trace"},
-                {"baseline_population_empty","基线 Trace 未检测到帧"},
-                {"target_thread_name_unavailable","缺少目标线程名，无法确认线程对应关系"},
-                {"baseline_thread_or_frame_type_unavailable_or_ambiguous","基线同次操作中没有平台、帧类型和线程均兼容的帧"},
-                {"compatible_thread_sequence_unavailable","基线同次操作中没有兼容的线程序列"},
-                {"no_comparable_drawing","基线绘制区间均与目标行为不符"},
-                {"drawing_region_mismatch","基线可比帧均位于绘制间断的另一侧"},
-                {"event_position_mismatch","同一事件区间内没有动效进度或相对事件时间相符的可用基线帧"},
-                {"event_segment_mismatch","基线可比帧均不在目标帧对应的关键事件区间内"},
-                {"baseline_state_unavailable","对应阶段内的基线帧检测状态均不可用"},
-                {"baseline_candidates_occupied","符合条件的基线帧已全部分配给其他目标帧，不能重复使用"},
-                {"order_or_candidate_ambiguity","候选帧未满足序列顺序和一对一分配要求"},
-                {"insufficient_identity_or_position_evidence","候选帧的行为身份或事件位置证据不足"}};
             const auto label=labels.find(diagnostic);
             if(label!=labels.end())row["reason_summary"]=label->second;
             else if(cleanup_policy&&target_frames.count(s)&&identities[target_frames.at(s)].empty())
-                row["reason_summary"]="目标帧未能唯一归属到有效操作窗口";
-            else row["reason_summary"]="没有同时满足帧状态可用、未占用和事件对应条件的基线帧";
+                row["reason_summary"]=own_name+"帧未能唯一归属到有效操作窗口";
+            else row["reason_summary"]="没有同时满足帧状态可用、未占用和事件对应条件的"+peer_name+"帧";
         }
         if(cleanup_policy&&target_frames.count(s)) {
             const auto f=target_frames.at(s);
@@ -7140,7 +7144,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 else if(frame_family(f)!=frame_family(i))reason="目标与基线帧类型不同";
                 else if(application_for(f)!=application_for(i))reason="两侧操作的应用分组不同";
                 else if(application_for(f).empty())reason="缺少操作应用分组";
-                else reason=matching_thread_rejection(prepared[f],prepared[i]);
+                else reason=matching_thread_rejection(prepared[f],prepared[i],reverse);
                 if(reason) {
                     info["rejection"]=reason;
                     if(std::find(reasons.begin(),reasons.end(),reason)==reasons.end())reasons.emplace_back(reason);
@@ -7165,7 +7169,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             V baseline_seed;const V* material=nullptr;
             const auto operation=str(seed,"_matching_operation_key");
             const OperationRecord* candidate=nullptr;bool multiple=false;
-            if(diagnostic!="operation_behavior_mismatch"&&!operation.empty())for(const auto& record:operations.operations)if(record.side=="baseline"&&record.match_identity==operation) {
+            if(diagnostic!="operation_behavior_mismatch"&&!operation.empty())for(const auto& record:operations.operations)if(record.side==peer&&record.match_identity==operation) {
                 if(candidate)multiple=true;
                 candidate=&record;
             }
@@ -7179,8 +7183,14 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         }
         if(const auto candidates=ranked_candidates_by_scope.find(s);candidates!=ranked_candidates_by_scope.end())
             row["preanalysis_candidates"]=candidates->second;
-        rows.push_back(row);output.by_target_scope[s]=matching_business_row(row);counts["unmatched"]=counts.at("unmatched").integer()+1;}
+        result.by_target_scope[s]=matching_business_row(row);
+        if(!reverse){rows.push_back(std::move(row));counts["unmatched"]=counts.at("unmatched").integer()+1;}
+    }
     current=nullptr;
+    if(reverse) {
+        finish_drawings(true);
+        return;
+    }
     step="priority_diagnostics";
     // Preserve existing frame keys, references and evidence before spending
     // any remaining audit capacity on the new continuous-priority diagnostics.

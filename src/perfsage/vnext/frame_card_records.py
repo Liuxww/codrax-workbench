@@ -26,12 +26,104 @@ def _callback_start(finding):
 def drawing_timelines(analysis,by_id):
     """Bind the native stage evidence to the original pair, never a preview."""
     matching=(analysis.get('comparison_contract') or {}).get('frame_matching') or {}
-    lanes={}
-    unmatched_offsets={}
     profiles={(p.get('source_id'),p.get('start_ns')):p['duration_ns']//1000
               for p in analysis.get('operation_frame_profiles',()) if p.get('duration_ns')}
-    clocks={}
-    for span in matching.get('drawing_stages',()):
+    forward=_drawing_lanes(matching.get('drawing_stages',()),profiles,False)
+    backward=_drawing_lanes(matching.get('reverse_drawing_stages',()),profiles,True)
+    if not forward and not backward:return {},{}
+    # Unselected janks may have no matching row. Use the callback clock,
+    # which can differ from the radar analysis window.
+    janks={}
+    for identity,finding in by_id.items():
+        if finding.get('metric_kind')!='jank':continue
+        stamp=_callback_start(finding)
+        if stamp is not None:
+            source=(finding['source_id'],finding['thread_id'])
+            janks.setdefault(source,[]).append((stamp,identity))
+    registry={}
+    lane_ids={}
+    references={r['observation_id']:r for r in matching.get('baseline_references',())}
+    timelines={}
+    for reverse,rows in ((False,matching.get('rows',())),(True,matching.get('reverse_by_observation',{}).values())):
+        for row in rows:
+            identity=row['target_observation_id']
+            peer_id=row.get('baseline_observation_id')
+            if reverse and row['status']=='baseline_jank' and peer_id in timelines:
+                # Native unified jank pairs share the exact same physical clocks.
+                timelines[identity]=timelines[peer_id]
+                continue
+            offsets=[]
+            for slot,finding in (('target',by_id.get(identity)),('baseline',(by_id if reverse else references).get(peer_id))):
+                if not finding:break
+                thread=row.get(slot+'_thread_identity') or finding
+                stamp=(row.get(slot+'_frame_ref') or {}).get('start_ns')
+                if stamp is None:stamp=_callback_start(finding)
+                if stamp is None:break
+                offsets.append((thread.get('source_id'),thread.get('thread_id'),stamp))
+            if not offsets or (peer_id and len(offsets)!=2):continue
+            # An occupied sequence may have only the original operation chart.
+            for lanes in ((backward,forward) if reverse else (forward,)):
+                choices=_drawing_positions(lanes,offsets,reverse)
+                if choices:break
+            if len(choices)!=1:continue
+            key,positions=choices[0]
+            scope=by_id[identity].get('scope') or {}
+            execution=scope.get('test_case_execution_id')
+            window=(key,execution,scope.get('operation_name'))
+            # A reverse-only phase split must not overwrite forward evidence.
+            token=(lanes is backward,window)
+            if token not in lane_ids:
+                lane={k:v for k,v in lanes[key].items() if k not in ('clocks','unmatched')}
+                lane.update(execution_id=execution,target_source=key[0],target_tid=key[1],
+                            baseline_source=key[3],baseline_tid=key[4])
+                for j,side in enumerate(('target','baseline')):
+                    marked={int(p.split(',',1)[0]) for p in lane[side].split(';') if p.endswith(',1')}
+                    if marked:
+                        lane[side+'_jank_cards']={str(us):ref for source,origin in lanes[key]['clocks'][j].items()
+                            for stamp,ref in janks.get((source,key[j*3+1]),()) if (us:=(stamp-origin)//1000) in marked}
+                payload=json.dumps((window,lane),sort_keys=True,separators=(',',':')).encode()
+                lane_ids[token]=hashlib.sha256(payload).hexdigest()
+                registry[lane_ids[token]]=lane
+            timelines[identity]=dict(series_id=lane_ids[token],positions=positions)
+    return registry,timelines
+
+
+def _drawing_positions(lanes,offsets,reverse):
+    """Require one series containing the selected callbacks on their source clocks."""
+    choices=[]
+    for key,lane in lanes.items():
+        positions=[]
+        for index,(source,tid,stamp) in enumerate(offsets):
+            j=1-index if reverse else index
+            origin=lane['clocks'][j].get(source)
+            if origin is None or tid!=key[j*3+1]:break
+            us=(stamp-origin)//1000
+            series=lane['baseline' if j else 'target']
+            if not (series.startswith(f'{us},') or f';{us},' in series):break
+            positions.append(us)
+        if len(positions)!=len(offsets):continue
+        if len(positions)==1 and 'unmatched' in lane and positions[0] not in lane['unmatched']:continue
+        if reverse:
+            positions=[positions[1] if len(positions)==2 else None,positions[0]]
+        choices.append((key,positions))
+    return choices
+
+
+def _drawing_lanes(spans,profiles,reverse):
+    """Store both directions in physical target/baseline order for chart and replay."""
+    lanes={}
+    for span in spans:
+        if reverse:
+            span=dict(span,target=span['baseline'],baseline=span['target'])
+            for suffix in ('_source','_tid','_origin_ns','_points'):
+                if 'target'+suffix in span:
+                    span['target'+suffix],span['baseline'+suffix]=span['baseline'+suffix],span['target'+suffix]
+            for field in ('events','captures'):
+                if field in span:
+                    span[field]=dict(target=span[field]['baseline'],baseline=span[field]['target'])
+            if 'operation_duration_us' in span:span['operation_duration_us']=span['operation_duration_us'][::-1]
+            if 'missing' in span:
+                span['missing']=[dict(m,side='target' if m['side']=='baseline' else 'baseline') for m in span['missing']]
         key=tuple(span.get(side+suffix) for side in ('target','baseline')
                   for suffix in ('_source','_tid','_origin_ns'))
         if span.get('target_points') and span.get('baseline_points'):
@@ -42,71 +134,15 @@ def drawing_timelines(analysis,by_id):
             captures=span.get('captures',{})
             if captures:
                 lanes[key]['captures']=captures
-            clocks[key]=tuple({p['source_id']:p['origin_ns'] for p in captures[side] if 'origin_ns' in p}
+            lanes[key]['clocks']=tuple({p['source_id']:p['origin_ns'] for p in captures[side] if 'origin_ns' in p}
                               if captures else {key[i]:key[i+2]}
                               for side,i in (('target',0),('baseline',3)))
             if 'unmatched_target_us' in span:
-                unmatched_offsets[key]=set(span['unmatched_target_us'])
+                lanes[key]['unmatched']=set(span['unmatched_target_us'])
         if key in lanes:
             lanes[key]['intervals'].append({name:span[name] for name in
                 ('target','baseline','signal','click','missing','lifecycle_boundary') if name in span})
-    if not lanes:return {},{}
-    # Unselected baseline janks have no matching row. Bind their own cards on
-    # the callback clock, which can differ from the radar analysis window.
-    baseline_cards={}
-    for identity,finding in by_id.items():
-        if finding.get('side')!='baseline' or finding.get('metric_kind')!='jank':continue
-        stamp=_callback_start(finding)
-        if stamp is not None:
-            source=(finding['source_id'],finding['thread_id'])
-            baseline_cards.setdefault(source,[]).append((stamp,identity))
-    registry={}
-    lane_ids={}
-    references={r['observation_id']:r for r in matching.get('baseline_references',())}
-    timelines={}
-    for row in matching.get('rows',()):
-        identity=row.get('target_observation_id')
-        baseline_id=row.get('baseline_observation_id')
-        offsets=[]
-        for side,finding in (('target',by_id.get(identity)),('baseline',references.get(baseline_id))):
-            if not finding:break
-            thread=row.get(side+'_thread_identity') or finding
-            stamp=(row.get(side+'_frame_ref') or {}).get('start_ns')
-            if stamp is None:stamp=_callback_start(finding)
-            if stamp is None:break
-            offsets.append((thread.get('source_id'),thread.get('thread_id'),stamp))
-        if not offsets or (baseline_id and len(offsets)!=2):continue
-        choices=[]
-        for key,lane in lanes.items():
-            positions=[]
-            for j,(source,tid,stamp) in enumerate(offsets):
-                origin=clocks[key][j].get(source)
-                if origin is None or tid!=key[j*3+1]:break
-                us=(stamp-origin)//1000
-                series=lane['baseline' if j else 'target']
-                if not (series.startswith(f'{us},') or f';{us},' in series):break
-                positions.append(us)
-            if len(positions)!=len(offsets):continue
-            if not baseline_id and key in unmatched_offsets and positions[0] not in unmatched_offsets[key]:
-                continue
-            choices.append((key,positions))
-        if len(choices)!=1:continue
-        key,positions=choices[0]
-        scope=by_id[identity].get('scope') or {}
-        execution=scope.get('test_case_execution_id')
-        window=(key,execution,scope.get('operation_name'))
-        if window not in lane_ids:
-            lane=dict(lanes[key],execution_id=execution,baseline_source=key[3],baseline_tid=key[4])
-            marked={int(p.split(',',1)[0]) for p in lane['baseline'].split(';') if p.endswith(',1')}
-            if marked:
-                lane['baseline_jank_cards']={str(us):ref for source,origin in clocks[key][1].items()
-                                             for stamp,ref in baseline_cards.get((source,key[4]),())
-                                             if (us:=(stamp-origin)//1000) in marked}
-            payload=json.dumps((window,lane),separators=(',',':')).encode()
-            lane_ids[window]=hashlib.sha256(payload).hexdigest()
-            registry[lane_ids[window]]=lane
-        timelines[identity]=dict(series_id=lane_ids[window],positions=positions)
-    return registry,timelines
+    return lanes
 
 
 def project_card_ledgers(page):
@@ -285,7 +321,6 @@ def prepare(outcome,manifest):
                                   unmatched,mechanisms,audit,baseline_janks={},trace_urls=trace_urls)
             page=pages.pop()
             page['comparison_direction']='baseline_to_target'
-            page.pop('preanalysis_candidates',None)
         elif 'frame_card' not in row and row.get('side')=='target':
             pages=_project_frames((row,),by_id,display,profile,unmatched,mechanisms,audit,
                                   baseline_pages=baseline_pages,baseline_janks=baseline_janks,trace_urls=trace_urls)

@@ -613,8 +613,8 @@ def _online_projection_identity(request,link_inputs):
     # Trace and Fence reports embed the Trace link renderer in the saved HTML.
     version=3 if kind=='fence-gap' else 1
     if kind=='trace':
-        # Re-render saved cards with the baseline view's target frame filters.
-        version=50 if request.get('frame_platform')=='auto' else 49
+        # Refresh both frame directions, including historical unmatched cards.
+        version=52 if request.get('frame_platform')=='auto' else 51
     prefix=TRACE_PRIORITY_ENCODING if kind=='trace' else TRACE_LINK_ENCODING
     # Gap delivery changes after publication and is shown in job details only.
     return prefix+request_digest((f'workbench-online-report/{version}',kind,link_inputs,None))

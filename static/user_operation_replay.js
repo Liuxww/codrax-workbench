@@ -116,8 +116,9 @@ globalThis.PerfSageReplay=(()=>{
       for(const card of items||[]){
         if(card.test_scene_name!==scene)continue;
         const clock=card.replay_clock||{},binding=card.drawing_timeline;
-        const [series,position]=side==='target'?
-          [frame.drawing_series?.[binding?.series_id],binding?.positions?.[0]]:baseline.get(card.frame_key)||[];
+        const [series,position]=binding
+          ? [frame.drawing_series?.[binding.series_id],binding.positions[side==='target'?0:1]]
+          : side==='baseline'?baseline.get(card.frame_key)||[]:[];
         const sid=clock.source_id||card.target?.source_id||(side==='baseline'?series?.baseline_source:null);
         const execution=side==='baseline'?bySource.get('baseline:'+sid)?.id:series?.execution_id;
         const run=owner(side,sid,execution,card.display_execution_id,card.capture_label);

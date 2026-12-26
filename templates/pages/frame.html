@@ -75,8 +75,8 @@
         <label><span>时长指标</span><select id="frDurationMetric">
           <option value="current">当前帧时长</option>
           {% if layout.has_baseline | default(true) %}
-            <option value="baseline" data-target-frame-only>配对基线帧时长</option>
-            <option value="difference" data-target-frame-only>帧时长差值（目标 − 基线）</option>
+            <option value="baseline">配对基线帧时长</option>
+            <option value="difference">帧时长差值（目标 − 基线）</option>
           {% endif %}
         </select></label>
         <label><span>下限（ms）</span><input id="frDurationMin" type="number" step="any" placeholder="不限" aria-describedby="frDurationError"></label>
@@ -93,9 +93,9 @@
     <label class="sort-control">
       <span>排序</span>
       <select id="frameSort">
-        {% if layout.has_baseline | default(true) %}<option value="duration_diff_desc" data-target-frame-only>帧时长差值 ↓</option>{% endif %}
+        {% if layout.has_baseline | default(true) %}<option value="duration_diff_desc">帧时长差值 ↓</option>{% endif %}
         <option value="target_duration_desc">目标帧时长 ↓</option>
-        {% if layout.has_baseline | default(true) %}<option value="match_score_desc" data-target-frame-only>匹配置信度 ↓</option>{% endif %}
+        {% if layout.has_baseline | default(true) %}<option value="match_score_desc">匹配置信度 ↓</option>{% endif %}
       </select>
     </label>
   </div>

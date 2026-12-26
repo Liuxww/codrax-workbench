@@ -141,6 +141,59 @@ def test_resume_distance_limits_jank_priority_on_production_path(tmp_path,window
     assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
 
 
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('case',['shared','normal','occupied','execution','thread'])
+def test_baseline_card_preserves_operation_evidence(tmp_path,platform,windowed,case):
+    from perfsage.vnext.frame_card_records import prepare
+    lane='harmony' if platform=='harmony' else 'aosp'
+    target=[frame(100,1.,.08 if case in ('shared','occupied') else .01,platform=lane)]
+    if case=='normal':target.append(frame(101,1.5,.01,platform=lane))
+    baseline=[frame(900,1.,.08,tid=200,platform=lane,
+                    name='com.other.app' if case=='thread' else 'com.example.app')]
+    if case=='occupied':baseline.append(frame(901,1.3,.10,tid=200,platform=lane))
+    out=execute(tmp_path,target,baseline,frame_cards=True,selected_platform=platform,windowed=windowed,
+                application_name='com.example.app',baseline_execution='B' if case=='execution' else 'A')
+    matching=out['analysis']['comparison_contract']['frame_matching']
+    assert len(matching['rows'])==int(case in ('shared','occupied'))
+    report=prepare(out,dict(run_id='reverse'))['analysis']
+    cards={r['frame_card']['target']['vsync_id']:r['frame_card'] for r in report['findings']
+           if r['metric_kind']=='jank' and r.get('frame_card')}
+    card=cards[901 if case=='occupied' else 900]
+    assert card['comparison_direction']=='baseline_to_target'
+    match=card['baseline_match']
+    if case in ('shared','normal','occupied'):
+        binding=card['drawing_timeline']
+        series=report['drawing_series'][binding['series_id']]
+        assert (series['target_source'],series['target_tid'])==('target',100)
+        assert (series['baseline_source'],series['baseline_tid'])==('baseline',200)
+        assert series['baseline_jank_cards'][str(binding['positions'][1])]==card['frame_key']
+        assert series['intervals'] and len(report['drawing_series'])==1
+        if case=='shared':
+            assert binding==cards[100]['drawing_timeline']
+            assert binding['positions']==[200000,200000]
+        if case=='normal':
+            assert match['matched'] and card['baseline']['frame_status']=='normal'
+            assert binding['positions']==[200000 if card['baseline']['vsync_id']==100 else 700000,200000]
+            assert {c['side'] for c in card['preanalysis_candidates']}=={'target'}
+        if case=='occupied':
+            assert binding['positions']==[None,500000]
+            assert '目标' in match['reason']
+    else:
+        assert 'drawing_timeline' not in card
+    if case not in ('normal','shared'):
+        assert not match['matched'] and card['baseline'] is None
+        assert not card['difference_results'] and not card['target'].get('frame_attribution_difference')
+        conditions=match['matching_conditions']
+        assert conditions['target']['thread_id']==200
+        if case=='execution':
+            assert '目标同用例下缺少相同执行 ID' in match['reason'] and conditions['baselines']==[]
+        else:
+            peer,=conditions['baselines']
+            assert peer['source_id']=='target' and peer['thread_id']==100
+            if case=='thread':assert peer['rejection']==match['reason']
+
+
 @pytest.mark.parametrize('size,count,radar',[(20,1,False),(130,10,False),(130,10,True),(2900,1,False)])
 def test_harmony_operation_charts_survive_short_long_and_batched_windows(tmp_path,size,count,radar):
     from perfsage.vnext.frame_card_records import prepare

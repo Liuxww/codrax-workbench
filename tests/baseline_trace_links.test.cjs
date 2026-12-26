@@ -179,3 +179,23 @@ const absent = context.frameCard({target:{}, baseline:null, baseline_match:{matc
 assert.match(absent,/未找到可靠匹配帧[\s\S]*没有对应帧[\s\S]*基线中没有同一执行 ID、同一操作的 Trace。/);
 assert(!absent.includes('当前报告未提供'));
 assert(!context.unmatchedPanel({},traces,true).includes('基线中没有'));
+
+
+const reverseMiss={target:{},comparison_direction:'baseline_to_target',baseline:null,baseline_trace_missing:true,
+  baseline_match:{matched:false,reason:'目标线程无可用帧',matching_conditions:{target,baselines:peers}},
+  drawing_timeline:{series_id:'back'}};
+context.frame.drawing_series={back:{target_source:'right',target_tid:200}};
+const reversePanel=context.frameCard(reverseMiss,0,0,'baseline');
+assert.match(reversePanel,/未匹配目标/);
+assert.match(reversePanel,/目标版本[\s\S]*目标线程无可用帧/);
+assert.match(reversePanel,/<th>基线<\/th><th title="right">目标 1（阶段图线程）/);
+assert.match(reversePanel,/目标中没有同一执行 ID、同一操作的 Trace/);
+assert.doesNotMatch(reversePanel,/未找到可信的目标对应帧|匹配条件的基线帧/);
+const reversePreview={...saved,comparison_direction:'baseline_to_target'};
+context.reversePreview=reversePreview;
+vm.runInContext('candidateSelections.set(reversePreview,1)',context);
+const previewHtml=context.frameCard(reversePreview,0,0,'baseline');
+assert.match(previewHtml,/目标候选预览/);
+assert.match(previewHtml,/目标候选帧/);
+assert.match(previewHtml,/P1 目标丢帧/);
+assert.doesNotMatch(previewHtml,/P1 基线丢帧|预分析基线|基线候选帧/);

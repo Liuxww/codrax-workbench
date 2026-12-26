@@ -155,3 +155,19 @@ def test_absent_baseline_trace_requires_known_coverage(platform):
     assert project(report_operations=[('case','1','op')]) == card  # Known capture without URL.
     assert project() == card  # Same execution, unknown operation coverage.
     assert project(test_case_execution_id=None) == card
+
+
+@pytest.mark.parametrize('platform', ['harmony', 'guest', 'aosp'])
+def test_reverse_trace_absence_and_aligned_control(platform):
+    row=dict(source_id='b',side='baseline',scope=dict(test_case_name='case',test_case_execution_id='1',operation_name='op'))
+    card=dict(comparison_direction='baseline_to_target',baseline_match=dict(matched=False))
+    source=dict(source_id='t',side='target',platform=platform,path='/target.ftrace',
+                test_case_name='case',test_case_execution_id='1')
+    links=BaselineTraceLinks(dict(sources=[source]))
+    assert links.project(card,row)==card
+    other=BaselineTraceLinks(dict(sources=[dict(source,test_case_execution_id='2')]))
+    assert other.project(card,row)['baseline_trace_missing']
+    card['baseline_match']['codrax_context']=dict(basis='same_execution_operation',operation_key='key',
+        execution_id='1',target=dict(source_id='b'),baseline=dict(source_id='t'))
+    trace,=links.project(card,row)['baseline_traces']
+    assert trace['source_id']=='t'

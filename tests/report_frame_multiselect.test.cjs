@@ -28,9 +28,9 @@ items[2].operation_frame_match={candidates:[{status:'normal'},{status:'jank'}]};
 const baseline=[row('baseline-saved','Baseline 客户端','回归','启动','Baseline CPU',{not_applicable:true})];
 
 function html(hasBaseline,rows=items,baselineRows=baseline){
-  const payload={report_layout:{pages:['frame'],has_baseline:hasBaseline},overview:{},
+  const payload={report_layout:{pages:['frame'],has_baseline:hasBaseline},overview:{version_comparison:{baseline_frame_count:17}},
     frame:{items:rows,baseline_items:baselineRows,baseline_items_available:true,
-      overview:{target_frame_count:rows.length,matched_frame_count:2,reference_frame_count:1,comparison_enabled:hasBaseline}}};
+      overview:{observed_jank_count:26,target_frame_count:rows.length,matched_frame_count:2,reference_frame_count:1,comparison_enabled:hasBaseline}}};
   return execFileSync(process.env.PERFSAGE_TEST_PYTHON||'python',['-B','-c',[
     'import json,sys',
     'from perfsage.reporting import ReportRenderer',
@@ -70,12 +70,14 @@ async function main(){
     await page.locator('#frViewSide').selectOption('baseline');
     await count(1);
     await matchMetrics([['已匹配目标','1','100.0%'],['未匹配','0','0.0%']]);
+    assert.equal(await page.locator('#frameObservedCount').innerText(),'检测记录 17 帧');
     const panels=page.locator('#frameList .version-panel');
     assert.match(await panels.first().innerText(),/基线版本/);
     assert.match(await panels.last().innerText(),/目标版本[\s\S]*目标未丢帧/);
     assert.match(await page.locator('#frameList').innerText(),/基线 − 目标[\s\S]*\+20\.000 ms/);
     await page.locator('#frViewSide').selectOption('target');
     await matchMetrics([['已匹配基线','3','75.0%'],['未匹配','1','25.0%']]);
+    assert.equal(await page.locator('#frameObservedCount').innerText(),'检测记录 26 帧');
     assert.doesNotMatch(await page.locator('#frameList').innerText(),/基线 − 目标/);
 
     const reference={...reversed,frame_key:'reference',baseline_match:{reference_only:true},
@@ -283,7 +285,7 @@ async function main(){
     assert.equal(await metric.inputValue(),'current');
     assert.equal(await min.inputValue(),'');
     assert.equal(await max.inputValue(),'');
-    assert(await metric.locator('[value=difference]').evaluate(option=>option.hidden&&option.disabled));
+    assert(await metric.locator('[value=difference]').evaluate(option=>!option.hidden&&!option.disabled));
     await max.fill('39.9');
     await count(0);
     await max.fill('40');
@@ -297,6 +299,26 @@ async function main(){
     assert.equal(await max.inputValue(),'40');
     await count(1);
 
+    await load(true,items,[reversed,unmatched]);
+    await side.selectOption('baseline');
+    assert.equal(await metric.locator('[value=baseline]').innerText(),'配对目标帧时长');
+    assert.equal(await metric.locator('[value=difference]').innerText(),'帧时长差值（基线 − 目标）');
+    await metric.selectOption('baseline');
+    await min.fill('20');
+    await max.fill('20');
+    await count(1);
+    await metric.selectOption('difference');
+    await count(1);
+    await page.locator('#frameSort').selectOption('match_score_desc');
+    await side.selectOption('target');
+    assert.equal(await metric.inputValue(),'current');
+    assert.equal(await metric.locator('[value=difference]').innerText(),'帧时长差值（目标 − 基线）');
+    await side.selectOption('baseline');
+    assert.equal(await metric.inputValue(),'difference');
+    assert.equal(await min.inputValue(),'20');
+    assert.equal(await page.locator('#frameSort').inputValue(),'match_score_desc');
+    await page.locator('#frameSort').selectOption('duration_diff_desc');
+    await count(1);
     await page.setViewportSize({width:390,height:844});
     await load(false);
     await matchMetrics([]);

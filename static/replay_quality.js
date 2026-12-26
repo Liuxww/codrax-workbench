@@ -55,7 +55,7 @@ globalThis.PerfSageReplayQuality=(()=>{
       if(!card.test_scene_name)continue;
       const selected=group(card.test_scene_name).frame;
       selected[field].push(card);
-      const id=field==='items'?card.drawing_timeline?.series_id:baseline.get(card.frame_key);
+      const id=card.drawing_timeline?.series_id??(field==='baseline_items'?baseline.get(card.frame_key):null);
       if(id!=null&&frame.drawing_series?.[id])selected.drawing_series[id]=frame.drawing_series[id];
     }
     return cases;

@@ -48,7 +48,7 @@ def _analysis_fingerprint(manifest,backend):
             aosp_frame_window='counter-marker-render-end-or-on-vsync-previous-end/3',
             report_consumers='overview-frame-startup/1',
             completed_batch_reports='frame-card-checkpoint/1',
-            frame_card_projection='native-final-frame-card/3-reverse-comparison',
+            frame_card_projection='native-final-frame-card/4-reverse-evidence',
             special_frame_tags='frame-mechanisms/4-rs-shader-cache',
             frame_context_tags='application-window-drop-hidumper-activity/6-source-submission-lifecycle',
             root_cause_semantics='reviewed-marker-display-and-exact-stage-merge/1',

@@ -190,3 +190,23 @@ assert.match(unknown,/部分采集边界未知/);
 for(const view of [full,focus,unpaired]){
   assert.match(view,/data-drawing-replay>▷ 用户操作回放<\/button>/);
 }
+
+
+const reverse={...item,comparison_direction:'baseline_to_target',
+  target:{vsync_id:37,platform:'harmony',frame_display_name:'ReceiveVsync 37'},baseline:item.target,
+  drawing_timeline:{series_id:'op',positions:[1300000,2700000]}};
+const reverseChart=context.drawingTimeline(reverse,false,true);
+assert.match(reverseChart,/已匹配 · 基线 vsyncId:37 2.70 s → 目标 doFrame 11 1.30 s/);
+assert.match(reverseChart,/本次基线帧 vsyncId:37/);
+assert.match(reverseChart,/本次匹配帧 doFrame 11/);
+assert.match(reverseChart,/data-drawing-point="baseline" data-frame-id="37"/);
+assert.match(reverseChart,/data-drawing-point="target" data-frame-id="11"/);
+assert.match(reverseChart,/聚焦选帧/);
+const missing=context.drawingTimeline({...reverse,baseline:null,baseline_match:{matched:false},
+  drawing_timeline:{series_id:'op',positions:[null,2700000]}},false);
+assert.match(missing,/未匹配 · 基线 vsyncId:37 2.70 s/);
+assert.match(missing,/data-drawing-jank="baseline" opacity="1"/);
+assert.doesNotMatch(missing,/NaN|本次目标帧|本次匹配帧|data-drawing-point="target"|聚焦选帧/);
+
+assert.match(context.drawingTimeline({...reverse,baseline_match:{matched:true,
+  reason:'同一对齐事件后的第一帧，目标距事件 2 ms，基线 5 ms'}},false),/基线距事件 2 ms，目标 5 ms/);
