@@ -2769,7 +2769,7 @@
         "worker-local SQLite caches; at most workers pending summaries; ordered overview projection and atomic publication",
         "use catalogue scalar counts when present; legacy checkpoints fall back to existing frame records without recounting roots",
         "stream final cards into indexed analysis.json, then existing HTML renderer",
-        "Workbench online_view reads verified HTML by platform and view token. A compact bundle streams a frame with its referenced windows or a pair of window blocks. The iframe reuses unchanged cards. No new analysis or change to downloaded HTML.",
+        "Workbench artifact_response resolves deferred blocks from the cached View for the same artifact, link projection and token. online_view verifies the original file and platform before streaming a frame and its windows or a window pair. prune_snapshots respects the .online-view marker for 30 minutes across processes. Downloaded HTML and analysis remain unchanged.",
         "Workbench warm_recent_reports uses snapshot_reads and artifact_response for recent Trace reports. Store separates layouts and part indexes by view token. The renderer retains up to four collapsed thumbnails per frame page.",
         "ReportAudit.record commits an online read to audit or, on write contention, to report-audit.sqlite. ReportAudit.flush commits batches and a receipt before acknowledging the queue. The app lifespan, audit reader and backup reuse this delivery path.",
         "Lazy HTML rows: assign window IDs target first and ledger references in output order. JsonRows.append_row(encoder) and encode_rows(encoded_rows) replay the first projected collection with the same compact encoder before HTML escaping",

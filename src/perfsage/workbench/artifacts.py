@@ -549,8 +549,20 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
         from .trace_links import needs_obs_query_refresh,report_projection
         link_inputs=[]
         _,link_projection=report_projection(store,row['job_id'],link_inputs,db)
+        request=json.loads(job['request'])
+        kind=request.get('kind','trace')
+        projection_id=_online_projection_identity(request,link_inputs)
+        compact=viewer is not None and operation=='online' and kind=='trace'
+        scope=(row['id'],projection_id)
+        previous=None
         if operation=='online' and source_row:
             source,source_stamp=verified_file(store,source_row,db=db)
+            if compact and 'part' in viewer.query_params:
+                # Progressive publication reuses the artifact ID. Resolve only a
+                # view we served for this artifact and link projection.
+                view=store.online_layouts.get((scope,viewer.query_params.get('view')))
+                if view and (revision:=view.active_revision) and revision not in path.parents:
+                    previous=_controlled(store,row['project_id'],view.path,db=db)
     def projection(value):return _project(link_projection(value))
     if operation=='download' and row['media_type']=='application/json':
         from ..vnext.result_store import read_result
@@ -564,15 +576,14 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
     if row['media_type']!='text/html':raise WorkbenchError('online_report_required')
     if not source_row:raise WorkbenchError('report_projection_unavailable',409)
     if operation=='download':source,source_stamp=verified_file(store,source_row)
-    request=json.loads(job['request'])
-    kind=request.get('kind','trace')
-    projection_id=_online_projection_identity(request,link_inputs)
     def serve_report(report):
-        if viewer is not None and operation=='online' and kind=='trace':
+        if compact:
             from .online_view import online_view
-            return online_view(store,report,viewer,ONLINE_REPORT_HEADERS)
+            return online_view(store,report,viewer,ONLINE_REPORT_HEADERS,scope=scope)
         return FileResponse(report,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
 
+    if previous is not None:
+        return serve_report(previous)
     if receipt==[projection_id,row['sha256'],source_row['sha256']]:
         return serve_report(path)
     if operation=='online' and kind=='trace':

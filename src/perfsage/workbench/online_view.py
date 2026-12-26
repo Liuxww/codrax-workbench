@@ -8,12 +8,15 @@ import hashlib
 import json
 import mmap
 import os
+from pathlib import Path
 import re
+import time
 import zlib
 
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .contracts import WorkbenchError
+from .report_snapshots import VIEW_IDLE_SECONDS, VIEW_MARKER, revision_directory
 
 
 SECTION = b'<template data-platform-report="'
@@ -101,14 +104,21 @@ BRIDGE = """
 """.encode()
 
 
-@dataclass(frozen=True)
+@dataclass
 class View:
     ranges: tuple
     start: int
     end: int
+    path: Path
+    marked_at: float = 0
+
+    @property
+    def active_revision(self):
+        if time.time() - self.marked_at < VIEW_IDLE_SECONDS:
+            return revision_directory(self.path)
 
 
-def _layout(html, platform):
+def _layout(html, platform, path):
     # Search from both ends so the first view can skip even very large windows.
     script = html.rfind(SCRIPT)
     if script < 0:
@@ -175,7 +185,7 @@ def _layout(html, platform):
     }
 """.encode(), (insert,len(html)))
     # Preserve the selected template's closing tag and the shared navigation.
-    return View(before+((begin,start),(end,limit),(tail,script),SUMMARY_RETURN,(script,hook),None,*suffix),start,end)
+    return View(before+((begin,start),(end,limit),(tail,script),SUMMARY_RETURN,(script,hook),None,*suffix),start,end,path)
 
 
 def _parts(html, view):
@@ -258,7 +268,7 @@ def _accepts_gzip(header):
     return False
 
 
-def online_view(store,path,request,headers):
+def online_view(store,path,request,headers,*,scope=None):
     params = request.query_params
     part = params.get('part')
     platform = params.get('app_platform','')
@@ -272,7 +282,7 @@ def online_view(store,path,request,headers):
         view = None
         if stamp[2]:
             with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as html:
-                view = store.online_layouts.get(token,lambda:_layout(html,platform))
+                view = store.online_layouts.get((scope,token),lambda:_layout(html,platform,path))
                 if part is not None and view:
                     parts = store.online_parts.get(token,lambda:_parts(html,view))
                     entry = parts.get(part)
@@ -284,6 +294,11 @@ def online_view(store,path,request,headers):
         if part is not None:
             raise WorkbenchError('not_found',404)
         return FileResponse(path,media_type='text/html',headers=headers)
+    # Keep the displayed revision between requests, without writing once per frame.
+    now = time.time()
+    if view.end > view.start and now - view.marked_at >= 60 and (revision := revision_directory(path)):
+        (revision / VIEW_MARKER).touch()
+        view.marked_at = now
     headers = dict(headers, Vary='Accept-Encoding')
     headers['Content-Security-Policy'] += "; frame-ancestors 'self'"
     compress = _accepts_gzip(request.headers.get('accept-encoding',''))

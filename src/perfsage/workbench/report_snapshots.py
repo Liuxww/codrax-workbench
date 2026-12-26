@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import time
 from threading import RLock
 
 from ..runtime_storage import namespace
@@ -24,6 +25,8 @@ read_guard = RLock()
 _request_paths = ContextVar('report_snapshot_paths', default=None)
 _readers = Counter()
 _revision_name = re.compile(r'r-[a-z0-9_]+')
+VIEW_MARKER = '.online-view'
+VIEW_IDLE_SECONDS = 30 * 60
 
 
 def snapshot_roots(store, project_id, storage):
@@ -142,6 +145,10 @@ def prune_snapshots(store, db, *, stopped=None):
         try:
             safe_target(path, boundary)
             if not path.name.startswith('gc-'):
+                # The Linux dispatcher and Web process do not share a Store.
+                marker = path / VIEW_MARKER
+                if marker.is_file() and time.time() - marker.stat().st_mtime < VIEW_IDLE_SECONDS:
+                    continue
                 with read_guard:
                     if path in _readers:
                         continue

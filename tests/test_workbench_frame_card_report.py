@@ -1,7 +1,10 @@
 """Online and downloaded reports consume final cards without legacy replay."""
+import base64
+import gzip
 import json
 from pathlib import Path
 import re
+import time
 
 import pytest
 
@@ -10,6 +13,75 @@ from test_workbench_artifacts import registered
 from perfsage.vnext.frame_card_records import SCHEMA
 from perfsage.vnext.result_store import write_result
 from perfsage.workbench.artifacts import publish_job
+from perfsage.workbench.report_snapshots import prune_snapshots
+from perfsage.workbench.storage import Store
+
+
+@pytest.mark.parametrize('prefix',['','https://viewer.example/open?trace='])
+def test_open_thumbnail_keeps_the_displayed_revision_during_publication(service,prefix,monkeypatch):
+    store,status=registered(service)
+    client=service[1]
+    source=Path(status['artifacts']['analysis.json'])
+    with store.db(write=True) as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES('trace-open-url-prefix',?)",(json.dumps(prefix),))
+
+    def publish(label,final=False):
+        card=dict(frame_key=label,app_name='app',test_scene_name='case',atom_scene_operation='op',
+                  target=dict(function_name='draw',frame_duration_ms=60),
+                  drawing_timeline=dict(series_id='op',positions=[1300000]),
+                  trace_evidence=dict(target=dict(label=label,detail='x'*6000)))
+        write_result(source,dict(frame_card_schema=SCHEMA,status='succeeded',
+            report_layout=dict(pages=['overview','frame'],has_baseline=False,metric_kind='jank'),
+            overview=dict(version_comparison=dict(target_frame_count=1,baseline_frame_count=0),
+                          operation_comparison=dict(status='available',rows=[])),
+            frame_page_overview=dict(target_frame_count=1),
+            drawing_series=dict(op=dict(target='1300000,60000,1;',baseline='1200000,5000;',
+                intervals=[dict(target=[[0,2000000,1,1,False]],baseline=[[0,2000000,1,0,False]])])),
+            findings=[dict(observation_id=label,side='target',frame_card=card)]))
+        assert publish_job(store,'job',status,attempt=1,progressive=True,
+                           outcome_status='completed' if final else None)
+
+    publish('preview')
+    with store.db() as db:
+        report,original=db.execute("SELECT id,path FROM artifacts WHERE name='report.html'").fetchone()
+    url='/api/workbench/v1/artifacts/'+report+'/online?viewer=compact'
+
+    def page(label):
+        response=client.get(url)
+        assert response.status_code==200
+        data=json.loads(re.search(r'const REPORT_DATA = (.*?);</script>',response.text,re.S)[1])
+        item=data['frame']['items'][0]
+        assert item['frame_key']==label and item['drawing_timeline']['series_id']=='op'
+        assert item['trace_evidence']['target']['_codrax_lazy_window']=='codrax-trace-window-0'
+        return re.search(r"const token='([a-f0-9]{64})'",response.text)[1]
+
+    first=page('preview')
+    publish('updated',final=True)
+    second=page('updated')
+    assert first!=second
+    # The dispatcher owns cleanup and has a different Store from the Web process.
+    dispatcher=Store(store.root)
+    with dispatcher.db() as db:
+        prune_snapshots(dispatcher,db)
+    assert Path(original).is_file()
+    for view,label in [(first,'preview'),(second,'updated')]:
+        response=client.get(url+'&view='+view+'&part=codrax-trace-window-0')
+        assert response.status_code==200,response.text
+        assert json.loads(gzip.decompress(base64.b64decode(response.content)))['label']==label
+    old=url+'&view='+first+'&part=codrax-trace-window-0'
+    assert client.get(old+'&app_platform=guest').status_code==409
+    assert client.get(old.replace(first,'a'*64)).status_code==409
+    with store.db(write=True) as db:
+        db.execute("UPDATE settings SET value=? WHERE key='trace-open-url-prefix'",(json.dumps('https://new/'),))
+    assert client.get(old).status_code==409
+    with store.db(write=True) as db:
+        db.execute("UPDATE settings SET value=? WHERE key='trace-open-url-prefix'",(json.dumps(prefix),))
+    later=time.time()+31*60
+    monkeypatch.setattr(time,'time',lambda:later)
+    with dispatcher.db() as db:
+        prune_snapshots(dispatcher,db)
+    assert not Path(original).parent.exists()
+    assert client.get(old).status_code==409
 
 
 @pytest.mark.parametrize('prefix',['','https://viewer.example/open?trace='])

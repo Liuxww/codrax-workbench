@@ -14,11 +14,13 @@ class ArtifactReadCache:
         self._results = OrderedDict()
         self._pending = {}
 
-    def get(self, key, compute, *, retain=True):
+    def get(self, key, compute=None, *, retain=True):
         with self._lock:
             if key in self._results:
                 self._results.move_to_end(key)
                 return self._results[key]
+            if compute is None:
+                return None
             pending = self._pending.get(key)
             if pending is None:
                 future = self._pending[key] = Future()
