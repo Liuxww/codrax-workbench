@@ -2084,6 +2084,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
     const viewTerms=new Map([['measure','测量'],['layout','布局'],['draw','绘制'],
       ['RV CreateView','创建 ViewHolder'],['RV OnBindView','绑定 ViewHolder']]);
 
+    const memberText=(members,side)=>members?.length?side+'成员 '+members.map(m=>
+      m.thread_name+'（TID '+m.thread_id+'） '+measured(m.impact_us)).join('、'):'';
     const supplyFamilies={ipa_limit:'限频',thermal_limit:'限频',other_limit:'限频',
       frequency_ramp:'提频慢',cluster:'供给不足',sustained_low:'供给不足',other_frequency:'供给不足',
       preempted:'CPU调度延迟',wake_queue:'CPU调度延迟',other_ready:'CPU调度延迟'};
@@ -2115,6 +2117,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
         return fn.load_parts.map(part=>{
           const keys=new Set(part.remaining_members||[part.name]);
           const child={...fn,...part,group_name:fn.name,raw_name:part.name,source_line:undefined,
+            member_contributions:part.member_contributions,baseline_member_contributions:part.baseline_member_contributions,
             count_delta_us:undefined,mean_delta_us:undefined,trace_points_us:undefined,
             target_trace_points_us:undefined,baseline_trace_points_us:undefined};
           for(const side of delta?['target_','baseline_']:['']){
@@ -2222,7 +2225,14 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
         const remaining=worker?{blocker:worker.impact_us}:{...ledger.breakdown_us.load};
         const local=worker?[]:direct;
         const binding=worker?{part:'blocker_load',worker}:{};
-        const describe=text=>[contextText,text].filter(Boolean).join('，');
+        const describe=text=>{
+          const work=traceBinding.workerFn||traceBinding.workerRemainder;
+          // The pool total covers every function. Use only the members charged to this row.
+          if(work?.member_contributions||work?.baseline_member_contributions)
+            return [memberText(work.member_contributions,delta?own:''),memberText(work.baseline_member_contributions,peer),
+              text].filter(Boolean).join('，');
+          return [contextText,text].filter(Boolean).join('，');
+        };
         for(const fn of functions){
           if(!delta&&fn.work_wrapper&&(ledger.sparse_work?.[fn.role]||ledger.load_remainders?.[fn.role]?.root_cause_id))continue;
           const us=delta?fn.delta_us:fn.load_us;
@@ -2399,9 +2409,11 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
           }
           if(contributor){
             const worker=contributor.thread_name||(workerRow?.thread_id!=null?'TID '+workerRow.thread_id:'');
-            // Bind evidence by the original identity even if two workers share a title.
+            // A member's saved cause cannot replace evidence for the whole group.
+            const pooled=contributor.members||contributor.baseline_members||contributor.business_grouped||
+              contributor.worker_key&&contributor.worker_key===contributor.display_thread_name;
             const rawRelation='被'+worker+'阻塞';
-            const related=contributor.business_grouped||contributor.worker_key&&contributor.worker_key===contributor.display_thread_name?[]:sources.filter(row=>isDependency(row)&&
+            const related=pooled?[]:sources.filter(row=>isDependency(row)&&
               (row.root_cause_thread_id==null||row.root_cause_thread_id===contributor.thread_id)&&
               row.root_cause.includes(rawRelation));
             const workerId=row=>row.root_cause_id?.replace(/^blocker_/,'');
@@ -2445,12 +2457,12 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
                 relationTitle=subject+relation+'，'+cause;
               }
             }
-            if(group==='d'&&!contributor.business_grouped)dependencyParent=sources.find(r=>r.root_cause_id?.startsWith('d_wakeup_dependency_')&&
+            if(group==='d'&&!pooled)dependencyParent=sources.find(r=>r.root_cause_id?.startsWith('d_wakeup_dependency_')&&
               r.thread_id===contributor.thread_id&&(!workerRow?.waiting_thread_id||r.waiting_thread_id===workerRow.waiting_thread_id))||dependencyParent;
             if(workerRow){
               // The mechanism total may also include other workers.
-              if(workerRow.members)facts.unshift(own+'成员 '+workerRow.members.map(m=>m.thread_name+'（TID '+m.thread_id+'） '+measured(m.impact_us)).join('、'));
-              if(workerRow.baseline_members)facts.push(peer+'成员 '+workerRow.baseline_members.map(m=>m.thread_name+'（TID '+m.thread_id+'） '+measured(m.impact_us)).join('、'));
+              if(workerRow.members)facts.unshift(memberText(workerRow.members,delta?own:''));
+              if(workerRow.baseline_members)facts.push(memberText(workerRow.baseline_members,peer));
               facts.unshift(delta?(loadRelation?(workerRow.members?'成员负载合计 ':'该线程负载合计 '):'')+comparisonText(workerRow):workerRow.members?(workerRow.worker_business||workerRow.worker_key)+'，共 '+workerRow.episodes+' 段':
                 (worker||'未知线程')+'（TID '+contributor.thread_id+'），累计自身贡献 '+measured(workerRow.exclusive_us)+'，共 '+workerRow.episodes+' 段');
             }else facts.unshift('本项贡献最大的是 '+(worker||'未知线程')+'（TID '+contributor.thread_id+'），累计 '+
@@ -2549,7 +2561,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
                   if(workerRow[key]?.length)evidenceFields[key]=workerRow[key];
                 }
               }
-              if(reason==='load')evidenceFields.load_worker=workerRow.thread_name||'阻塞线程';
+              if(reason==='load')evidenceFields.load_worker=(workerRow.members&&workerRow.display_thread_name)||workerRow.thread_name||'阻塞线程';
               if(!delta&&reason==='io_wait')evidenceFields.io_details??=[];
             }
             add(time,levels,details,false,dependency,dependencyParent,evidenceFields);
@@ -2876,6 +2888,26 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
     });
   }
 
+  // The operation ledger and the application view must use identical issue identities.
+  function frameIssueKey(row){
+    const {fn,lock,worker,part,workerFn,workerRemainder,role}=row.traceBinding||{};
+    const group=row.attribution_group;
+    if(fn)return ['load',fn.role,fn.name];
+    if(group==='load'&&role&&row.root_cause_id==='unknown_cpu_execution')return ['load',role,'unknown_cpu_execution'];
+    if(lock)return ['lock',lock.role,...lock.lock_group];
+    if(worker){
+      const identity=worker.single_worker_key??worker.worker_key??worker.thread_name;
+      const key=[group,worker.role,worker.process_name??null,identity,worker.part];
+      if(workerFn){
+        key.push(workerFn.name);
+        if(workerFn.path)key.push(workerFn.path);
+      }
+      else if(workerRemainder)key.push(workerRemainder.root_cause_id||'unassigned');
+      return key;
+    }
+    if(group==='supply'&&part)return [group,part];
+    if(group==='io')return [group];
+  }
   // END SHARED FRAME PROJECTION
   function frameRootStatistics(ids,cards,regression,side='target'){
     const groups=new Map();
@@ -2897,8 +2929,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
         const name=path.join('·')||category;
         if(!groups.has(category))groups.set(category,new Map());
         const group=groups.get(category);
-        if(!group.has(name))group.set(name,{name,total:0,target:0,baseline:0,frames:new Map()});
-        const issue=group.get(name);
+        const key=row.traceBinding?.worker?JSON.stringify([frameIssueKey(row),name]):name;
+        if(!group.has(key))group.set(key,{name,total:0,target:0,baseline:0,frames:new Map()});
+        const issue=group.get(key);
         if(row.impact_us==null){
           issue.total=null;
           issue.frames.set(id,null);
@@ -4359,12 +4392,14 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         rank:share.dataset.shareRank,row,selected,difference};
       const name=issue?.name||getFrameFirstConclusion(item);
       if(restore&&restore.name!==name)return false;
-      const impactSide=selected?(side==='target'?'baseline':'target'):side;
-      const scope=impactSide==='target'?targetItems:frame.baseline_items;
-      const impact=globalThis.PerfSageEvidenceSheet.impact(scope,item,name,impactSide,!issue,difference,card=>{
-        if(difference)return ['measured','new_frame'].includes(framePairAttribution(card)?.status)?displayedFrameRows(card):card.difference_results;
-        return frameAttributionRows(card.target)||card.target.analysis_results;
-      },causeClusterKey,frameComparisonKey);
+      const impactFor=selection=>{
+        const impactSide=selection?.selected?(side==='target'?'baseline':'target'):side;
+        const scope=impactSide==='target'?targetItems:frame.baseline_items;
+        return globalThis.PerfSageEvidenceSheet.impact(scope,item,selection?.name||getFrameFirstConclusion(item),impactSide,!selection,!!selection?.difference,card=>{
+          if(selection?.difference)return ['measured','new_frame'].includes(framePairAttribution(card)?.status)?displayedFrameRows(card):card.difference_results;
+          return frameAttributionRows(card.target)||card.target.analysis_results;
+        },causeClusterKey,frameComparisonKey);
+      };
       const options=baselineOptions(item,codraxBaseline(item,side));
       const matched=codraxBaseline(item,side)?options[0]?.detail?.baseline:
         item.baseline_match?.matched&&!item.baseline_match.reference_only?item.baseline:null;
@@ -4372,7 +4407,9 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const locator={name,button:[...card.querySelectorAll(shareSelector)].indexOf(share),candidate:candidateIndex(item)};
       const route={issue_index:items.indexOf(item),issue_key:item.frame_key,issue_side:side,
         section:document.querySelector('[data-app-platform][aria-pressed="true"]')?.dataset.appPlatform||'report'};
-      globalThis.PerfSageEvidenceSheet.open({item,frames,rows,issue,side,candidate:!!detail,comparison,impact,links,locator,route,restore,
+      globalThis.PerfSageEvidenceSheet.open({item,frames,rows,issue,side,candidate:!!detail,comparison,impact:impactFor(issue),impactFor,links,locator,route,restore,
+        differences:!detail&&comparison?.status==='measured'?(difference?source:displayedFrameRows(item)):null,
+        conclusions:issue?[]:globalThis.PerfSageEvidenceSheet.frameConclusions(card),
         context:card.querySelector('.context-line').textContent.trim(),versions:REPORT_DATA.overview?.version_comparison,
         load:()=>frameEvidence(item,detail)});
       return true;

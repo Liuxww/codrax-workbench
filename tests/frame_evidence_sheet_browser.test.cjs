@@ -96,8 +96,138 @@ async function main(){
     assert.equal(await panes.count(),1);
     assert.equal(await page.locator('[data-duration-diff]').count(),0);
     assert.equal(await pointers.count(),0);
+    await page.locator('[data-close]').click();
+    await page.evaluate(()=>{
+      const card=document.createElement('article');
+      const row=(name,text)=>`<div class="analysis-result-body">
+        <div class="analysis-result-root">${name}</div>
+        <div class="analysis-result-evidence">${text}</div></div>`;
+      const group=(label,rows)=>`<div class="analysis-result-group">
+        <div class="analysis-result-group-title">${label}</div>${rows}</div>`;
+      card.innerHTML=`<div class="frame-body"><div class="frame-analysis-columns">
+        <section class="frame-analysis-column">${group('目标帧根因',
+          row('测量高负载','影响时长 5.125 ms')+row('绘制高负载','影响时长 3 ms'))}</section>
+        <section class="frame-analysis-column">${group('基线帧根因',row('布局高负载','影响时长 4 ms'))}</section>
+        </div>${group('差异分析',row('测量负载增加','增加 1.125 ms'))}
+        <details>${group('预分析差异',row('原配对','旧结果'))}</details></div>`;
+      window.whole={...testInput,issue:null,conclusions:PerfSageEvidenceSheet.frameConclusions(card)};
+      return PerfSageEvidenceSheet.open(whole);
+    });
+    assert.equal(await page.locator('.handoff h2').innerText(),'目标帧根因 · 测量高负载');
+    assert.equal(await page.locator('.detail').innerText(),'影响时长 5.125 ms');
+    const groups=page.locator('.conclusions .group');
+    const titles=groups.locator('details summary');
+    assert.deepEqual(await groups.locator('.preview').allTextContents(),['测量高负载','布局高负载','测量负载增加']);
+    assert.deepEqual(await groups.locator('small').allTextContents(),['2 项','1 项','1 项']);
+    assert.equal(await titles.first().isVisible(),false);
+    assert.deepEqual(await titles.allTextContents(),['测量高负载','绘制高负载','布局高负载','测量负载增加']);
+    await groups.first().locator('strong').click();
+    assert.deepEqual(await groups.first().locator('details summary').allTextContents(),['测量高负载','绘制高负载']);
+    await titles.first().click();
+    assert.equal(await page.locator('.conclusions details[open] > p').innerText(),'影响时长 5.125 ms');
+    await titles.first().click();
+    await groups.last().locator('strong').click();
+    await titles.last().click();
+    assert.equal(await page.locator('.conclusions details[open] > p').innerText(),'增加 1.125 ms');
+    await page.locator('[data-message]').click();
+    const message=await page.locator('[data-url]').inputValue();
+    assert.match(message,/测量高负载.*5\.125 ms.*绘制高负载.*3 ms.*基线帧根因.*4 ms.*差异分析.*1\.125 ms/s);
+    assert.doesNotMatch(message,/旧结果/);
+    assert.equal(message.match(/测量高负载/g).length,1);
+    await page.locator('[data-edit]').click();
+    await page.locator('[data-peer]').uncheck();
+    assert.deepEqual(await titles.allTextContents(),['测量高负载','绘制高负载']);
+    await page.locator('[data-message]').click();
+    assert.doesNotMatch(await page.locator('[data-url]').inputValue(),/基线|差异分析|布局高负载/);
+    await page.locator('[data-close]').click();
+    await page.evaluate(()=>PerfSageEvidenceSheet.open({...whole,candidate:true,restore:{peer:true}}));
+    assert.deepEqual(await titles.allTextContents(),['测量高负载','绘制高负载','布局高负载']);
+    await page.locator('[data-close]').click();
+    await testHandoffFlow(page);
   }finally{
     await browser.close();
   }
+}
+
+async function testHandoffFlow(page){
+  await page.evaluate(async()=>{
+    const part='blocker_priority_inversion';
+    const evidence=await testInput.load();
+    const frames=structuredClone(testInput.frames);
+    const members=[[11420,11720],[11857]].map((ids,i)=>{
+      const w=evidence[i?'baseline':'target'],tid=Number(w.main_thread_key);
+      w.tracks[1].events[2].parent_event_id='frame';
+      const list=ids.map((thread_id,j)=>{
+        const start=2000+3000*j,end=start+(i?1000:j?2000:3000);
+        return {thread_id,thread_name:'Worker',waiting_thread_id:tid,incarnation:1,
+          intervals_us:[[start,end]],impact_us:end-start,wake_paths:[[start,end,[tid,thread_id,thread_id,thread_id+1]]]};
+      });
+      const states=w.tracks[0];
+      states.events=list.map(({thread_id,intervals_us:[[a,b]]})=>({id:'wait'+thread_id,name:'Sleep',
+        start_ms:(a-w.start_ns/1000)/1000,end_ms:(b-w.start_ns/1000)/1000}));
+      w.tracks.push(...list.map(({thread_id,thread_name})=>({kind:'state',thread_id,thread_name,thread_key:String(thread_id),
+        events:[{id:'ready'+thread_id,name:'Runnable',start_ms:0,end_ms:7}]})));
+      w.relations=list.map(({thread_id},j)=>({id:'wake'+thread_id,kind:'wakeup',source_id:w.source_id,
+        source_thread:String(thread_id),target_thread:String(tid),source_lines:[thread_id,thread_id+1],
+        source_event_id:'ready'+thread_id,target_event_id:'wait'+thread_id,
+        source_ms:states.events[j].end_ms,target_ms:states.events[j].end_ms}));
+      frames[i].vsync_id=i?3436:3556;
+      Object.assign(frames[i].frame_attribution,{entry_blockers:{sleep:list},
+        ready_ranges_us:list.map(m=>['sleep','priority_inversion',m.thread_id,...m.intervals_us[0]])});
+      return list;
+    });
+    const pool={...members[0][0],part,worker_key:'Worker',role:'main',waiter:'UI',members:members[0],
+      baseline_members:members[1],impact_us:4000,target_us:5000,baseline_us:1000};
+    const wait={root_cause:'UI被Worker阻塞，优先级反转影响时长增加',attribution_group:'sleep',impact_us:4000,
+      evidence:'影响时长 +4.000 ms',traceBinding:{worker:pool,part},
+      comparison_tables:[{rows:[{metric:'优先级反转',unit:'ms',target:5,baseline:1,delta:4}]}]};
+    const measure={...testInput.issue.row,attribution_group:'load',root_cause:'测量负载增加',impact_us:1125,
+      evidence:'影响时长 +1.125 ms'};
+    window.handoffInput={...testInput,frames,issue:null,comparison:{status:'measured',duration_us:5000},
+      locator:{name:'测量高负载',button:0,candidate:0},route:{issue_index:0,issue_side:'target'},
+      rows:testInput.rows.map(([r])=>[{...r,impact_us:4000,evidence:'影响时长 4.000 ms'}]),
+      differences:[wait,measure,{...wait,root_cause:'已改善项',impact_us:-1000},{...wait,root_cause:'持平项',impact_us:0}],
+      impactFor:()=>testInput.impact,load:async()=>evidence};
+    await PerfSageEvidenceSheet.open(handoffInput);
+  });
+  const summary=page.locator('[data-summary-issue]');
+  assert.equal(await summary.count(),2);
+  await summary.first().click();
+  const problems=page.locator('[data-issue-row]');
+  assert.equal(await problems.count(),2);
+  assert.equal(await problems.first().getAttribute('aria-pressed'),'true');
+  for(const side of [0,1]){
+    await page.locator('[data-view="'+side+'"]').click();
+    assert.equal(await problems.count(),1);
+    assert.match(await problems.first().innerText(),/测量高负载/);
+  }
+  await page.locator('[data-view="diff"]').click();
+  await page.locator('[data-member-side="0"][data-tid="11420"]').click();
+  const visibleWorker=page.locator('[data-spot][data-frame-trace-thread="11420"]');
+  assert.ok(await visibleWorker.count());
+  assert.equal(await page.locator('[data-spot][data-frame-trace-thread="11720"]').count(),0);
+  assert.ok(await page.locator('[data-spot][data-frame-trace-thread="11857"]').count());
+  await page.locator('[data-link]').click();
+  const url=new URL(await page.locator('[data-url]').inputValue());
+  const restore=JSON.parse(new URLSearchParams(url.hash.slice(1)).get('sheet'));
+  await page.locator('[data-close]').click();
+  await page.evaluate(restore=>PerfSageEvidenceSheet.open({...handoffInput,restore}),restore);
+  assert.ok(await visibleWorker.count());
+  assert.equal(await page.locator('[data-spot][data-frame-trace-thread="11720"]').count(),0);
+  await page.locator('[data-view="analysis"]').click();
+  await problems.nth(1).click();
+  assert.equal(await problems.nth(1).getAttribute('aria-pressed'),'true');
+  await page.locator('[data-view="trace"]').first().click();
+  assert.equal(await page.locator('path[marker-end]').count(),0);
+  assert.ok(await page.locator('[data-frame-trace-evidence-range="second"]').count());
+  await page.locator('[data-frame-trace-event="second"] rect').first().dispatchEvent('click');
+  assert.match(await page.locator('.sheet-browser .path').innerText(),/traversal.*measure/);
+  await page.locator('[data-view="summary"]').click();
+  assert.equal(await summary.count(),2);
+  await page.locator('[data-close]').click();
+  await page.evaluate(()=>PerfSageEvidenceSheet.open({...handoffInput,candidate:true}));
+  assert.equal(await page.locator('[data-view="diff"]').count(),0);
+  assert.equal(await summary.filter({hasText:'优先级反转'}).count(),0);
+  assert.equal(await page.locator('[data-member-side="1"]').count(),0);
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

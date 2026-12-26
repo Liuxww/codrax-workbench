@@ -1,4 +1,5 @@
 #include "unit_supplementary_explanations.h"
+#include "unit_grouping.h"
 #include "frame_image_evidence.h"
 #include "unit_reduction_inputs.h"
 #include "aosp_markers.h"
@@ -142,31 +143,6 @@ bool allowed(const V &finding) {
     if (id.integer(-1) == integer(finding, "thread_id", -2))
       return true;
   return false;
-}
-std::string normalized_thread(std::string name) {
-  const auto a = name.find_first_not_of(" \t\r\n"),
-             b = name.find_last_not_of(" \t\r\n");
-  if (a == std::string::npos)
-    return {};
-  name = name.substr(a, b - a + 1);
-  static const std::vector<std::pair<std::regex, std::string>> aliases{
-      {std::regex(R"(^binder:[^_:\s]+_[0-9a-f]+$)", std::regex::icase),
-       "binder"},
-      {std::regex(R"(^hwbinder:[^_:\s]+_[0-9a-f]+$)", std::regex::icase),
-       "HwBinder"},
-      {std::regex(R"(^OS_IPC_\d+_\d+$)", std::regex::icase), "OS_IPC"},
-      {std::regex(R"(^OS_FFRT_\d+_\d+$)", std::regex::icase), "OS_FFRT"}};
-  for (const auto &alias : aliases)
-    if (std::regex_match(name, alias.first))
-      return alias.second;
-  static const std::regex worker(
-      R"(^(?:(CompThread|PresentFence)_[0-9]+|(DDGRTask)__[0-9]+|(dh-irq-bind|udk-irq|tppmgr-idle|keva)-[0-9]+|(#tp-(?:default|io|scheduled))-[0-9]+|(#pty-(?:wqp|twqp))-[0-9]+-t|(ledThreadPool)-[0-9]+|(#pool)-[0-9]+-thread)$)");
-  std::smatch match;
-  if (std::regex_match(name, match, worker))
-    for (std::size_t i = 1; i < match.size(); ++i)
-      if (match[i].matched)
-        return match[i].str();
-  return name;
 }
 std::string platform(const V &finding) {
   const auto &scope = f(finding, "scope");
@@ -1047,7 +1023,7 @@ std::vector<Candidate> candidates(const V &finding, bool blockers = true,
                   {"thread_id", f(blocker, "thread_id")},
                   {"start_ns", f(finding, "start_ns")},
                   {"end_ns", f(finding, "end_ns")}};
-      auto name = normalized_thread(text(blocker, "thread_name"));
+      auto name = grouping::blocker_thread(text(blocker, "thread_name"));
       if (name.empty())
         name = "阻塞线程";
       auto measured=candidates(child,false,false,&functions);
@@ -1618,7 +1594,7 @@ A sparse_causes(const V &finding, const V &policy, const ControlView &control) {
       if (output[0]) {
         const V *selected =
             output[1] >= 0 ? &rows(loads).at(std::size_t(output[1])) : nullptr;
-        auto name = normalized_thread(text(top, "thread_name"));
+        auto name = grouping::blocker_thread(text(top, "thread_name"));
         if (name.empty())
           name = "阻塞线程";
         const auto spans = intervals(f(top, "intervals"));

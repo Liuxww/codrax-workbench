@@ -2014,17 +2014,29 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
             track["kind"]="state";track["events"]=std::move(states);tracks.push_back(std::move(track));
         }
     };
-    for(std::size_t part=0;part<participants.size();++part) {
-        check_cancel(control);const auto& local=participants[part].first;
-        const auto& evidence=*participants[part].second;
-        const auto key=std::to_string(local.tid);
-        const auto* recorded_name=store.thread_name(local.tid);
+    // The grouped function total has no single call stack. Only follow
+    // member-local call indices on threads admitted by the existing graph.
+    std::map<I,std::vector<const Value*>> worker_calls;
+    if(ledger)for(const char* group:{"sleep","d"}) {
+        const auto collect=[&](const Value& worker) {
+            const I tid=worker.at("thread_id").integer();
+            if(!visible.count(tid)||base_threads.count(tid))return;
+            for(const auto& fn:value_array(member(worker,"functions")))worker_calls[tid].push_back(&fn);
+        };
+        for(const auto& row:value_array(member(member(*ledger,"wait_rows"),group))) {
+            if(row.at("part").text()!="blocker_load")continue;
+            const auto& members=value_array(member(row,"members"));
+            if(members.empty())collect(row);
+            else for(const auto& worker:members)collect(worker);
+        }
+    }
+    const auto slice_track=[&](I tid,const Value& raw,const ScopeEvidence* evidence) {
+        const auto key=std::to_string(tid);
+        const auto* recorded_name=store.thread_name(tid);
         const auto name=recorded_name?*recorded_name:key;
-        const auto& raw=native_tracks[part];
         const bool bounded_preview=content_seeds||value_text(raw.at("thread_role"))=="rs_render";
         if(bounded_preview)truncated|=value_bool(member(raw,"calls_truncated"))||value_bool(member(raw,"states_truncated"))||value_bool(member(raw,"ancestor_gap"));
-        state_track(raw,local.tid,I(value_array(raw.at("states")).size()));
-        const auto& functions=store.function_rows(local.tid);
+        const auto& functions=store.function_rows(tid);
         std::set<I> candidates;
         const auto include_call=[&](I call) {
             if(call<0||std::size_t(call)>=functions.size())return;
@@ -2034,13 +2046,13 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         };
         if(!raw.at("_calls").null()) {
             for(const auto& id:raw.at("_calls").items())include_call(id.integer());
-        } else if(evidence.source_calls.data&&evidence.source_calls.size%2==0) {
-            for(std::size_t index=1;index<evidence.source_calls.size;index+=2)
-                include_call(evidence.source_calls.data[index]);
+        } else if(evidence&&evidence->source_calls.data&&evidence->source_calls.size%2==0) {
+            for(std::size_t index=1;index<evidence->source_calls.size;index+=2)
+                include_call(evidence->source_calls.data[index]);
         }
         std::set<I> pinned;bool pinned_gap=false;
         if(evidence_calls) {
-            const auto found=evidence_calls->find(local.tid);
+            const auto found=evidence_calls->find(tid);
             if(found!=evidence_calls->end())for(const I index:found->second)
                 if(index>=0&&std::size_t(index)<functions.size()) {
                     const auto& fn=functions[std::size_t(index)];
@@ -2048,7 +2060,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 }
         }
         if(content_seeds) {
-            const auto found=content_seeds->calls_by_thread.find(local.tid);
+            const auto found=content_seeds->calls_by_thread.find(tid);
             if(found!=content_seeds->calls_by_thread.end())for(const I seed:found->second) {
                 I index=seed;std::set<I> seen;
                 while(index>=0&&std::size_t(index)<functions.size()&&seen.insert(index).second) {
@@ -2064,9 +2076,8 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         // The bounded RS context may already have dropped a contributing call.
         // Reuse the ledger's own Store positions and retain the same stack budget.
         std::set<I> representatives,contributors;
-        if(ledger&&!complete_render)for(const auto& fn:value_array(member(*ledger,"functions"))) {
-            if(fn.at("thread_id").integer()!=local.tid||value_bool(member(fn,"frame_entry"))||
-               fn.at("load_us").integer()<ledger->at("impact_threshold_us").integer())continue;
+        const auto include_contributor=[&](const Value& fn) {
+            check_cancel(control);
             I longest=0,representative=-1;
             const auto& calls=fn.at("execution_call_indices").items();
             const auto& ranges=fn.at("execution_windows_us").items();
@@ -2081,7 +2092,19 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                     if(!candidates.count(i))break;
                 }
             }
-            if(representative>=0)representatives.insert(representative);
+            if(representative>=0&&fn.at("load_us").integer()>=ledger->at("impact_threshold_us").integer())
+                representatives.insert(representative);
+        };
+        if(ledger&&!complete_render) {
+            if(const auto found=worker_calls.find(tid);found!=worker_calls.end()) {
+                // A peer can fall below the individual threshold while its
+                // group still qualifies in the single or paired panel.
+                for(const auto* fn:found->second)include_contributor(*fn);
+            } else for(const auto& fn:value_array(member(*ledger,"functions"))) {
+                if(fn.at("thread_id").integer()!=tid||value_bool(member(fn,"frame_entry"))||
+                   fn.at("load_us").integer()<ledger->at("impact_threshold_us").integer())continue;
+                include_contributor(fn);
+            }
         }
         observed+=I(candidates.size());
         const bool limit=!complete_render&&candidates.size()>80;
@@ -2115,7 +2138,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
         const bool sql=value_text(store.metadata.at("source_ref_kind"))=="sqlite_row_id";
         const auto event_id=[&](I index) {
             const auto identity=sql?functions[std::size_t(index)].line:index;
-            return std::string("function:")+(local.tid==scope.tid?"":key+":")+std::to_string(identity);
+            return std::string("function:")+(tid==scope.tid?"":key+":")+std::to_string(identity);
         };
         Array slices;slices.reserve(selected.size());
         for(const auto index:selected) {
@@ -2142,7 +2165,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 if(!sql)event["source_row_id"]=Value();
                 event["closed"]=fn.closed;
                 event["original_parent_call_index"]=fn.parent>=0?Value(fn.parent):Value();
-                if(content_seeds&&pinned.count(index))content_marks.emplace_back(Object{{"id",id},{"thread_id",local.tid},
+                if(content_seeds&&pinned.count(index))content_marks.emplace_back(Object{{"id",id},{"thread_id",tid},
                     {"refkind",event.at("refkind")},{"purpose","content_submission_observation"}});
             }
         }
@@ -2152,7 +2175,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 return value_int(a.at("start_ns"),0)<value_int(b.at("start_ns"),0);
             });
             Value track=Object{{"thread_key",key},{"thread_name",name},{"kind","slice"},
-                {"thread_id",local.tid},{"thread_role",raw.at("thread_role")}};
+                {"thread_id",tid},{"thread_role",raw.at("thread_role")}};
             track["events"]=std::move(slices);
             if(bounded_preview) {
                 track["call_budget"]=value_text(raw.at("thread_role"))=="render"?Value():Value(80);track["pinned_call_count"]=I(pinned.size());
@@ -2161,12 +2184,18 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 track["selection_policy"]="recorded_content_calls_and_ancestors_then_bounded_context";
             }
             tracks.push_back(std::move(track));
-            visible.insert(local.tid);
         }
+    };
+    for(std::size_t part=0;part<participants.size();++part) {
+        check_cancel(control);
+        const auto tid=participants[part].first.tid;
+        const auto& raw=native_tracks[part];
+        state_track(raw,tid,I(value_array(raw.at("states")).size()));
+        slice_track(tid,raw,participants[part].second.get());
     }
     // Add only endpoints of the already-selected scoped relations. Read the
     // immutable scheduler index in this same display window, not the whole Trace.
-    facts::reserve_value_append(tracks,visible.size()-base_threads.size());
+    facts::reserve_value_append(tracks,visible.size()-base_threads.size()+worker_calls.size());
     for(const I tid:visible)if(!base_threads.count(tid)) {
         check_cancel(control);const auto& rows=store.state_rows(tid);
         const auto first=std::lower_bound(rows.begin(),rows.end(),scope.start_ns,
@@ -2224,6 +2253,7 @@ Value frame_preview(const facts::Store& store,const ScopeDescriptor& scope,const
                 {"complete",known==requested}}}};
         raw["states"]=std::move(states);
         state_track(raw,tid,count);
+        if(worker_calls.count(tid))slice_track(tid,raw,nullptr);
     }
     unavailable_relations+=value_int(member(dependency_graph,"excluded_relation_count"),0)+
         value_int(member(dependency_graph,"unavailable_path_count"),0);
@@ -4577,6 +4607,11 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
                 auto& blocker=blockers.emplace_back(Object{});
                 for(const auto* key:{"thread_id","thread_name","contribution_ns","segment_contributions"})
                     finding_projection::copy_present(blocker,row,key);
+                if(const auto* pid=store->process_id(value_int(member(row,"thread_id"),-1)))
+                    if(const auto* name=store->thread_name(*pid);name&&!name->empty()) {
+                        blocker["process_id"]=*pid;
+                        blocker["process_name"]=*name;
+                    }
                 const bool is_top=value_int(member(row,"thread_id"),-1)==value_int(member(top,"thread_id"),-2);
                 const auto& result=member(is_top?top:row,"result");
                 blocker["result"]=Value::object();

@@ -564,11 +564,23 @@ std::string canonical_thread(const std::string& value) {
         {std::regex(R"(^OS_FFRT_\d+_\d+$)",std::regex::icase),"OS_FFRT"},
         {std::regex(R"(^(CompThread|PresentFence)_\d+$)"),"$1"},{std::regex(R"(^(DDGRTask)__\d+$)"),"$1"},
         {std::regex(R"(^(dh-irq-bind|udk-irq|tppmgr-idle|keva)-\d+$)"),"$1"},
-        {std::regex(R"(^(#tp-(?:default|io|scheduled))-\d+$)"),"$1"},
+        {std::regex(R"(^(#tp-(?:default|io|scheduled|fixed))-\d+$)"),"$1"},
         {std::regex(R"(^(#pty-(?:wqp|twqp))-\d+-t$)"),"$1"},
         {std::regex(R"(^(ledThreadPool)-\d+$)"),"$1"},{std::regex(R"(^(#pool)-\d+-thread$)"),"$1"}}};
     for(const auto& rule:rules)if(std::regex_match(name,rule.first))return std::regex_replace(name,rule.first,rule.second);
     return name;
+}
+std::string blocker_thread(const std::string& value) {
+    const auto name=trim(value);
+    const auto family=canonical_thread(name);
+    // DNS numbers identify the network and application. Keep the established
+    // identities for Binder, FFRT, IPC and other platform-specific names.
+    if(family!=name||name.rfind("Dns_",0)==0)return family;
+    const auto last=name.find_last_not_of("0123456789");
+    if(last==std::string::npos||last+1==name.size())return name;
+    // Only the final worker ordinal is volatile, e.g. pool-1-thread-2.
+    const auto end=name.find_last_not_of("-_# ",last);
+    return end==std::string::npos?name:name.substr(0,end+1);
 }
 namespace {
 V signature_at(const V& hypothesis,std::size_t depth) {
@@ -579,7 +591,7 @@ V signature_at(const V& hypothesis,std::size_t depth) {
         field(hypothesis,"thread_name"),field(hypothesis,"resource_name"),
         field(hypothesis,"phase_name"),field(hypothesis,"function")};
     if(mechanism=="sleep_dependency") {const auto& detail=field(hypothesis,"sleep_detail");const auto nested=signature_at(field(detail,"root_cause"),depth+1);
-        if(nested.null())return V();return A{mechanism,cause_identity::function_key(cause_identity::subject_name(detail)),canonical_thread(str(detail,"blocker_thread_name")),nested};}
+        if(nested.null())return V();return A{mechanism,cause_identity::function_key(cause_identity::subject_name(detail)),blocker_thread(str(detail,"blocker_thread_name")),nested};}
     if(mechanism=="function_load") {auto name=str(hypothesis,"function");if(name.empty())name=str(field(hypothesis,"function_detail"),"name");name=cause_identity::function_key(name);return name.empty()?V():V(A{mechanism,name});}
     if(mechanism=="lock_contention") {const auto caller=canonical_caller(str(field(hypothesis,"wait_detail"),"caller"));return caller.empty()?V():V(A{mechanism,caller});}
     if(mechanism=="io_blocking") {const auto& detail=field(hypothesis,"io_detail");const auto thread=canonical_thread(str(detail,"thread_name")),file=str(detail,"file");return thread.empty()&&file.empty()?V():V(A{mechanism,thread,file});}
@@ -792,7 +804,7 @@ V frame_subject(const V& cause,const std::string& kind) {
            !truthy(get(io,"estimated")))return O{{"file",file},{"file_identity_kind",type}};
     } else if(kind=="sleep_dependency") {
         const auto& sleep=field(cause,"sleep_detail");
-        const auto blocker=canonical_thread(str(sleep,"blocker_thread_name"));
+        const auto blocker=blocker_thread(str(sleep,"blocker_thread_name"));
         const auto& root=field(sleep,"root_cause");
         const auto signature=concrete_signature(root);
         if(!blocker.empty()&&!signature.null()&&cause_identity::supported_root(root).root)

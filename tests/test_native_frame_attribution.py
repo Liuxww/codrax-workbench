@@ -866,16 +866,20 @@ def test_nested_specialties_own_only_exclusive_running(tmp_path, platform):
     info = frame_information({}, finding=frame)
     ledger = info["frame_attribution"]
     special = {r["specialty"]: r for r in ledger["functions"] if "specialty" in r}
-    assert special["image_decode"]["load_us"] == 20000
-    assert special["image_decode"]["exclusive_leaves_us"]["memcpy"] == 18000
+    assert special["image_decode"]["load_us"] == 2000
+    assert special["image_decode"]["exclusive_leaves_us"] == {"decodeImage": 2000}
     assert special["json_parse"]["load_us"] == 10000
-    assert not any(r["name"] == "memcpy" for r in ledger["functions"])
+    copy, = [r for r in ledger["functions"] if r["name"] == "memcpy"]
+    assert copy["running_us"] == copy["load_us"] == 18000
+    assert copy["calls"] == 1 and copy["execution_windows_us"] == [[1003000, 1007000], [1017000, 1031000]]
     changes = info["frame_attribution_difference"]["function_changes"]
-    assert next(r for r in changes if r.get("specialty") == "image_decode")["delta_us"] == 12000
+    assert next(r for r in changes if r.get("specialty") == "image_decode")["delta_us"] == -6000
+    assert next(r for r in changes if r["name"] == "memcpy")["delta_us"] == 18000
 
 
 @pytest.mark.parametrize("platform", ["aosp", "guest", "harmony"])
-def test_linked_markers_charge_only_owned_work(tmp_path, platform):
+@pytest.mark.parametrize("with_child", [False, True])
+def test_linked_markers_charge_only_owned_work(tmp_path, platform, with_child):
     from test_native_frame_difference import trace, _native
     common = dict(platform=platform, frequency=[(.9, 2000), (1.12, 2000)])
     t, b = tmp_path / "target.ftrace", tmp_path / "baseline.ftrace"
@@ -886,6 +890,8 @@ def test_linked_markers_charge_only_owned_work(tmp_path, platform):
     else:
         markers = [(1.001, 1.002, "requestLayout"), (1.041, 1.045, "AppImage:Updating")]
         root, point, jit = "android_repeated_traversal", "performTraversals", "JIT compiling f (kind=osr) from dex"
+    if with_child:
+        markers.append((1.021, 1.024, "ChildTask"))
     trace(t, **common, duration=.08, work=markers+[(1.005, 1.035, point),
           (1.010, 1.020, "JSON.parse"), (1.050, 1.060, jit)])
     trace(b, **common, duration=.032, work=[(1.005, 1.025, point)])
@@ -893,20 +899,22 @@ def test_linked_markers_charge_only_owned_work(tmp_path, platform):
     frame = next(r for r in result["findings"] if r["side"] == "target" and r["metric_kind"] == "jank")
     ledger = frame["frame_attribution"]
     groups = {r.get("specialty"): r for r in ledger["functions"]}
-    assert groups[root]["condition_evidence"] and groups[root]["load_us"] == 20000
+    expected = 17000 if with_child else 20000
+    assert groups[root]["condition_evidence"] and groups[root]["load_us"] == expected
+    if with_child:
+        assert next(r for r in ledger["functions"] if r["name"] == "ChildTask")["load_us"] == 3000
     assert groups["json_parse"]["load_us"] == groups["jit_compile"]["load_us"] == 10000
     assert ("harmony_animation" if platform == "harmony" else "art_app_image_update_cpu") in groups
     assert sum(ledger["totals_us"].values()) == ledger["duration_us"]
     change = next(r for r in frame["frame_attribution_difference"]["function_changes"] if r.get("specialty") == root)
     assert change["target_condition_evidence"] == groups[root]["condition_evidence"]
     if platform == "harmony":
-        # Both frames execute FlushLayoutTask for 20 ms. Only the target has
-        # the dirty-node sequence, which is evidence and adds no CPU cost.
-        assert change["target_us"] == change["baseline_us"] == 20000
-        assert change["delta_us"] == 0 and "load_parts" not in change
+        # The dirty-node sequence supplies evidence only. Only child execution changes self time.
+        assert change["target_us"] == expected and change["baseline_us"] == 20000
+        assert change["delta_us"] == expected - 20000 and "load_parts" not in change
         assert "baseline_condition_evidence" not in change
     else:
-        assert change["delta_us"] == 20000
+        assert change["delta_us"] == expected
 
 
 @pytest.mark.parametrize("platform", ["aosp", "guest", "harmony"])

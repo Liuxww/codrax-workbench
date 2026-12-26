@@ -67,10 +67,10 @@ struct WorkerBusiness {
     std::string id,title;
     I local=0;
     bool grouped=false;
+    enum Kind { Role, Numbered, Exact } kind=Role;
 };
 WorkerBusiness worker_business(const std::string& name) {
-    // Only dedicated roles have stable semantics. Strip worker ordinals
-    // on the allowlist, not numeric network, display or device identities.
+    // A dedicated business role takes precedence over a numbered worker pool.
     auto end=name.find_last_not_of("0123456789");
     if(end==std::string::npos)return {};
     if(end+1<name.size()&&(name[end]=='-'||name[end]=='_'||name[end]=='#'||name[end]==' '))--end;
@@ -103,7 +103,10 @@ WorkerBusiness worker_business(const std::string& name) {
     if(role=="package-parsing-thread")return {"package_parse","包解析线程"};
     if(role=="SharedPreferences"||role=="SharedPreferenc")return {"preferences","偏好存储线程"};
     if(role=="glide-disk-cache-thread")return {"image_cache","图片缓存线程"};
-    return {};
+    const auto family=grouping::blocker_thread(name);
+    if(family.empty()||family=="binder"||family=="HwBinder"||family=="OS_IPC"||family=="OS_FFRT")
+        return {};
+    return {family,{},0,false,family==name?WorkerBusiness::Exact:WorkerBusiness::Numbered};
 }
 struct Worker {
     WorkerBusiness business;
@@ -1012,12 +1015,15 @@ std::string execution_point(std::string_view raw) {
 // One identity per name code, reused across all invocations and scheduler cuts.
 struct LoadIdentity {
     std::string key,family,title,component;
+    bool shader_step=false;
     explicit LoadIdentity(const std::string& raw):key(analysis::function_load_key(raw)) {
         if((key=="lcom"||key=="lx")&&raw.find('/')!=raw.npos) {family=title=key;return;}
         // A descriptor ends in ';'. Paths like Load/Item101 are numeric variants.
         if(raw.size()>2&&raw.front()=='L'&&raw.back()==';'&&raw.find('/')!=raw.npos){key=raw;return;}
         if(raw=="GLES2"||raw=="GLES3"){key=raw;return;}
         const auto name=hitrace_name(raw);
+        shader_step=name=="cache_hit"||name=="cache_miss"||name=="driver_compile_shader"||
+                    name=="driver_link_program"||name=="glLinkProgram";
         switch(analysis::running_api_family(name)) {
             case 1:family="media_codec";title="音视频编解码";break;
             case 2:family="graphics_api_work";title="图形接口";break;
@@ -1037,6 +1043,10 @@ struct LoadIdentity {
 // separate rank. The rest form one signed residual, never a second parent.
 void rank_load_members(Value& row,const Value& target,const Value& baseline,I threshold,bool paired) {
     const auto family=row.at("load_family").text();
+    if(family=="shader_compile"||family=="shader_cache_cpu") {
+        row["load_label"]=row.at("family_title");
+        return;
+    }
     if(family.empty()||family=="lcom"||family=="lx")return;
     using Pair=std::pair<const Value*,const Value*>;
     std::map<std::string,Pair> members;
@@ -1161,22 +1171,25 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
             if(raw>0) {
                 if(control.cancelled&&*control.cancelled)throw std::runtime_error("execution attribution cancelled");
                 const I us=raw/1000-(I(right.saved/1000)-I(left.saved/1000));
-                // Charge the leaf only once, to its nearest enclosing execution
-                // marker. Wait-only markers cannot absorb CPU work.
-                I owner=*active.rbegin();
-                const FrameWorkTag* tag=nullptr;
-                for(auto it=active.rbegin();it!=active.rend();++it) {
-                    const auto specific=p.invocation.find(*it);
-                    if(specific!=p.invocation.end()){
-                        if(!specific->second.id.empty()){owner=*it;tag=&specific->second;}
-                        break;
-                    }
-                    const auto& candidate=p.tags.at(ev.calls.data[9*(*it)+6]);
-                    if(candidate.id.empty()||candidate.wait)continue;
-                    owner=*it;tag=&candidate;break;
-                }
+                // The deepest active call owns this Running fragment. Apply
+                // specialty and family grouping only to that call's own work.
+                const I owner=*active.rbegin();
                 const auto id=index(owner);
                 const auto& fn=source.at(id);
+                const auto& identity=identities.try_emplace(ev.calls.data[9*owner+6],fn.name()).first->second;
+                const FrameWorkTag* tag=nullptr;
+                // Cache/driver steps are shader work only inside a shader scope.
+                // Keep the actual leaf's call index, exclusive time and source.
+                for(auto it=active.rbegin();it!=active.rend();++it) {
+                    const auto specific=p.invocation.find(*it);
+                    const auto& marker=specific!=p.invocation.end()?specific->second:p.tags.at(ev.calls.data[9*(*it)+6]);
+                    if(!marker.id.empty()) {
+                        if(!marker.wait&&(*it==owner||marker.id=="shader_compile"||marker.id=="shader_cache_cpu"))
+                            tag=&marker;
+                        break;
+                    }
+                    if(!identity.shader_step||specific!=p.invocation.end())break;
+                }
                 // The work kernel excludes frame and transport wrappers (kind 2).
                 // Preserve their paths for paired comparisons and named specialties.
                 const bool wrapper=!tag&&ev.calls.data[9*owner+7]==2;
@@ -1196,13 +1209,14 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 if(stage.empty())stage="other";
                 if(tag)stage=tag->id;
                 stages[stage]+=us;
-                const auto& identity=identities.try_emplace(ev.calls.data[9*owner+6],fn.name()).first->second;
                 std::string family,title,member=fn.name(),label;
                 if(!tag&&!wrapper) {
                     family=identity.family;title=identity.title;
                 } else if(tag) {
                     const auto& id=tag->id;
-                    if(id=="texture_upload"||id=="image_decode"){
+                    if(id=="shader_compile"||id=="shader_cache_cpu"){
+                        family=id;title=id=="shader_compile"?"Shader编译":tag->title;
+                    } else if(id=="texture_upload"||id=="image_decode"){
                         family=id;title=id=="texture_upload"?"纹理上传":"图片解码";
                     } else if(id=="oh_ui_build_execution"||id=="harmony_custom_build"||
                             (id=="harmony_lazy_build"&&hitrace_name(fn.name()).rfind("Builder:BuildLazyItem",0)==0)){
@@ -1242,7 +1256,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 if(!g.line&&!tag)g.entry=p.frame_entries.count(ev.calls.data[9*owner+6])!=0;
                 if(!g.line){g.line=fn.line;g.original=fn.name();g.example_path=path;if(tag)g.tag=*tag;}
                 else if(g.original!=fn.name())g.variants=true;
-                if(tag)g.leaves[semantic_name(source.at(index(*active.rbegin())).name())]+=us;
+                if(tag)g.leaves[semantic_name(fn.name())]+=us;
                 if(tag&&tag->id=="oh_rs_draw_execution")g.draws.add(fn,raw/1000);
                 if(tag||!family.empty())g.points[execution_point(fn.name())]+=us;
                 if(tag&&tag->id=="oh_rs_transaction_handling")g.transactions.insert(std::string(hitrace_name(fn.name())));
@@ -1423,31 +1437,22 @@ void pool_work(Value& pool,I threshold) {
     pool["work_covered_ns"]=balance.covered;
 }
 
-// Resolve display identities after accounting. The grouping key never
-// contains the representative's name, TID or function selection.
-void business_representatives(Value& row,const Value& target,const Value* baseline,bool paired) {
-    if(!flag(get(target,"business_grouped"))&&!(baseline&&flag(get(*baseline,"business_grouped"))))return;
-    row["business_grouped"]=true;
-    const auto workers=[](const Value& side) {
+// Reuse each issue's share for both the member list and the business
+// representative. The relationship total is not a function contribution.
+void worker_issue_details(Value& row,const Value* target,const Value* baseline,bool paired) {
+    const bool business=target&&(flag(get(*target,"business_grouped"))||
+                                   (baseline&&flag(get(*baseline,"business_grouped"))));
+    const bool pooled=row.at("part").text()=="blocker_load"&&
+        (!get(row,"members").null()||!get(row,"baseline_members").null());
+    if(!business&&!pooled)return;
+    if(business)row["business_grouped"]=true;
+    const auto workers=[](const Value* side) {
         std::vector<const Value*> result;
-        for(const auto& m:rows(get(side,"members")))result.push_back(&m);
-        if(result.empty())result.push_back(&side);
+        if(!side)return result;
+        for(const auto& m:rows(get(*side,"members")))result.push_back(&m);
+        if(result.empty())result.push_back(side);
         return result;
     };
-    const auto current=workers(target);
-    std::map<std::string,const Value*> prior;
-    if(baseline)for(const auto* m:workers(*baseline)) {
-        auto [it,first]=prior.emplace(m->at("thread_name").text(),m);
-        if(!first)it->second=nullptr;
-    }
-    // Require a unique name on each side. Renumbered or resized groups
-    // still compare by business, using the largest target contributor.
-    std::set<std::string> names;
-    bool aligned=current.size()==prior.size();
-    for(const auto* m:current) {
-        auto name=m->at("thread_name").text();
-        if(!names.insert(name).second||!prior.count(name)||!prior.at(name))aligned=false;
-    }
     const auto functions=paired?"function_changes":"functions";
     std::map<WorkKey,Value*> groups;
     std::map<std::pair<WorkKey,std::string>,Value*> parts;
@@ -1462,7 +1467,7 @@ void business_representatives(Value& row,const Value& target,const Value* baseli
     }
     // Attribute only the selected component, including the part of the
     // group balance that belongs to a member with no recorded calls.
-    const auto shares=[&](const Value& worker) {
+    const auto shares=[&](const Value& worker,const char* field) {
         std::map<Value*,I> values;
         I rest=worker.at("impact_us").integer();
         values[&row]=rest;
@@ -1481,16 +1486,39 @@ void business_representatives(Value& row,const Value& target,const Value* baseli
             }
         }
         if(!balance.null())values[&row["load_remainders"]["blocker"]]=rest;
+        if(pooled)for(const auto& [dest,amount]:values) {
+            if(dest==&row||amount<=0)continue;
+            auto& members=(*dest)[field];
+            if(members.null())members=Array{};
+            members.push(Object{{"thread_id",worker.at("thread_id")},{"thread_name",worker.at("thread_name")},
+                                {"incarnation",worker.at("incarnation")},{"impact_us",amount}});
+        }
         return values;
     };
+    // Compare individual representatives only when both sides have unique,
+    // identical names. Always retain every member's own contribution.
+    const auto current=workers(target);
+    std::map<std::string,std::map<Value*,I>> prior;
+    bool aligned=business&&baseline;
+    for(const auto* m:workers(baseline)) {
+        auto values=shares(*m,"baseline_member_contributions");
+        if(aligned&&!prior.emplace(m->at("thread_name").text(),std::move(values)).second)aligned=false;
+    }
+    aligned=aligned&&current.size()==prior.size();
+    std::set<std::string> names;
+    if(aligned)for(const auto* m:current) {
+        const auto name=m->at("thread_name").text();
+        if(!names.insert(name).second||!prior.count(name))aligned=false;
+    }
     struct Choice {const Value* worker=nullptr;I amount=0,delta=0;};
     std::map<Value*,Choice> choices;
     for(const auto* worker:current) {
-        const auto values=shares(*worker);
-        auto base=aligned?shares(*prior.at(worker->at("thread_name").text())):std::map<Value*,I>{};
+        const auto values=shares(*worker,"member_contributions");
+        if(!business)continue;
+        auto* base=aligned?&prior.at(worker->at("thread_name").text()):nullptr;
         for(const auto& [dest,amount]:values) {
             if(amount<=0)continue;
-            const I delta=aligned?std::max<I>(0,amount-base[dest]):0;
+            const I delta=base?std::max<I>(0,amount-(*base)[dest]):0;
             auto& best=choices[dest];
             if(!best.worker||std::tie(delta,amount)>std::tie(best.delta,best.amount)||
                (delta==best.delta&&amount==best.amount&&worker->at("first_contribution_ns").integer()<
@@ -1909,7 +1937,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     }
     // Establish membership while the ledger still contains only wake
     // relationships. One group can have different members for each cause.
-    std::map<std::tuple<std::string,I,I,I,std::string>,Worker*> businesses;
+    std::map<std::tuple<std::string,I,I,I,bool,std::string>,Worker*> businesses;
     for(auto& [key,w]:book.workers) {
         const auto& [entry,instance,waiter]=key;
         if(entry=="lock"||w.exclusive.empty())continue;
@@ -1919,7 +1947,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         business=worker_business(name(instance.first).text());
         if(business.id.empty())continue;
         const auto life=incarnation(store,*pid,w.responsibility.front().first);
-        auto [it,first]=businesses.emplace(std::make_tuple(entry,waiter,*pid,life,business.id),&w);
+        auto [it,first]=businesses.emplace(std::make_tuple(entry,waiter,*pid,life,
+            business.kind==WorkerBusiness::Role,business.id),&w);
         if(first)business.local=I(businesses.size());
         else {
             auto& peer=it->second->business;
@@ -1971,8 +2000,11 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                 if(pid&&*pid>0)pool=(family=="binder"?"Binder PID":"HwBinder PID")+std::to_string(*pid);
             } else if(family=="OS_IPC")pool="OS_IPC TID"+std::to_string(tid);
             const auto& business=w.business;
-            const auto display_worker=business.local?worker:pool.empty()?grouping::conclusion_display_text(family,"sleep_dependency"):pool;
-            if(business.local)pool="business:"+business.id;
+            const auto display_worker=business.kind==WorkerBusiness::Numbered?business.id:business.local?worker:
+                pool.empty()?grouping::conclusion_display_text(family,"sleep_dependency"):pool;
+            // Ordinary names acquire a pool only when another instance shares the same waiter and process.
+            if(business.local&&(business.kind!=WorkerBusiness::Exact||business.grouped))
+                pool=business.kind==WorkerBusiness::Role?"business:"+business.id:business.id;
             const auto display_waiter=grouping::conclusion_display_text(grouping::canonical_thread(subject),"sleep_dependency");
             if(display_worker!=worker)blocker["display_thread_name"]=display_worker;
             if(display_waiter!=subject)blocker["display_waiter"]=display_waiter;
@@ -1989,7 +2021,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                 row["role"]=waiter==scope.tid?"main":"render";
                 row["waiting_thread_id"]=waiter;
                 row["waiter"]=name(waiter);
-                if(business.local) {
+                if(business.local&&business.kind==WorkerBusiness::Role) {
                     row["worker_business"]=business.title;
                     row["first_contribution_ns"]=stamp;
                     if(business.grouped)row["business_grouped"]=true;
@@ -2066,6 +2098,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                         sum["members"].items().push_back(std::move(row));
                         continue;
                     }
+                    if(business.kind==WorkerBusiness::Numbered)row["members"]=Array{row};
                 }
                 records.push_back(std::move(row));
             }
@@ -2136,7 +2169,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             if(!get(row,"members").null())pool_work(row,threshold);
             worker_details(row,false);
         }
-        business_representatives(row,row,nullptr,false);
+        worker_issue_details(row,&row,nullptr,false);
         if(row.at("impact_us").integer()<threshold)continue;
         const auto add=[&](const Value& peer) {
             preview_workers.emplace(group.first,Instance{peer.at("thread_id").integer(),peer.at("incarnation").integer()},
@@ -2196,7 +2229,8 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     for(const auto& [entry,ranked]:entry_ranking) {
         const auto& first=ranked.items().front();
         if(!first.at("exclusive_us").integer())continue;
-        const auto worker=grouping::canonical_thread(first.at("thread_name").text());
+        const auto worker=entry=="lock"?grouping::canonical_thread(first.at("thread_name").text()):
+            grouping::blocker_thread(first.at("thread_name").text());
         if(worker.empty())continue;
         const auto thread=worker+(worker.size()>=6&&worker.substr(worker.size()-6)=="线程"?"":"线程");
         auto reason=blocker_reason(worker,thread,first.at("mechanism").text());
@@ -2630,14 +2664,16 @@ Value attribution_difference(const Value& target,const Value& baseline) {
         using Key=std::tuple<std::string,std::string,std::string,std::string>;
         std::map<Key,std::pair<const Value*,const Value*>> pairs;
         std::set<Key> ambiguous;
+        std::set<Key> unknown_process;
         if(get(get(target,"wait_rows"),group).null()||get(get(baseline,"wait_rows"),group).null())continue;
         for(const auto* frame:{&target,&baseline}){
             const auto& saved=get(get(*frame,"wait_rows"),group);
             for(const auto& item:rows(saved)) {
                 const auto worker=get(item,"thread_name").text(),process=get(item,"process_name").text();
-                if(worker.empty()||process.empty())continue;
-                const auto identity=get(item,"worker_business").null()?grouping::canonical_thread(worker):item.at("worker_key").text();
+                if(worker.empty())continue;
+                const auto identity=get(item,"worker_business").null()?grouping::blocker_thread(worker):item.at("worker_key").text();
                 const Key key{item.at("role").text(),process,identity,item.at("part").text()};
+                if(process.empty()){unknown_process.insert(key);continue;}
                 auto& pair=pairs[key];
                 auto& slot=frame==&target?pair.first:pair.second;
                 if(slot){ambiguous.insert(key);continue;}
@@ -2646,7 +2682,8 @@ Value attribution_difference(const Value& target,const Value& baseline) {
         }
         Array changes;
         for(const auto& [key,pair]:pairs) {
-            if(ambiguous.count(key))continue;
+            // A peer with unknown ownership cannot establish a zero on either side.
+            if(ambiguous.count(key)||unknown_process.count({std::get<0>(key),"",std::get<2>(key),std::get<3>(key)}))continue;
             const auto [x,y]=pair;
             // A missing wake on one side is not a new wait on the other.
             if((std::get<3>(key)=="blocker_wakeup_unobserved"||std::get<3>(key)=="blocker_relation_only")&&(!x||!y))continue;
@@ -2654,7 +2691,13 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             // Zero deltas still count on both sides of an operation comparison.
             auto row=x?*x:*y;
             if(get(row,"worker_key").null())row["worker_key"]=std::get<2>(key);
+            if(!x)std::get<Object>(row.data).erase("members");
             if(y&&!get(*y,"members").null())row["baseline_members"]=y->at("members");
+            // A singleton opposite a pool still has its own TID and call indices.
+            if(x&&y) {
+                if(get(*x,"members").null()&&!get(*y,"members").null())row["members"]=Array{*x};
+                if(get(*y,"members").null()&&!get(*x,"members").null())row["baseline_members"]=Array{*y};
+            }
             if(y)row["baseline_thread_id"]=y->at("thread_id");
             if(y)row["baseline_thread_name"]=y->at("thread_name");
             for(const char* field:{"other_functions","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle"}) {
@@ -2675,7 +2718,7 @@ Value attribution_difference(const Value& target,const Value& baseline) {
                 if(!x||!y)row["observed_side"]=x?"target":"baseline";
                 worker_details(row,true);
             }
-            if(x)business_representatives(row,*x,y,true);
+            worker_issue_details(row,x,y,true);
             changes.push_back(std::move(row));
         }
         wait_rows[group]=std::move(changes);

@@ -3,7 +3,7 @@ import json
 from functools import lru_cache
 
 
-VERSION = "card-ledger-heads/20"
+VERSION = "card-ledger-heads/22"
 
 
 @lru_cache(maxsize=1)
@@ -44,23 +44,7 @@ _SELECT_HEADS = """
         ? displayedFrameRows(card,false,single) : null;
       // Keys follow operation_behavior_report.issue_operands. Use the displayed
       // rows after thresholding, reconciliation and TOP selection.
-      const keys = rows => rows?.flatMap(row => {
-        const {fn,lock,worker,part,workerFn,workerRemainder,role}=row.traceBinding||{};
-        const group=row.attribution_group;
-        if(fn)return [['load',fn.role,fn.name]];
-        if(group==='load'&&role&&row.root_cause_id==='unknown_cpu_execution')return [['load',role,'unknown_cpu_execution']];
-        if(lock)return [['lock',lock.role,...lock.lock_group]];
-        if(worker){
-          const identity=worker.single_worker_key??worker.worker_key??worker.thread_name;
-          const key=[group,worker.role,worker.process_name??null,identity,worker.part];
-          if(workerFn)key.push(workerFn.name);
-          else if(workerRemainder)key.push(workerRemainder.root_cause_id||'unassigned');
-          return [key];
-        }
-        if(group==='supply'&&part)return [[group,part]];
-        if(group==='io')return [[group]];
-        return [];
-      });
+      const keys = rows => rows?.map(frameIssueKey).filter(Boolean);
       return JSON.stringify({
         single:head(single),
         single_keys:keys(single),

@@ -106,6 +106,74 @@ Value sleep_witness(const Value& v){
         if(number(f(row,"sleep_detail"),"contribution_ns")>0)return row;
     return f(v,"primary_conclusion");
 }
+struct BlockerGroup {
+    struct Side {
+        I total=0,segments=0;
+        std::vector<const Value*> members;
+    } target,baseline;
+    std::string process,family,problem;
+};
+std::string blocker_problem(const Value& root) {
+    if(f(root,"status").text()!="supported")return {};
+    const auto key=grouping::concrete_signature(root);
+    return key.null()?f(root,"mechanism").text():key.json();
+}
+BlockerGroup largest_blocker_difference(const Array& target,const Array& baseline) {
+    // Compare process names across captures, but require one process instance
+    // per side. The ranking already has one contribution per physical thread.
+    using Family=std::pair<std::string,std::string>;
+    std::map<std::pair<Family,std::string>,std::size_t> index;
+    std::set<Family> ambiguous,unknown_baseline;
+    std::set<std::string> unresolved;
+    std::vector<BlockerGroup> groups;
+    auto collect=[&](const Array& blockers,bool reference) {
+        std::map<Family,I> owners;
+        for(const auto& row:blockers) {
+            const auto name=f(row,"thread_name").text();
+            if(name.empty())continue;
+            const auto process=f(row,"process_name").text();
+            const auto family=grouping::blocker_thread(name);
+            // An unidentified peer on either side could belong to any process
+            // in this family. Its absence from one process is not observed.
+            if(process.empty()){unresolved.insert(family);continue;}
+            const Family peer{process,family};
+            const auto pid=number(row,"process_id");
+            const auto [owner,first]=owners.emplace(peer,pid);
+            if(!first&&(family=="binder"||family=="HwBinder"||family=="OS_IPC"||family=="OS_FFRT"||
+                pid<=0||owner->second!=pid))ambiguous.insert(peer);
+            const auto problem=blocker_problem(f(f(row,"result"),"primary_conclusion"));
+            if(reference&&problem.empty())unknown_baseline.insert(peer);
+            const auto [it,inserted]=index.emplace(std::make_pair(peer,problem),groups.size());
+            if(inserted)groups.push_back({{},{},process,family,problem});
+            auto& group=groups[it->second];
+            auto& side=reference?group.baseline:group.target;
+            side.total+=number(row,"contribution_ns");
+            side.segments+=I(rows(f(row,"segment_contributions")).size());
+            side.members.push_back(&row);
+        }
+    };
+    collect(target,false);collect(baseline,true);
+    BlockerGroup best;
+    for(auto& group:groups) {
+        const Family peer{group.process,group.family};
+        if(ambiguous.count(peer)||unresolved.count(group.family))continue;
+        // An unclassified wait cannot prove that a particular cause was absent.
+        if(!group.problem.empty()&&unknown_baseline.count(peer))continue;
+        if(group.target.total-group.baseline.total>best.target.total-best.baseline.total)
+            best=std::move(group);
+    }
+    return best;
+}
+Array blocker_members(const BlockerGroup::Side& side) {
+    Array members;
+    for(const auto* row:side.members) {
+        auto& member=members.emplace_back(Object{});
+        for(const auto* key:{"thread_id","thread_name","process_id","process_name","contribution_ns"})
+            if(!f(*row,key).null())member[key]=f(*row,key);
+        member["sleep_segment_count"]=I(rows(f(*row,"segment_contributions")).size());
+    }
+    return members;
+}
 }
 
 // Measure the main timeline before any Sleep delegation. Parallel render work
@@ -420,29 +488,42 @@ static Value local_frame_difference(const Value& target,const Value& baseline,co
                 selected=cause(raw,state,"lock_contention",number(*lock,"impact_ns"),base,delta);
                 selected["wait_detail"]=*lock;
             }else{
-                I blocker_base=0,blocker_increase=0;
-                const auto* blocker=largest_difference(rows(f(target,"blockers")),rows(f(baseline,"blockers")),
-                    "thread_name","contribution_ns",blocker_base,blocker_increase);
+                const auto& blockers=rows(f(target,"blockers"));
+                const auto& references=rows(f(baseline,"blockers"));
+                const auto group=largest_blocker_difference(blockers,references);
                 auto witness=sleep_witness(target);const auto& detail=f(witness,"sleep_detail");
-                const auto base_witness=sleep_witness(baseline);const auto& bd=f(base_witness,"sleep_detail");
-                const auto name=grouping::canonical_thread(f(detail,"blocker_thread_name").text());
-                const I b=!name.empty()&&name==grouping::canonical_thread(f(bd,"blocker_thread_name").text())?number(bd,"contribution_ns"):0;
-                if(blocker&&!excluded(target,"sleep_dependency")){
-                    const auto& root=f(f(*blocker,"result"),"primary_conclusion");
+                if(!group.target.members.empty()&&!excluded(target,"sleep_dependency")){
+                    const auto& blocker=*group.target.members.front();
+                    // A single member's nested cause cannot explain a whole pool.
+                    const Value empty;
+                    const auto& nested=group.target.members.size()==1?f(blocker,"result"):empty;
+                    const auto& root=f(nested,"primary_conclusion");
                     const auto mechanism=f(root,"status").text()=="supported"?"sleep_dependency":"synchronous_wait";
                     if(!excluded(target,mechanism)) {
-                        selected=cause(raw,state,mechanism,number(*blocker,"contribution_ns"),blocker_base,delta);
-                        selected["sleep_detail"]=Object{{"blocker_thread_id",f(*blocker,"thread_id")},
-                            {"blocker_thread_name",f(*blocker,"thread_name")},{"root_cause",root},
-                            {"blocked_function",f(detail,"blocked_function")},{"sleep_segment_count",I(rows(f(*blocker,"segment_contributions")).size())},
-                            {"contribution_ns",f(*blocker,"contribution_ns")},{"baseline_contribution_ns",blocker_base},
-                            {"blocker_state_observation",f(f(*blocker,"result"),"blocker_state_observation")}};
+                        selected=cause(raw,state,mechanism,group.target.total,group.baseline.total,delta);
+                        selected["sleep_detail"]=Object{{"blocker_thread_id",f(blocker,"thread_id")},
+                            {"blocker_thread_name",f(blocker,"thread_name")},{"root_cause",root},
+                            {"blocked_function",f(detail,"blocked_function")},{"sleep_segment_count",group.target.segments},
+                            {"contribution_ns",group.target.total},{"baseline_contribution_ns",group.baseline.total},
+                            {"blocker_state_observation",f(nested,"blocker_state_observation")}};
+                        auto& sleep=selected["sleep_detail"];
+                        sleep["worker_key"]=group.family;
+                        sleep["members"]=blocker_members(group.target);
+                        sleep["baseline_members"]=blocker_members(group.baseline);
                     }
-                }else if(number(detail,"contribution_ns")>b&&!excluded(target,"sleep_dependency")&&
-                    !name.empty()&&f(f(detail,"root_cause"),"status").text()=="supported"){
-                    selected=cause(raw,state,"sleep_dependency",number(detail,"contribution_ns"),b,delta);
-                    selected["sleep_detail"]=detail;
-                    selected["sleep_detail"]["baseline_contribution_ns"]=b;
+                }else if(blockers.empty()&&references.empty()&&!excluded(target,"sleep_dependency")){
+                    // A measured non-increase must not fall back to a single witness.
+                    const auto base_witness=sleep_witness(baseline);const auto& bd=f(base_witness,"sleep_detail");
+                    const auto name=grouping::blocker_thread(f(detail,"blocker_thread_name").text());
+                    const bool peer=name==grouping::blocker_thread(f(bd,"blocker_thread_name").text());
+                    const auto prior=blocker_problem(f(bd,"root_cause"));
+                    if(peer&&prior.empty()&&number(bd,"contribution_ns"))continue;
+                    const I b=peer&&prior==blocker_problem(f(detail,"root_cause"))?number(bd,"contribution_ns"):0;
+                    if(number(detail,"contribution_ns")>b&&!name.empty()&&f(f(detail,"root_cause"),"status").text()=="supported"){
+                        selected=cause(raw,state,"sleep_dependency",number(detail,"contribution_ns"),b,delta);
+                        selected["sleep_detail"]=detail;
+                        selected["sleep_detail"]["baseline_contribution_ns"]=b;
+                    }
                 }
             }
         }else{

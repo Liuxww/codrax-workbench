@@ -45,7 +45,7 @@ def _ranked_work(detail, new):
             continue
         if 'load_parts' in row:
             for part in row['load_parts']:
-                yield dict(part, role=row['role'])
+                yield dict(part, role=row['role'], path=row.get('path'))
         else:
             yield row
     for role, rest in remainders.items():
@@ -124,7 +124,10 @@ def issue_operands(target, baseline, delta):
                     if not fn.get('is_remainder'):
                         label = re.sub(r'(?:高负载|占用关键帧|耗时)$', '', label) + '高负载'
                     representative = fn.get('display_thread_name') or worker
-                    record((*key,fn['name']),who+'被'+representative+'阻塞，'+label,
+                    issue = (*key,fn['name'])
+                    if fn.get('path'):
+                        issue = (*issue,fn['path'])
+                    record(issue,who+'被'+representative+'阻塞，'+label,
                            fn['load_us' if new else 'target_us'],0 if new else fn['baseline_us'])
                 continue
             record(key,relation+mechanism,

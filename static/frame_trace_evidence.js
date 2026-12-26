@@ -467,8 +467,13 @@ globalThis.PerfSageFrameTraceEvidence=(()=>{
         if(workerFn){
           // Pool members have distinct source-call indices. Resolve the
           // selected group on this thread before marking the wait and wake.
-          const call=worker.members?peer.functions.find(f=>f.name===(workerFn.group_name||workerFn.name)):workerFn;
-          if(!call?.execution_windows_us)return;
+          let call=workerFn;
+          if(worker.members){
+            const matches=peer.functions.filter(f=>f.name===(workerFn.group_name||workerFn.name)&&f.path===workerFn.path);
+            if(matches.length!==1)return;
+            call=matches[0];
+          }
+          if(!call.execution_windows_us)return;
           let windows=call.execution_windows_us;
           if(worker.members&&workerFn.group_name){
             const keys=new Set(workerFn.remaining_members||[workerFn.name]);

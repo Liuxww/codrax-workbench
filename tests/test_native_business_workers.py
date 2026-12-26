@@ -93,9 +93,9 @@ def test_priority_groups_independently_of_load(tmp_path):
 
 @pytest.mark.parametrize('a,b,pid', [
     ('image-loader-0','image-loader-1',101), ('Dns_1_12','Dns_1_13',100),
-    ('OS_FFRT_5_1','OS_FFRT_5_2',100), ('Worker','Worker',100),
-    ('RenderThread','RenderThread',100), ('business-defaul','business-defaul',100),
-    ('image-loader-1','TTNet-Fg-W',100), ('pool-1-thread-1','pool-1-thread-2',100)])
+    ('OS_FFRT_5_1','OS_FFRT_5_2',100), ('Worker','Worker',101),
+    ('RenderThread','RenderThread',101), ('business-defaul','business-defaul',101),
+    ('image-loader-1','TTNet-Fg-W',100)])
 def test_unrelated_workers_stay_separate(tmp_path,a,b,pid):
     _, ledger, _ = compare(tmp_path, [(a, 8, 6, 0, 100),(b, 8, 6, 0, pid)])
     assert [r['impact_us'] for r in ledger['wait_rows']['sleep']] == [8000,8000]

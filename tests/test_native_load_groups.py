@@ -200,13 +200,29 @@ def test_worker_clips_disjoint_running_and_keeps_one_source_call(tmp_path):
                 (1.032, 'print: E', 200)])
     _, f = pair(tmp_path, target, worker_frame('aosp', [], 1, .04))
     row, = f['frame_attribution']['wait_rows']['sleep']
-    group, = row['functions']
-    assert group['specialty'] == 'shader_compile'
+    groups = {r['specialty']: r for r in row['functions']}
+    assert set(groups) == {'shader_compile', 'lcom'}
+    group, inner = groups['shader_compile'], groups['lcom']
     assert group['calls'] == group['clipped_calls'] == 1
-    assert group['execution_windows_us'] == [[1005000, 1015000], [1020000, 1030000]]
-    assert group['load_us'] == row['impact_us'] == 20000
+    assert group['execution_windows_us'] == [[1005000, 1006000], [1014000, 1015000], [1020000, 1030000]]
+    assert len(set(group['execution_call_indices'])) == 1
+    assert inner['name'] == 'lcom' and inner['execution_windows_us'] == [[1006000, 1014000]]
+    assert group['load_us'] == 12000 and inner['load_us'] == 8000
+    assert group['load_us'] + inner['load_us'] == row['impact_us'] == 20000
     delta, = f['frame_attribution_difference']['wait_rows']['sleep']
     assert not delta['function_changes'] and 'work_specialty' not in delta
+
+
+def test_stage_with_no_self_running_keeps_only_child_load(tmp_path):
+    target = dict(duration=.08, platform='aosp', points=[
+        (1.002, 'print: B|100|layout', 100),
+        (1.002, 'print: B|100|BindHeader', 100),
+        (1.008, 'print: E', 100), (1.008, 'print: B|100|BindRows', 100),
+        (1.017, 'print: E', 100), (1.017, 'print: E', 100)])
+    _, f = pair(tmp_path, target, dict(duration=.04, platform='aosp', work=[]))
+    functions = {r['name']: r['running_us'] for r in f['frame_attribution']['functions']}
+    assert 'layout' not in functions
+    assert functions['BindHeader'] == 6000 and functions['BindRows'] == 9000
 
 
 @pytest.mark.parametrize('entry', ['sleep', 'd', 'lock'])
@@ -249,8 +265,14 @@ def test_worker_delegation_does_not_duplicate_nested_load(tmp_path):
                 (1.010, 'print: B|100|Lcom/child;', 300), (1.022, 'print: E', 300),
                 (1.02199, 'sched_wakeup: comm=Worker pid=200 prio=120 success=1 target_cpu=0', 300)]),
         dict(duration=.04))
-    workers = {w['thread_id']: w for w in f['frame_attribution']['wait_rows']['sleep']
-               if w['part'] == 'blocker_load'}
+    group, = [w for w in f['frame_attribution']['wait_rows']['sleep']
+              if w['part'] == 'blocker_load']
+    assert group['worker_key'] == 'Worker'
+    assert group['impact_us'] == 18000 + 11990
+    assert group['delegated_us'] == 11990
+    assert sum(fn['load_us'] for fn in group['functions']) == group['impact_us']
+    workers = {w['thread_id']: w for w in group['members']}
+    assert set(workers) == {200, 300}
     assert workers[200]['delegated_us'] == 11990
     for tid, us in [(200, 18000), (300, 11990)]:
         fn, = workers[tid]['functions']
@@ -300,6 +322,132 @@ def test_ordinary_stage_changes_and_nested_ownership(tmp_path):
     assert sum(item['stage_load_us'].values()) == item['load_us'] == 9000
     assert projected(result)[1]['高负载·RefreshItem负载增加'] == 6000
     _, f = pair(tmp_path, spec(.08, ['measure','layout','draw']), spec(.04, ['draw']))
-    assert not any(x['name']=='RefreshItem' for x in f['frame_attribution']['functions'])
-    assert sum(x.get('exclusive_leaves_us', {}).get('RefreshItem', 0)
-               for x in f['frame_attribution']['functions']) == 9000
+    functions = f['frame_attribution']['functions']
+    item, = [x for x in functions if x['name'] == 'RefreshItem']
+    assert item['stage_load_us'] == {'measure': 3000, 'layout': 3000, 'draw': 3000}
+    assert item['load_us'] == 9000
+    assert {x['name']: x['load_us'] for x in functions if x['name'] in item['stage_load_us']} == {
+        'measure': 200, 'layout': 200, 'draw': 200}
+
+
+@pytest.mark.parametrize('platform,outer,child', [
+    ('aosp', 'layout', 'RV OnLayout'),
+    ('aosp', 'Record View#draw()', 'computePalette'),
+    ('guest', 'measure', 'BusinessMeasure'),
+    ('guest', 'shader_compile', 'BusinessTask'),
+    ('harmony', 'H:FlushDirtyNodeUpdate', 'H:aboutToBeDeleted'),
+    ('harmony', 'H:FlushLayoutTask', 'H:aboutToAppear'),
+    ('harmony', 'H:JSView: ExecuteRerender', 'H:BusinessUpdate'),
+])
+def test_stage_child_ranks_on_own_execution(tmp_path, platform, outer, child):
+    def spec(duration, end):
+        return dict(platform=platform, duration=duration, work=[
+            (1.002, end + .001, outer), (1.003, end, child)])
+
+    result, f = pair(tmp_path, spec(.08, 1.018), spec(.04, 1.007))
+    book = f['frame_attribution']
+    group, = [x for x in book['functions'] if x['raw_name'] == outer]
+    leaf, = [x for x in book['functions'] if x['raw_name'] == child]
+    assert group['running_us'] == group['load_us'] == 2000
+    assert group['execution_windows_us'] == [[1002000, 1003000], [1018000, 1019000]]
+    assert group['calls'] == len(set(group['execution_call_indices'])) == 1
+    assert leaf['running_us'] == leaf['load_us'] == 15000
+    assert leaf['execution_windows_us'] == [[1003000, 1018000]]
+    assert leaf['execution_call_indices'][0] not in group['execution_call_indices']
+    assert outer in leaf['example_path']
+    assert sum(book['totals_us'].values()) == book['duration_us']
+    single, paired = projected(result)
+    assert any(child.removeprefix('H:') in name and us == 15000 for name, us in single.items())
+    assert any(child.removeprefix('H:') in name and us == 11000 for name, us in paired.items())
+
+
+@pytest.mark.parametrize('platform,outer', [
+    ('aosp', 'shader_compile'), ('guest', 'glCompileShader'), ('harmony', 'H:glCompileShader')])
+def test_shader_steps_share_one_rank_and_keep_exclusive_members(tmp_path, platform, outer):
+    def spec(duration, ms):
+        end = 1.007 + ms / 1000
+        return dict(platform=platform, duration=duration, work=[
+            (1.002, end + .003, outer), (1.003, 1.006, 'cache_hit'),
+            (1.006, end + .002, 'cache_miss'), (1.007, end, 'driver_compile_shader'),
+            (end, end + .001, 'driver_link_program'),
+            (1.030, 1.035, 'cache_hit')])
+
+    result, f = pair(tmp_path, spec(.08, 12), spec(.04, 2))
+    book = f['frame_attribution']
+    shader, = [r for r in book['functions'] if r.get('specialty') == 'shader_compile']
+    assert shader['load_us'] == shader['running_us'] == 20000
+    assert shader['calls'] == len(set(shader['execution_call_indices'])) == 5
+    assert {m['name']: m['running_us'] for m in shader['load_members']} == {
+        outer: 2000, 'cache_hit': 3000, 'cache_miss': 2000,
+        'driver_compile_shader': 12000, 'driver_link_program': 1000}
+    assert sum(b - a for a, b in shader['execution_windows_us']) == 20000
+    assert next(r for r in book['functions'] if r['name'] == 'cache_hit')['load_us'] == 5000
+    diff, = [r for r in f['frame_attribution_difference']['function_changes']
+             if r.get('specialty') == 'shader_compile']
+    assert (diff['target_us'], diff['baseline_us'], diff['delta_us']) == (20000, 10000, 10000)
+    assert 'load_parts' not in shader and 'load_parts' not in diff
+    single, paired = projected(result)
+    assert single['高负载·Shader编译'] == 20000
+    assert paired['高负载·Shader编译负载增加'] == 10000
+    assert not any('driver_' in name for name in (*single, *paired))
+
+
+def test_shader_cache_keeps_its_own_scope_and_does_not_cross_other_specialties(tmp_path):
+    target = dict(platform='harmony', duration=.08, work=[
+        (1.002, 1.029, 'H:glCompileShader'),
+        (1.003, 1.016, 'H:shader_cache: load/compile shaders, use_cache:1'),
+        (1.004, 1.015, 'H:cache_hit'),
+        (1.017, 1.028, 'H:FlushLayoutTask'),
+        (1.018, 1.027, 'H:cache_hit')])
+    _, f = pair(tmp_path, target, dict(platform='harmony', duration=.04, work=[]))
+    functions = f['frame_attribution']['functions']
+    compile_group, = [r for r in functions if r.get('specialty') == 'shader_compile']
+    cache, = [r for r in functions if r.get('specialty') == 'shader_cache_cpu']
+    assert compile_group['running_us'] == 3000
+    assert cache['running_us'] == 13000 and 'load_parts' not in cache
+    assert next(m for m in cache['load_members'] if m['name'] == 'H:cache_hit')['running_us'] == 11000
+    assert next(r for r in functions if r['raw_name'] == 'H:cache_hit')['running_us'] == 9000
+
+
+@pytest.mark.parametrize('platform,marker', [('aosp', 'draw'), ('guest', 'draw-VRI[Activity]')])
+def test_draw_only_owns_self_and_texture_upload_competes_before_ranking(tmp_path, platform, marker):
+    def spec(duration, ms):
+        # A surrounding specialty must not reclaim work from below draw.
+        end = 1.004 + ms / 1000
+        return dict(platform=platform, duration=duration, work=[
+            (1.001, end + .003, 'measure'), (1.002, end + .002, marker),
+            (1.003, end + .001, 'Drawing'), (1.004, end, 'Texture upload(45) 256x256')])
+
+    result, finding = pair(tmp_path, spec(.08, 12), spec(.04, 3))
+    book = finding['frame_attribution']
+    functions = {x['name']: x for x in book['functions']}
+    assert functions['draw']['running_us'] == 2000
+    assert functions['measure']['running_us'] == functions['Drawing']['running_us'] == 2000
+    upload = functions['texture_upload']
+    assert upload['load_us'] == 12000
+    assert upload['execution_windows_us'] == [[1004000, 1016000]]
+    assert sum(book['totals_us'].values()) == book['duration_us']
+    single, paired = projected(result)
+    assert single['高负载·Texture upload'] == 12000
+    assert paired['高负载·Texture upload负载增加'] == 9000
+    assert not any('绘制' in name for name in (*single, *paired))
+
+
+@pytest.mark.parametrize('platform,outer', [
+    ('guest', 'draw'), ('aosp', 'measure'), ('harmony', 'H:FlushLayoutTask')])
+def test_texture_uploads_join_same_thread_family_across_stages(tmp_path, platform, outer):
+    def spec(duration, ms):
+        return dict(platform=platform, duration=duration, work=[
+            (1.002, 1.002 + ms / 1000, 'glTexImage2D'),
+            (1.006, 1.012, outer),
+            (1.007, 1.007 + ms / 1000, 'Texture upload(45) 256x256')])
+
+    result, finding = pair(tmp_path, spec(.08, 3), spec(.04, 1))
+    functions = finding['frame_attribution']['functions']
+    upload, = [x for x in functions if x['name'] == 'texture_upload']
+    assert upload['load_us'] == 6000
+    assert upload['execution_windows_us'] == [[1002000, 1005000], [1007000, 1010000]]
+    assert len(set(upload['execution_call_indices'])) == 2
+    single, paired = projected(result)
+    assert single['高负载·纹理上传'] == 6000
+    assert paired['高负载·纹理上传负载增加'] == 4000

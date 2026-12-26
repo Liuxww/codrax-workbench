@@ -61,37 +61,115 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       wake:ms(edge.target_ms),segments:runnable.length};
   }
 
-  function project(w,frame,rows,issue,index,confirmed){
+  function issueMembers(row,index){
+    const {worker,workerFn,workerRemainder}=row?.traceBinding||{};
+    if(!worker)return [];
+    const signed=worker.target_us!=null||worker.baseline_us!=null;
+    const peer=signed&&index===1;
+    const work=workerFn||workerRemainder;
+    const members=peer?worker.baseline_members:worker.members;
+    // Function costs belong to that exact component, not to the whole worker pool.
+    const entries=work?(peer?work.baseline_member_contributions:work.member_contributions):members;
+    if(entries)return entries.filter(m=>m.impact_us>0);
+    if(members)return [];
+    const cost=work||worker;
+    const impact_us=signed?(peer?cost.baseline_us:cost.target_us):(work?cost.load_us:worker.impact_us);
+    const thread_id=peer?worker.baseline_thread_id:worker.thread_id;
+    const thread_name=peer?worker.baseline_thread_name:worker.thread_name;
+    const incarnation=peer?worker.baseline_incarnation:worker.incarnation;
+    return thread_id>0&&impact_us>0?[{thread_id,thread_name,incarnation,impact_us}]:[];
+  }
+
+  function project(w,frame,rows,issue,index,confirmed,member,chain=true){
     if(!w)return null;
     if(!issue)return rows?trace.attributionWindow(w,frame,rows):w;
-    if(!issue.difference){
-      if(index!==issue.selected)return null;
-      if(issue.row)return trace.attributionWindow(w,frame,[issue.row]);
-    }
+    if(!issue.difference&&index!==issue.selected)return null;
+    const projected=projectIssue(w,frame,rows,issue,index,confirmed,member);
+    // Keep complete call lanes for the threads actually involved. A native
+    // selection bounds the frame, but not every saved wake belongs to this issue.
+    const ids=new Set();
+    const marks=projected.evidence_events||[];
+    for(const mark of marks)if(mark.thread_id!=null)ids.add(String(mark.thread_id));
+    for(const tid of Object.keys(projected.supply_marks||{}))ids.add(tid);
+    for(const cause of projected.evidence_causes||[])
+      for(const range of cause.ranges||[])ids.add(String(range.thread_id));
+    const edgeKey=e=>JSON.stringify([e.id,e.kind,e.source_id,String(e.source_thread),String(e.target_thread)]);
+    const owned=new Set((projected.evidence_relation_marks||[]).map(edgeKey));
+    const relations=(projected.relations||[]).filter(edge=>{
+      if(edge.source_id!==w.source_id||!owned.has(edgeKey(edge)))return false;
+      if(!chain&&edge.kind==='wakeup'&&!marks.some(m=>m.id===edge.target_event_id&&
+        m.source_id===edge.source_id&&String(m.thread_id)===String(edge.target_thread))&&
+        String(edge.target_thread)!==String(w.main_thread_key))return false;
+      ids.add(String(edge.source_thread));ids.add(String(edge.target_thread));
+      return true;
+    });
+    const kept=new Set(relations.map(edgeKey));
+    const tracks=projected.tracks||[];
+    const selected=tracks.filter(t=>ids.has(String(t.thread_id??t.thread_key)));
+    const context=tracks.filter(t=>String(t.thread_id??t.thread_key)===String(w.main_thread_key));
+    return {...projected,tracks:selected.length?selected:context.length?context:tracks,relations,
+      evidence_relations:relations.map(e=>e.id),
+      evidence_relation_marks:(projected.evidence_relation_marks||[]).filter(e=>kept.has(edgeKey(e))),
+      supply_bands:projected.supply_bands?.filter(b=>ids.has(String(b.thread_id)))};
+  }
+
+  function projectIssue(w,frame,rows,issue,index,confirmed,member){
     const binding=issue.row?.traceBinding;
+    const pool=binding?.worker;
+    const book=frame.frame_attribution||frame.frame_information?.frame_attribution;
+    if(book&&pool&&(!issue.difference||confirmed)){
+      // The delta owns each side's original workers, even below its single-frame TOP cutoff.
+      const peer=issue.difference&&index===1;
+      let members=peer?pool.baseline_members:pool.members;
+      if(!members){
+        if(!issue.difference)members=[pool];
+        else if((peer?pool.baseline_us:pool.target_us)>0){
+          const tid=peer?pool.baseline_thread_id:pool.thread_id;
+          const name=peer?pool.baseline_thread_name:pool.thread_name;
+          const local=book?.wait_rows?.[issue.row.attribution_group]?.filter(r=>r.part===binding.part&&
+            r.role===pool.role&&r.thread_id===tid&&r.thread_name===name&&r.process_name===pool.process_name);
+          if(local?.length===1)members=local;
+        }
+      }
+      const work=binding.workerFn||binding.workerRemainder;
+      if(work?.member_contributions||work?.baseline_member_contributions){
+        const contributors=issueMembers(issue.row,index);
+        members=members?.filter(m=>contributors.some(c=>c.thread_id===m.thread_id&&c.incarnation===m.incarnation));
+      }
+      if(member)members=members?.filter(m=>m.thread_id===member.thread_id&&
+        (member.incarnation==null||member.incarnation===m.incarnation)&&m.thread_name===member.thread_name);
+      if(members?.length)return trace.attributionWindow(w,frame,[{...issue.row,traceBinding:{...binding,worker:{members}}}]);
+    }
+    if(book&&!pool&&issue.row&&(!issue.difference||confirmed&&!binding?.fn&&!binding?.lock))
+      return trace.attributionWindow(w,frame,[issue.row]);
     if(confirmed&&binding?.lock){
-      const book=frame.frame_attribution||frame.frame_information?.frame_attribution;
       const lock=matchingLock(book?.lock_groups,binding.lock);
       if(lock)return trace.attributionWindow(w,frame,[{root_cause:lock.title,attribution_group:'lock',traceBinding:{lock}}]);
     }
     // A delta does not own single-frame call indices. Bind only a unique
     // function in this side's own ledger, then let the native marks locate it.
     const selected=binding?.fn;
-    if(confirmed&&selected?.name&&selected.role){
+    if(book&&confirmed&&selected?.name&&selected.role&&(index?selected.baseline_us:selected.target_us)!==0){
       const local=(rows||[]).filter(r=>{
         const fn=r.traceBinding?.fn;
         return fn?.role===selected.role&&fn.name===selected.name&&(fn.raw_name||fn.name)===(selected.raw_name||selected.name)&&
-          fn.group_name===selected.group_name;
+          fn.group_name===selected.group_name&&fn.path===selected.path;
       });
       if(local.length===1)return trace.attributionWindow(w,frame,local);
+      // An admitted difference may fall below the single-frame TOP threshold.
+      if(!local.length&&!selected.group_name){
+        const matches=book?.functions?.filter(fn=>fn.role===selected.role&&fn.name===selected.name&&
+          fn.path===selected.path&&(!selected.raw_name||fn.raw_name===selected.raw_name));
+        if(matches?.length===1)return trace.attributionWindow(w,frame,[{...issue.row,traceBinding:{fn:matches[0]}}]);
+      }
     }
     // Legacy ranks are local to a side. Never carry a displayed rank across frames.
     const matches=(frame.analysis_results||[]).filter(r=>r.root_cause===issue.name);
     const own=index===issue.selected;
     const rank=own?issue.rank:null;
-    const keep=e=>!issue.difference&&rank!=null&&String(e.rank)===String(rank)&&
+    const keep=e=>!member&&!issue.difference&&rank!=null&&String(e.rank)===String(rank)&&
       (e.label||e.title)===issue.name;
-    const projected={...w,evidence_events:(w.evidence_events||[]).filter(keep),
+    const projected={...w,supply_marks:{},evidence_events:(w.evidence_events||[]).filter(keep),
       evidence_causes:(w.evidence_causes||[]).filter(keep),evidence_relations:[],
       evidence_relation_marks:(w.evidence_relation_marks||[]).filter(keep)};
     const row=matches.find(r=>String(r.rank)===String(rank));
@@ -254,9 +332,30 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     return url.href;
   }
 
-  // The clicked report row owns both the conclusion and its measurements.
+  // Read the rendered groups in card order, excluding the folded original
+  // comparison on a candidate card and independent, non-frame observations.
+  function frameConclusions(card){
+    const groups=card.querySelectorAll('.frame-body > div.analysis-result-group, .frame-analysis-column > div.analysis-result-group');
+    const results=[];
+    for(const group of groups){
+      if(group.querySelector('[data-independent-sample]'))continue;
+      const column=group.closest('.frame-analysis-column');
+      const label=group.querySelector('.analysis-result-group-title').textContent;
+      const side=column?.previousElementSibling?1:0;
+      const difference=!column&&!!group.previousElementSibling?.matches('.frame-analysis-columns');
+      const bodies=group.querySelectorAll('.analysis-result-body');
+      for(const body of bodies.length?bodies:[group]){
+        const root=body.querySelector(':scope > .analysis-result-root, :scope > strong, :scope > p.muted');
+        const description=[...body.querySelectorAll(':scope > .analysis-result-evidence:not(details)')]
+          .map(el=>el.textContent.trim()).join('\n');
+        if(root||description)results.push({label,side,difference,name:root?.title||root?.textContent||'',description});
+      }
+    }
+    return results;
+  }
+
   function handoff(input,windows,includePeer,focus,heading,note){
-    const {labels,status}=pairing(input);
+    const {labels,status,confirmed}=pairing(input);
     const {item,frames,issue,versions,impact}=input;
     const indexes=includePeer?[0,1]:[issue?.selected||0];
     const {app,action,context,fromCase}=activity(item);
@@ -280,42 +379,88 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       const frame=[labels[i]+'版本',f.vsync_id!=null?'VSync '+f.vsync_id:f.frame_display_name].filter(Boolean).join('  ·  ');
       return {frame,start:Number.isFinite(w?.start_ns)?'窗口起点 '+w.start_ns+' ns':'',index:i};
     });
-    const title=issue?.name||input.initial;
-    const detail=issue?.description||issue?.row?.evidence||'';
+    const conclusions=(input.conclusions||[]).filter(row=>row.difference
+      ? includePeer&&confirmed
+      : includePeer||row.side===0);
+    const first=conclusions[0];
+    const title=issue?.name||(first?[first.label,first.name].filter(Boolean).join(' · '):input.initial);
+    const detail=[input.memberNote,issue?.description||issue?.row?.evidence||first?.description].filter(Boolean).join('\n');
     const observation=heading&&heading!==title?'原结论　'+title:'';
     const selected=focus?labels[focus.index]+'标记　'+focus.name+'（'+ms(focus.end-focus.start)+'，TID '+focus.tid+'）':'';
     const scope=impact.line||impact.summary;
+    const scopeLabel=issue?'影响范围':'首因影响范围';
     const fields=[[fromCase?'测试应用':'应用',app],['操作',action],['问题',heading||title]];
-    const brief={fields,identity,editions,evidenceStatus,title:heading||title,defaultTitle:title,observation,detail,selected,scope,note,positions};
+    const brief={fields,identity,editions,evidenceStatus,title:heading||title,defaultTitle:title,observation,detail,conclusions,selected,scopeLabel,scope,note,positions};
     brief.message=[fields.map(([label,value])=>label+'　'+value).join('　｜　'),editions,identity,
-      '影响　'+[detail,observation].filter(Boolean).join(' '),selected,note,'影响范围　'+scope,
+      issue?'影响　'+[detail,observation].filter(Boolean).join(' '):[observation,detail].filter(Boolean).join('\n'),
+      ...conclusions.slice(1).map(r=>[r.label,r.name,r.description].filter(Boolean).join('　')),
+      selected,note,scopeLabel+'　'+scope,
       ...positions.map(p=>p.frame)].filter(Boolean).join('\n');
     return brief;
   }
 
   // The same text is used for the recipient page, clipboard message and PNG.
   const readerStyle=`
+  .sheet-browser{padding:16px 28px 4px;color:#17334b;background:#fff;font:14px/1.55 "Microsoft YaHei",Arial,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+  .sheet-browser nav,.sheet-browser .head,.sheet-browser .members{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+  .sheet-browser .head{justify-content:space-between;padding:12px 0}
+  .sheet-browser h2{margin:0;font-size:18px;line-height:1.45}
+  .sheet-browser small{color:#50677e;font-size:13px}
+  .sheet-browser button{padding:7px 10px;border:1px solid transparent;border-radius:5px;color:#325479;line-height:1.55;text-align:left}
+  .sheet-browser button:is(:hover,:focus-visible){background:#edf4f8;color:#075f65}
+  .sheet-browser button[aria-pressed=true]{background:#e4f4f1;color:#056665;box-shadow:inset 3px 0 #0b7977}
+  .sheet-browser nav{border-bottom:1px solid #dbe5ed;padding-bottom:8px}
+  .sheet-browser .issues{overflow-x:auto}
+  .sheet-browser .issue{display:grid;grid-template-columns:minmax(180px,1fr) 110px 90px;align-items:center;gap:10px;width:100%;border-bottom:1px solid #e9eef2;border-radius:0;padding:10px 12px;text-align:right}
+  .sheet-browser .paired{grid-template-columns:minmax(190px,1fr) repeat(3,minmax(70px,11%)) 90px;min-width:565px}
+  .sheet-browser .issue>*:first-child{text-align:left}
+  .sheet-browser .labels{background:#f4f7fa;font-size:13px;color:#50677e}
+  .sheet-browser .bar{height:6px;background:#edf0f3;border-radius:5px}
+  .sheet-browser .bar i{display:block;height:100%;border-radius:5px;background:#6f97b5}
+  .sheet-browser .paired .bar i{background:#ce684c}
+  .sheet-browser .increase{color:#b93c26;font-weight:600}
+  .sheet-browser .detail-box{padding:14px 12px;background:#f5f9fb}
+  .sheet-browser .members{margin-top:8px}
+  .sheet-browser .members button{border-color:#dce6ee;font-size:13px}
+  .sheet-browser .go{background:#056d70;color:white}
+  .sheet-browser .path{margin:8px 0;background:#f4f8fb;padding:8px 12px}
+  .evidence-sheet .sheet-body [hidden]{display:none}
+  .sheet-browser+.handoff{padding-top:8px}
+  @media(max-width:760px){.sheet-browser{padding:10px}.sheet-browser .issue:not(.paired){grid-template-columns:1fr 86px 50px}}
   .sheet-tools[hidden]{display:none}
   .handoff{font:16px/1.7 "Microsoft YaHei",Arial,sans-serif;color:#26374c;padding:24px 30px 0;background:white;overflow-wrap:anywhere}
-  .handoff .scene{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;font-size:19px;line-height:1.45;color:#244675}
+  .handoff .scene{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-size:15px;line-height:1.45;color:#40536d}
   .handoff .scene span{color:#9badc6}
-  .handoff .scene .editions{font-size:15px;color:#395679;border-left:1px solid #ccd9ea;padding-left:16px;margin-left:4px;font-weight:600}
+  .handoff .scene .editions{font-size:13px;color:#607189;margin-left:auto}
   .handoff h2{font-size:21px;line-height:1.45;font-weight:700;margin:10px 0 8px;color:#15263d}
   .handoff h2 em{font-style:normal;color:#be3344;white-space:nowrap}
   .handoff p{font-size:16px;line-height:1.7;margin:0}
   .handoff p:empty{display:none}
-  .handoff .reach{margin:16px 0 0;background:#f4f8ff;border:1px solid #e6eefb;border-radius:8px;overflow:hidden}
-  .handoff .reach summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 18px;padding:10px 15px;font-size:15px;color:#203956;cursor:pointer;list-style:none}
-  .handoff .reach b{color:#2254be}
-  .handoff .reach summary:after{content:"展开明细  ﹀";margin-left:auto;font-size:13px;color:#245cd8}
-  .handoff .reach[open] summary:after{content:"收起明细  ︿"}
+  .handoff .detail{white-space:pre-line}
+  .handoff .conclusions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:8px;margin:14px 0 8px;font-size:14px;align-items:start}
+  .handoff .conclusions section{background:#f5f7fa;padding:9px 14px;border-radius:7px;min-width:0}
+  .handoff .conclusions summary{cursor:pointer;color:#26374c}
+  .handoff .conclusions summary:hover,.handoff .reach summary:hover{color:#245cd8}
+  .handoff .group>summary{list-style:none;font-size:13px;color:#546780}
+  .handoff .group>summary:before,.handoff .reach summary:after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+  .handoff .group>summary:before{float:right;margin:5px 2px 0 8px}
+  .handoff .group[open]>summary:before,.handoff .reach[open] summary:after{transform:rotate(225deg);margin-top:8px}
+  .handoff .group small{margin-left:8px;font-size:12px}
+  .handoff .group .preview{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;color:#172b46}
+  .handoff .group[open] .preview{display:none}
+  .handoff .group>details{margin-top:5px}
+  .handoff .conclusions p{padding:4px 0 4px 16px;font-size:14px;white-space:pre-line;color:#51647e}
+  @media screen{.handoff .conclusions section{max-height:30vh;overflow:auto}}
+  .handoff .meta{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:4px 15px;margin:6px 0 10px}
+  .handoff .reach[open]{width:100%}
+  .handoff .reach summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:13px;color:#536780;cursor:pointer;list-style:none}
+  .handoff .reach summary:after{margin-top:-3px}
   .handoff .reach table{width:100%;border-collapse:collapse;font-size:14px;background:white}
   .handoff .reach :is(th,td){text-align:left;padding:8px 16px;border:0;border-top:1px solid #e6eefb}
   .handoff .reach :is(th,td):last-child{text-align:right;white-space:nowrap}
   .handoff .reach p{padding:9px 15px;font-size:13px;color:#536981}
-  .handoff .caption{display:flex;align-items:center;justify-content:space-between;gap:4px 14px;flex-wrap:wrap;margin:18px 0 10px}
   .handoff .where{font-size:13px;color:#62778c;display:flex;flex-wrap:wrap;gap:8px 18px}
-  .handoff .where a{display:inline;background:none;font-size:14px;border:0;color:#245cd8;padding:0;margin:0 0 0 6px}
+  .handoff .where a{display:inline;background:none;font-size:13px;border:0;color:#245cd8;padding:0;margin:0 0 0 6px}
   @media(max-width:650px){.handoff{padding:16px 15px 0}.handoff .scene,.handoff h2{font-size:17px}.handoff p{font-size:15px}}
   .trace-sheet{font:14px/1.6 "Microsoft YaHei",Arial,sans-serif;color:#415572;padding:0 18px 14px}
   .trace-sheet .trace-options,.trace-sheet .trace-colors{display:flex;align-items:center;flex-wrap:wrap;gap:7px 15px}
@@ -352,8 +497,6 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     .evidence-sheet:has([data-together]:checked) :is(.sheet-body,.sheet-preview){display:flex;flex-direction:column;flex:1;min-height:0}
     :is(.sheet-export,.evidence-sheet):has([data-together]:checked) .handoff{padding:14px 22px 0}
     :is(.sheet-export,.evidence-sheet):has([data-together]:checked) .handoff h2{margin:4px 0}
-    :is(.sheet-export,.evidence-sheet):has([data-together]:checked) .handoff .reach{margin-top:9px}
-    :is(.sheet-export,.evidence-sheet):has([data-together]:checked) .handoff .caption{margin:9px 0 6px}
     .trace-sheet:has([data-together]:checked){display:flex;flex-direction:column;flex:1;min-height:260px;padding:0 14px 6px}
     .trace-sheet:has([data-together]:checked) .trace-options{padding:5px 12px}
     .trace-sheet:has([data-together]:checked) .trace-panes{flex:1;min-height:0;overflow:auto}
@@ -383,21 +526,54 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       <div class="scene"><strong></strong><span>/</span><strong></strong><span class="editions"></span></div>
       <h2></h2><div class="account"><p class="detail"></p><p class="observation"></p>
         <p class="selection"></p><p class="note"></p></div>
-      <details class="reach"><summary><b>影响范围</b><span></span></summary></details>
-      <div class="caption"><b>Trace 证据</b><span class="where"></span></div>`;
+      <div class="meta"><details class="reach"><summary><b></b><span></span></summary></details>
+        <span class="where"></span></div>`;
     const fill=(selector,value)=>{el.querySelector(selector).textContent=value;};
     const scenario=el.querySelectorAll('.scene strong');
     scenario[0].textContent=brief.fields[0][1];scenario[1].textContent=brief.fields[1][1];
     fill('.editions',brief.editions);
     fill('h2',brief.title);
-    fill('.detail',brief.detail);fill('.observation',brief.observation);
-    const value=brief.detail.match(/(?:影响时长|累计阻塞贡献)\s*[+−-]?\d+(?:\.\d+)? ms/);
+    const detail=brief.conclusions.length?brief.detail.split('\n',1)[0]:brief.detail;
+    fill('.detail',detail);fill('.observation',brief.observation);
+    const value=detail.match(/(?:影响时长|累计阻塞贡献)\s*[+−-]?\d+(?:\.\d+)? ms/);
     if(value){
       const key=document.createElement('b');
       key.style.color=red;key.textContent=value[0];
-      el.querySelector('.detail').replaceChildren(brief.detail.slice(0,value.index),key,brief.detail.slice(value.index+value[0].length));
+      el.querySelector('.detail').replaceChildren(detail.slice(0,value.index),key,detail.slice(value.index+value[0].length));
     }
     fill('.selection',brief.selected);fill('.note',brief.note);
+    if(brief.conclusions.length){
+      const list=document.createElement('div');
+      list.className='conclusions';
+      let group,previous;
+      for(const row of brief.conclusions){
+        if(!previous||previous.label!==row.label||previous.side!==row.side){
+          const section=document.createElement('section');
+          section.innerHTML='<details class="group"><summary><strong></strong><small></small><span class="preview"></span></summary></details>';
+          group=section.firstElementChild;
+          group.querySelector('strong').textContent=row.label;
+          group.querySelector('.preview').textContent=row.name||row.description;
+          list.append(section);
+        }
+        previous=row;
+        if(!row.name||!row.description){
+          const line=document.createElement('p');
+          line.textContent=row.name||row.description;
+          group.append(line);
+          continue;
+        }
+        const entry=document.createElement('details');
+        const name=document.createElement('summary');
+        name.textContent=row.name;
+        const evidence=document.createElement('p');
+        evidence.textContent=row.description;
+        entry.append(name,evidence);
+        group.append(entry);
+      }
+      for(const el of list.querySelectorAll('.group'))el.querySelector('small').textContent=(el.childElementCount-1)+' 项';
+      el.querySelector('.account').append(list);
+    }
+    fill('.reach b',brief.scopeLabel);
     fill('.reach span',brief.scope);
     const reach=el.querySelector('.reach');
     if(impact.apps?.length){
@@ -432,7 +608,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
   function tracePanel(svg){
     const panel=document.createElement('section');
     panel.className='trace-sheet';
-    panel.innerHTML=`<div class="trace-options"><span class="trace-scale"></span>
+    panel.innerHTML=`<div class="trace-options"><strong>Trace 证据</strong><span class="trace-scale"></span>
       <label><input type="checkbox" data-enlarge>放大轨道</label></div>
       <div class="trace-panes"><div class="trace-stack"></div></div>`;
     panel.querySelector('.trace-scale').textContent=svg.brief.legend;
@@ -626,7 +802,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     const brief=handoff(input,windows,includePeer,focus,heading,note);
     root.brief=brief;
     root.impact=input.impact;
-    const metric=issue?.difference&&includePeer&&pair.confirmed&&issue.row?.comparison_tables?.[0]?.rows?.[0];
+    const metric=issue?.difference&&includePeer&&pair.confirmed&&issueMetric(issue.row);
     if(metric?.unit==='ms'&&[metric.target,metric.baseline,metric.delta].every(Number.isFinite)){
       for(const note of charts.querySelectorAll('[data-annotation]')){
         const i=Number(note.dataset.annotation);
@@ -647,10 +823,14 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     y+=4;
     paragraph(brief.detail,18,ink,500);
     paragraph(brief.observation,18,ink,500);
+    for(const row of brief.conclusions.slice(1)){
+      paragraph([row.label,row.name].filter(Boolean).join(' · '),17,'#244675',700);
+      paragraph(row.description,16,ink,500);
+    }
     paragraph(brief.selected,16,muted,500);
     paragraph(brief.note,16,ink,500);
     y+=8;
-    paragraph('影响范围',16,'#245cd8',700);
+    paragraph(brief.scopeLabel,16,'#245cd8',700);
     paragraph(brief.scope,17,ink,500);
     y+=8;
     add('path',{d:'M22 '+y+' H1118',stroke:'#dfe6ee'});
@@ -713,6 +893,144 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('图片编码失败'))));
   }
 
+  function issueMetric(row){
+    return row?.comparison_tables?.[0]?.rows?.find(m=>m.unit==='ms');
+  }
+
+  function callPath(w,focus){
+    const calls=(w.tracks||[]).filter(t=>t.kind!=='state'&&t.kind!=='wakeup'&&
+      String(t.thread_id??t.thread_key)===focus.thread&&String(t.source_id??w.source_id??'')===focus.source)
+      .flatMap(t=>t.events);
+    const byId=new Map(calls.map(e=>[String(e.id),e]));
+    // On a state lane show the innermost recorded call at the start of the interval.
+    const leaf=byId.get(focus.id)||calls.filter(e=>e.start_ms<=focus.start&&focus.start<e.end_ms)
+      .sort((a,b)=>b.depth-a.depth||b.start_ms-a.start_ms)[0];
+    const names=[];
+    for(let event=leaf;event;event=byId.get(String(event.parent_event_id))){
+      names.unshift(event.name);
+      byId.delete(String(event.id));
+      if(event.parent_event_id==null)break;
+    }
+    return names.join('  ›  ');
+  }
+
+  // The sheet navigates the exact rows already admitted by the frame card.
+  function browser(input,pair,view,tabs,windows,editions,go){
+    const {labels,delta,status}=pair;
+    const {page,tab,at,member,chain}=view;
+    const root=document.createElement('section');
+    root.className='sheet-browser';
+    const add=(el,tag,value,cls)=>{
+      const child=document.createElement(tag);
+      if(cls)child.className=cls;
+      child.textContent=value;
+      el.append(child);
+      return child;
+    };
+    const button=(el,text,key,next,selected)=>{
+      const btn=add(el,'button',text);
+      btn.type='button';
+      if(key)btn.dataset.view=key;
+      if(selected!=null)btn.setAttribute('aria-pressed',selected);
+      btn.onclick=()=>go(next);
+      return btn;
+    };
+    const caption=r=>{
+      const worker=r.traceBinding?.worker;
+      const cut=r.root_cause.indexOf('阻塞，');
+      if(!worker||cut<0)return r.root_cause;
+      const reason=r.root_cause.slice(cut+3).replace(/影响时长增加$/,'').replace(/负载增加$/,'高负载');
+      return (worker.display_thread_name||worker.thread_name)+' · '+reason;
+    };
+    const paired=!!tabs.diff;
+    const nav=add(root,'nav','');
+    if(paired)button(nav,'问题摘要','summary',{page:'summary'},page==='summary');
+    button(nav,paired?'差异与根因':'单帧根因','analysis',{page:'analysis',tab,at:Math.max(0,at)},page==='analysis');
+    button(nav,page==='summary'?'整帧轨道':'Trace 证据','trace',{...view,page:'trace',at:page==='summary'?-1:at},page==='trace');
+    const head=add(root,'div','','head');
+    const {app,action}=activity(input.item);
+    const frames=input.frames.map((f,i)=>{
+      if(!f||(!paired&&i!==Number(tab)))return '';
+      const duration=(f.frame_attribution||f.frame_information?.frame_attribution)?.duration_us;
+      return [labels[i],f.vsync_id!=null?'VSync '+f.vsync_id:'',duration!=null?ms(duration/1000):''].filter(Boolean).join(' ');
+    });
+    const title=add(head,'div','');
+    add(title,'small',[app,action,status,editions].filter(Boolean).join('　·　'));
+    add(title,'h2',frames.filter(Boolean).join('　 /　 '));
+    if(paired&&delta!=null)add(head,'b','整帧净差　'+(delta>0?'+':'')+ms(delta),delta>0?'increase':'');
+    const rows=tabs[tab],row=rows?.[at],diff=tab==='diff';
+    if(page==='trace'){
+      if(row){
+        const line=add(root,'div','','head');
+        add(line,'strong',caption(row)).title=row.root_cause;
+        if(member)add(line,'span',input.memberNote);
+        else if(diff)add(line,'span',labels[0]+'侧多 '+ms(row.impact_us/1000),'increase');
+        if(windows.some(w=>w?.evidence_relation_marks?.length)||!chain)
+          button(line,chain?'只看直接唤醒':'显示完整唤醒链','chain',{...view,chain:!chain});
+      }
+      return root;
+    }
+    if(page==='analysis'){
+      const choices=add(root,'nav','');
+      for(const key of ['0','diff','1']){
+        if(!tabs[key])continue;
+        button(choices,(key==='diff'?'差异分析':labels[key]+'帧根因')+'　'+tabs[key].length,key,
+          {page,tab:key,at:0},key===tab);
+      }
+    }else add(root,'strong','主要劣化项');
+    const summary=page==='summary';
+    const list=summary?tabs.diff.slice(0,2):rows;
+    if(!list.length)add(root,'p',diff?'本次对比没有达到展示条件的劣化项。':'没有可展示的单帧根因。');
+    else{
+      const table=add(root,'div','','issues');
+      const cls=diff?'issue paired':'issue';
+      const headerRow=add(table,'div','',cls+' labels');
+      for(const name of diff?['影响时长（ms）',...labels,'增量','相对大小']:['单帧根因','影响（ms）','相对大小'])add(headerRow,'span',name);
+      const largest=Math.max(...list.map(r=>r.impact_us));
+      for(const [i,r] of list.entries()){
+        const entry=button(table,'',null,{page:'analysis',tab,at:i},!summary&&i===at);
+        entry.className=cls;
+        entry.dataset[summary?'summaryIssue':'issueRow']=i;
+        entry.title=r.root_cause;
+        add(entry,'span',caption(r));
+        if(diff){
+          const metric=issueMetric(r);
+          for(const n of [metric?.target,metric?.baseline])add(entry,'span',Number.isFinite(n)?n.toFixed(3):'—');
+        }
+        add(entry,'span',r.impact_us==null?'—':(diff?'+':'')+(r.impact_us/1000).toFixed(3),diff?'increase':'');
+        add(add(entry,'span','','bar'),'i','').style.width=(largest?r.impact_us*100/largest:0)+'%';
+      }
+    }
+    if(summary){
+      const line=add(root,'div','','head');
+      button(line,'查看差异与根因　→','details',{page:'analysis',tab,at:0}).className='go';
+      add(line,'small','仅列劣化项，整帧净差包含改善项。');
+    }else if(row){
+      const detail=add(root,'div','','detail-box');
+      add(detail,'strong',caption(row)).title=row.root_cause;
+      const counts=row.comparison_tables?.[0]?.rows?.find(m=>m.metric==='cnt');
+      if(counts)add(detail,'small','调用次数　'+labels[0]+' '+counts.target+' 次　/　'+labels[1]+' '+counts.baseline+' 次');
+      for(const side of diff?[0,1]:[Number(tab)]){
+        const members=issueMembers(row,side);
+        if(!members.length)continue;
+        const line=add(detail,'div','','members');
+        add(line,'small',labels[side]+' · '+members.length+' 个成员');
+        for(const m of members){
+          const btn=button(line,m.thread_name+'　TID '+m.thread_id+'　'+ms(m.impact_us/1000)+' ↗',null,
+            {page:'trace',tab,at,member:{...m,side}});
+          btn.dataset.memberSide=side;
+          btn.dataset.tid=m.thread_id;
+        }
+      }
+      const line=add(detail,'div','','head');
+      button(line,'定位 Trace 证据　→','locate',{page:'trace',tab,at}).className='go';
+      const metric=diff&&issueMetric(row);
+      if(metric&&Number.isFinite(metric.baseline)&&Number.isFinite(metric.target))
+        add(line,'small',metric.baseline===0?labels[0]+'侧有贡献，'+labels[1]+'侧为 0':'两侧均有，'+labels[0]+'多 '+ms(row.impact_us/1000));
+    }
+    return root;
+  }
+
   async function open(input){
     const {item,frames,issue}=input;
     const dialog=document.createElement('dialog');
@@ -741,7 +1059,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     const [title,note]=dialog.querySelectorAll('.sheet-fields input');
     const peer=find('[data-peer]'),clear=find('[data-clear]'),status=find('[role=status]');
     const copy=find('[data-copy]'),save=find('[data-save]'),panel=find('.sheet-preview');
-    const initial=issue?.name||item.test_scene_name||'整帧分析';
+    const initial=issue?.name||input.locator?.name||'整帧分析';
     input.initial=initial;
     const {restore}=input;
     const jump=find('[data-trace]'),body=find('.sheet-body'),fields=find('.sheet-fields');
@@ -772,12 +1090,42 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     try{evidence=await input.load();}
     catch(error){status.textContent='读取证据失败，请关闭后重试。'+error.message;return;}
     if(!dialog.open)return;
-    const {confirmed,labels}=pairing(input);
-    const windows=frames.map((frame,i)=>frame&&project(evidence?.[i?'baseline':'target'],frame,input.rows[i],issue,i,confirmed));
-    let focus=null,brief;
+    const pair=pairing(input),{confirmed,labels}=pair;
+    const tabs={};
+    if(input.differences!==undefined&&input.rows[0]?.length&&(!issue||issue.row)){
+      tabs[0]=input.rows[0];
+      if(input.rows[1]?.length)tabs[1]=input.rows[1];
+      if(confirmed&&input.differences)tabs.diff=input.differences.filter(row=>row.impact_us>0);
+    }
+    const initialInput=input;
+    let windows,focus=null,brief,view;
     const message=find('[data-message]');
-
-    jump.onclick=()=>{body.scrollTop=panel.offsetTop;};
+    const whole=()=>({page:tabs.diff?'summary':'analysis',tab:tabs.diff?'diff':'0',at:0});
+    function go(next){
+      const {page,at=0,tab=tabs.diff?'diff':'0',member,chain=true}=next;
+      const row=tabs[tab]?.[at];
+      const difference=tab==='diff',selected=difference?0:Number(tab);
+      const selection=page==='summary'||!row?null:{name:row.root_cause,description:row.evidence,row,selected,difference};
+      view={page,tab,at,member,chain};
+      const impact=selection?.row===input.issue?.row?input.impact:initialInput.impactFor(selection);
+      const memberNote=member&&[labels[member.side]+'侧定位',member.thread_name,'TID '+member.thread_id,ms(member.impact_us/1000)].join('　');
+      input={...initialInput,issue:selection,memberNote,impact,conclusions:selection?[]:tabs.diff?.map(r=>({
+        difference:true,label:'差异分析',name:r.root_cause,description:r.evidence}))||initialInput.conclusions};
+      peer.checked=difference;
+      peer.parentElement.hidden=true;
+      focus=null;
+      projectWindows();
+      redraw();
+      body.scrollTop=0;
+    }
+    function projectWindows(){
+      windows=frames.map((frame,i)=>frame&&project(evidence?.[i?'baseline':'target'],frame,input.rows[i],
+        input.issue,i,confirmed,view?.member?.side===i?view.member:null,view?.chain));
+    }
+    jump.onclick=()=>{
+      if(view&&view.page!=='trace')go({...view,page:'trace',at:view.page==='summary'?-1:view.at});
+      else body.scrollTop=panel.offsetTop;
+    };
     function redraw(){
       clear.hidden=!focus;
       url.hidden=true;
@@ -786,7 +1134,43 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       const svg=sheet(input,windows,focus,title.value,note.value,peer.checked);
       brief=svg.brief;
       title.placeholder=brief.defaultTitle;
-      find('.sheet-summary').replaceChildren(reader(svg,input.links));
+      const summary=find('.sheet-summary');
+      const article=reader(svg,input.links);
+      summary.replaceChildren(article);
+      if(view){
+        const nav=browser(input,pair,view,tabs,windows,brief.editions,go);
+        summary.prepend(nav);
+        article.querySelector('.scene').hidden=true;
+        article.querySelector('h2').hidden=!title.value;
+        const detail=article.querySelector('.detail');
+        if(input.issue?.row?.traceBinding?.worker){
+          const extra=document.createElement('details');
+          extra.innerHTML='<summary>查看完整结论与计量明细</summary>';
+          detail.replaceWith(extra);
+          extra.append(detail);
+        }
+        article.querySelector('.account').hidden=view.page==='summary'&&!note.value;
+        if(view.page==='summary'){
+          article.querySelector('.conclusions')?.remove();
+          article.querySelector('.detail').hidden=true;
+          article.querySelector('.meta').hidden=true;
+        }
+        panel.hidden=view.page!=='trace';
+        if(focus){
+          const path=callPath(windows[focus.index],focus);
+          if(path){
+            const stack=document.createElement('div');
+            stack.className='path';
+            stack.textContent=labels[focus.index]+' · 调用栈　'+path;
+            nav.append(stack);
+          }
+        }
+        if(panel.hidden){
+          panel.replaceChildren();
+          status.textContent='';
+          return;
+        }
+      }
       const zoom=panel.querySelector('[data-enlarge]')?.checked;
       const together=panel.querySelector('[data-together]')?.checked;
       panel.replaceChildren(tracePanel(svg));
@@ -818,7 +1202,8 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       if(!spot)return;
       selectSpot(spot);
       redraw();
-      if(!panel.querySelector('[data-together]:checked'))body.scrollTop=body.scrollHeight;
+      if(find('.sheet-browser .path'))body.scrollTop=0;
+      else if(!panel.querySelector('[data-together]:checked'))body.scrollTop=body.scrollHeight;
     };
     panel.onkeydown=event=>{
       if(event.key!=='Enter'&&event.key!==' ')return;
@@ -826,7 +1211,22 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       event.preventDefault();
       event.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));
     };
-    redraw();
+    const firstTab=issue?.difference?'diff':String(issue?.selected||0);
+    const originalIndex=tabs[firstTab]?.indexOf(issue?.row);
+    if(tabs[0]&&(!issue||originalIndex>=0)){
+      const start=issue?{page:'trace',tab:firstTab,at:originalIndex}:whole();
+      const saved=restore?.view;
+      const row=saved&&tabs[saved.tab]?.[saved.at];
+      if(saved&&((row&&row.root_cause===saved.name)||(saved.at===-1&&tabs[saved.tab])||
+         (saved.page==='summary'&&tabs.diff))){
+        const member=saved.member&&issueMembers(row,saved.member.side).find(m=>
+          m.thread_id===saved.member.id&&m.incarnation===saved.member.incarnation);
+        go({...saved,member:member&&{...member,side:saved.member.side}});
+      }else go(start);
+    }else{
+      projectWindows();
+      redraw();
+    }
     if(restore?.focus){
       const match=[...panel.querySelectorAll('[data-spot]')].find(s=>{
         const d=s.dataset;
@@ -868,6 +1268,10 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     message.onclick=link.onclick=async event=>{
       const asMessage=event.currentTarget===message;
       const state={...input.locator,peer:peer.checked};
+      if(view){
+        const {member}=view;
+        state.view={...view,name:input.issue?.name,member:member&&{side:member.side,id:member.thread_id,incarnation:member.incarnation}};
+      }
       if(title.value)state.title=title.value;
       if(note.value)state.note=note.value;
       if(focus)state.focus=[focus.index,focus.id,focus.source,focus.thread,focus.kind,focus.spot];
@@ -909,5 +1313,5 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       }catch(error){status.textContent='图片生成失败。'+error.message;}
     };
   }
-  return {open,pairing,project,impact,shareURL,markDifferences,handoff};
+  return {open,pairing,project,issueMembers,impact,shareURL,markDifferences,handoff,frameConclusions};
 })();
