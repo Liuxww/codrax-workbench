@@ -2,7 +2,7 @@
 
 第一次使用，跟着“快速上手”完成登录、分析和查看报告。已有数据可直接[创建分析任务](#step-6)，拿到丢帧对比报告后从[应用统计](#step-7)和[操作统计](#step-8)开始。
 
-按目录找到要做的事，跟着图文步骤操作。看到“播放演示”时，也可以跟随视频中的鼠标提示操作。点标题旁的 **复制链接**，对方无需登录即可查看这一节。
+按目录找到要做的事，点击“播放演示”听中文讲解，跟随鼠标旁的提示操作。在线阅读时，点标题旁的 **复制链接**，对方无需登录即可查看这一节。离线阅读请先解压整个手册，保留网页旁的 `guide` 文件夹。
 
 <section aria-label="快速上手">
 
@@ -59,11 +59,13 @@
 | 想回答的问题 | 建议阅读顺序 |
 | --- | --- |
 | 新版本的卡顿多在哪里？ | [应用统计](#step-7) → [操作统计](#step-8) → [筛选异常帧](#step-9) |
+| 旧版丢帧、新版恢复正常的地方有哪些？ | [从基线反查目标帧](#step-25) → [核对匹配](#step-14) |
 | 这处丢帧是新增的吗？两帧匹配得准吗？ | [搜索帧号](#step-9) → [校验帧匹配结果](#step-14) |
-| 确认匹配后，怎么查耗时差异？ | [核对双侧调用](#step-10) → [回放用户操作](#step-13) |
+| 确认匹配后，怎么查耗时差异？ | [核对双侧调用](#step-10) → [回放用户操作](#step-13) → [回放验收](#step-26) |
 | 怎么把问题交给同事排查？ | [传递单条根因](#step-11) 或 [分享整帧证据](#step-12) |
 | 对分析结论还有疑问？ | [对此帧提问](#step-15) → [提交反馈并跟踪](#step-16) |
-| 想知道应用为什么启动慢？ | [创建启动任务](#step-17) → [阅读启动报告](#step-18) |
+| 分析已经结束，还能补查吗？ | [复查调度等待](#step-28) 或 [保留原报告并补查](#step-29) |
+| 想知道应用为什么启动慢？ | [创建启动任务](#step-17) → [阅读启动报告](#step-18) → [对比多次启动](#step-27) |
 | 只有一个版本，或两版执行次数不同？ | [分析单版本](#step-19) 或 [排除执行差异](#step-20) → [复核候选帧](#step-21) |
 | 想只分析 Trace 的一段时间？ | [创建分析任务](#step-6) → [用 Excel 指定时间窗](#step-24) |
 | 想通过对话发起分析或复用方法？ | [对话提交](#step-22) 或 [个人技能](#step-23) |
@@ -78,7 +80,7 @@
 
 本地文件选“上传文件”。已有[下载链接](#direct)、[共享目录](#step-4)或[版本数据](#step-5)时，可以直接选择对应的接入方式。
 
-选择 Trace 原始文件或 ZIP，类型选“Trace / ZIP”，点“上传并准备”。大文件上传中断时，可以[继续上传](#resume)。
+类型选“Trace / ZIP”，可以一次选择多个 Trace 或 ZIP。点“上传并准备”后，工作台逐个检查文件。看到“已复用”时无需再次上传，到“任务管理”核对准备状态即可。大文件上传中断时，可以[继续上传](#resume)。
 
 <figure><a href="guide/upload.png" target="_blank" rel="noopener"><img src="guide/upload.png" width="780" height="462" alt="上传 Trace 或单独提交 Excel 时间窗表，注意核对类型" loading="lazy"></a><figcaption>上传 Trace 或单独提交 Excel 时间窗表，注意核对类型 · 点击图片放大</figcaption></figure>
 
@@ -127,7 +129,10 @@
 2. 需要多个指定文件时，点“Trace 筛选清单（可选）→ 下载 Excel 模板”。在“Trace清单”工作表保留 A1 的“Trace文件名”，从 A2 开始粘贴 OSS 结果中的路径列，每行一条。也可以直接填带扩展名的文件名。
 3. 选择清单，点“校验并使用清单”，再点“后台准备”。清单按最后一级文件名匹配，区分大小写。重复项自动去重，未找到的文件会跳过。
 
-例如，粘贴 `oss://demo/music_01/hitrace/scroll.ftrace` 和填写 `scroll.ftrace` 的匹配结果相同。工作台在你选定的共享目录中查找文件，不会从 OSS 下载。准备完成后，在“新建分析”核对命中数和未找到的文件数。分析不会删除共享目录的原始文件。
+例如，粘贴 `oss://demo/music_01/hitrace/scroll.ftrace` 和填写 `scroll.ftrace` 的匹配结果相同。工作台在选定的共享目录中查找文件，不会从 OSS 下载，也不会删除共享目录的原始文件。
+
+- **换目录时**，重新核对已校验的清单。要准备整个目录，先点“移除清单”，再点“后台准备”。
+- **缺少文件时**，在“新建分析”核对命中数。到“数据接入 → 管理已接入数据”，展开“未找到 … 个文件名（已跳过）”核对大小写和扩展名，也可以点“下载筛选明细”保存清单匹配结果。
 
 ## 按版本获取数据 {#step-5}
 
@@ -189,6 +194,16 @@
 安卓和卓易通的雷达帧数留空时沿用配置。鸿蒙按固定时长规则判断。其他识别方式见[平台和分析选项](#options)。
 
 > 视频中标有“可选”的步骤可按需操作。做版本对比时，可在“分析思路”里写明想核对的问题。任务完成后，按[查找与下载报告](#step-3)查看结果。
+
+### 确认实际选中的数据和用例
+
+翻页或更换搜索词会保留已勾选的数据。看到“筛选外仍选中 … 份”时，清空搜索框，逐页核对勾选项和目标、基线角色，取消多选的数据。
+
+对比时，工作台先分别汇总两侧的用例，再列出两侧共有的用例。选中一个用例会包含它的全部执行。
+
+- 搜索用例后点“全选当前结果”，会追加到已有选择。可以换关键词继续选，核对总数后点“完成选择”。
+- “清空选择”会清掉全部已选用例，包括当前搜索结果之外的用例。只想放弃本次修改时点“取消”。
+- 超过 20 个用例时建议分批提交，以降低超时风险。
 
 ## 对比两份 Trace {#compare}
 
@@ -259,13 +274,13 @@
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1280" height="810" poster="guide/sheet.png" src="guide/sheet.mp4" aria-label="使用 Excel 指定分析时间窗，无配音，画面有操作提示"><a href="guide/sheet.mp4">打开演示：使用 Excel 指定分析时间窗</a></video>
+<video controls playsinline preload="none" width="1280" height="810" poster="guide/sheet.png" src="guide/sheet.mp4" aria-label="使用 Excel 指定分析时间窗，含中文讲解和操作提示"><a href="guide/sheet.mp4">打开演示：使用 Excel 指定分析时间窗</a></video>
 <figcaption><span>操作演示</span><div>分析 scroll.ftrace 中 1000 至 1020 毫秒的区间</div></figcaption>
 </figure>
 
 1. **填写模板**在“数据接入 → 上传文件”下载模板。第一行保留表头，从第二行填写 Trace 文件名、应用名、开始和结束时间。
-2. **准备数据**单独上传 window.xlsx，确认类型为“Excel 时间窗”。准备完成后新建分析，同时勾选表格和它引用的 scroll.ftrace。
-3. **核对角色**两行都设为“目标”。选择安卓应用，核对 Fence 间隔阈值后提交。
+2. **准备数据**单独选择 `window.xlsx`，把类型切到“Excel 时间窗”，再点“上传并准备”。准备完成后新建分析，同时勾选表格和它引用的 `scroll.ftrace`。
+3. **核对角色**两行都设为“目标”。选择“安卓应用”和“Excel 时间窗丢帧分析”，核对 Fence 间隔阈值后提交。
 
 </div>
 
@@ -297,7 +312,7 @@
 1. 回到“数据接入 → 上传文件”，选择填写好的 Excel。
 2. 类型选“Excel 时间窗”，点“上传并准备”。准备完成后点“新建分析”，选择窗口表。
 3. 表中引用已接入 Trace 时，同时勾选对应的 Trace 数据。
-4. 选择平台，并选择“丢帧分析”或“应用启动分析”。
+4. 选择平台，并选择“Excel 时间窗丢帧分析”或“应用启动分析”。
 5. 核对配置后提交。
 
 同一 Trace 可以填写多行，不同 Trace 也可以放在一张表中。引用同名文件发生歧义时，改用明确路径。
@@ -318,7 +333,7 @@
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/single.png" src="guide/single.mp4" aria-label="分析单版本丢帧报告，无配音，画面有操作提示"><a href="guide/single.mp4">打开演示：分析单版本丢帧报告</a></video>
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/single.png" src="guide/single.mp4" aria-label="分析单版本丢帧报告，含中文讲解和操作提示"><a href="guide/single.mp4">打开演示：分析单版本丢帧报告</a></video>
 <figcaption><span>操作演示</span><div>从 36 个丢帧中找出音乐列表的重复布局</div></figcaption>
 </figure>
 
@@ -330,6 +345,8 @@
 
 > 根因计次和应用丢帧数来自不同统计，两项数量相同也要逐帧核对。报告提供“丢帧页面分布”时，可按页面缩小排查范围。没有基线时，无法判断问题是否新增。
 
+总览中若有“查看详细帧”，可以直接跳到相关帧。需要按责任领域排查时，在总览下方选领域，搜索应用、场景或根因，点典型帧核对证据。“复制问题”可以带走文字摘要。需要跟踪处理状态时，请[提交反馈](#step-16)。
+
 ## 从应用统计找丢帧增量 {#step-7}
 
 <div class="lesson">
@@ -339,8 +356,8 @@
 </figure>
 
 1. **找增量最大的应用**在“应用丢帧数量对比”看差值列。音乐排在第一，目标版 1014 丢了 12 帧，基线版 1007 丢了 6 帧，差值为 +6。
-2. **查增量来自哪个操作**点音乐这一行的“查看分析”。应用总结显示，增量集中在“音乐列表滑动”用例的“快速滑动”操作。
-3. **核对执行次数**看“操作统计与执行覆盖”。两版共同执行 3 次，同次差值仍为 +6。关闭应用分析，在下方的[操作统计](#step-8)继续查。
+2. **查增量来自哪个操作**点音乐这一行的“查看分析”。在“辅助统计与快速分析”下展开“测试任务执行与对照覆盖”，找到“音乐列表滑动”用例的“快速滑动”操作。
+3. **核对执行次数**两版共同执行 3 次，同次差值仍为 +6。关闭应用分析，点应用名“音乐”，下方的[操作统计](#step-8)就只列这个应用涉及的操作。点“返回全部操作”取消筛选。
 
 </div>
 
@@ -366,7 +383,7 @@
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/coverage.png" src="guide/coverage.mp4" aria-label="判断执行次数差异的影响，无配音，画面有操作提示"><a href="guide/coverage.mp4">打开演示：判断执行次数差异的影响</a></video>
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/coverage.png" src="guide/coverage.mp4" aria-label="判断执行次数差异的影响，含中文讲解和操作提示"><a href="guide/coverage.mp4">打开演示：判断执行次数差异的影响</a></video>
 <figcaption><span>操作演示</span><div>目标多丢 6 帧，为什么同次操作只多 2 帧？</div></figcaption>
 </figure>
 
@@ -444,6 +461,31 @@
 
 > 查绝对耗时选“当前帧时长”，查版本增量选“帧时长差值”。要按结论查找，可输入根因关键词并勾选“只看首因”。“只看 Trace 证据图”可筛出带图的帧。
 
+## 从基线反查目标帧 {#step-25}
+
+<div class="lesson" id="reverse-frames">
+<figure class="demo">
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/reverse.png" src="guide/reverse.mp4" aria-label="演示如何区分目标未丢帧和未匹配，含中文讲解和操作提示"><a href="guide/reverse.mp4">打开演示：从基线反查目标帧</a></video>
+<figcaption><span>操作演示</span><div>两次筛选都剩 6 帧，哪些可能是新版改善？</div></figcaption>
+</figure>
+
+1. **换到基线视图**打开“帧分析”，清空无关的搜索词和时长限制。“查看版本”选“基线版本丢帧”，本例共 24 帧。
+2. **查可能改善的帧**在“目标匹配状态”勾选“已匹配”，剩 18 帧。再选“目标帧状态 → 目标未丢帧”，剩 6 帧。先[核对帧对](#step-14)，再判断是否改善。
+3. **查没有对应帧的记录**清空目标帧状态，取消“已匹配”，改选“未匹配”。这次看到的是另外 6 帧，缺少目标侧对照。
+
+</div>
+
+### 双向筛选速查 {#filter-reference}
+
+| 想找的帧 | 如何筛选 |
+| --- | --- |
+| 新增丢帧 | 查看“目标版本丢帧”，基线匹配状态选“已匹配”，基线帧状态选“基线未丢帧”。 |
+| 可能改善 | 查看“基线版本丢帧”，目标匹配状态选“已匹配”，目标帧状态选“目标未丢帧”。 |
+| 两版都丢帧 | 查看“基线版本丢帧”，目标匹配状态选“已匹配”，目标帧状态选“目标丢帧”。 |
+| 找不到目标帧 | 查看“基线版本丢帧”，目标匹配状态选“未匹配”，清空目标帧状态。 |
+
+基线视图按基线帧自身的时长筛选。要看“目标 − 基线”的时长差值，切回目标视图。判断改善或新增前先[核对两帧是否对应](#step-14)。未匹配的帧不能算作改善。旧报告提示未保存完整基线丢帧卡片时，需要用更新后的程序重新分析。
+
 ## 对照单帧和 Trace 证据 {#step-10}
 
 <div class="lesson">
@@ -480,6 +522,26 @@
 
 > 回放使用 Trace 事件还原操作，页面和手势为示意。并排播放方便比较操作过程。要判断两帧是否对应，请回到帧卡片，[校验帧匹配结果](#step-14)。回放内容取决于采集到的触点、页面和绘制事件。
 
+### 核对回放与原始时间
+
+切换到“阶段对齐”后，播放器会改变各段速度，让共同事件同步出现。要量耗时，点“切换到原始时间”，按帧卡上的原始时间核对。
+
+## 验收操作回放并导出结果 {#step-26}
+
+<div class="lesson">
+<figure class="demo">
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/review.png" src="guide/review.mp4" aria-label="定位检查时刻并记录人工复核结论，含中文讲解和操作提示"><a href="guide/review.mp4">打开演示：验收操作回放并导出结果</a></video>
+<figcaption><span>操作演示</span><div>核对执行 101 的快速滑动，导出两条人工复核记录</div></figcaption>
+</figure>
+
+1. **查找记录**操作统计中有“回放验收”时，点开后先看“优先抽查”。也可以输入用例、应用名或执行 ID。本例查找执行 101。
+2. **定位检查时刻**核对版本和操作名，在“快速滑动”点“定位”，对照 0.580 秒的触点与丢帧标记。关闭回放，返回验收列表。
+3. **记录并导出**本例将“快速滑动”标为“符合预期”。“返回桌面”缺少轨道，选“无法判断”。点“导出复核结果”保存 JSON。
+
+</div>
+
+> 发现标记与回放数据不符时选“确认异常”。验收检查的是播放器和已采集数据是否一致，实际屏幕内容仍需结合录屏核对。
+
 ## 校验帧匹配结果 {#step-14}
 
 <div class="lesson">
@@ -505,7 +567,7 @@
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/candidates.png" src="guide/candidates.mp4" aria-label="切换基线候选帧并复核，无配音，画面有操作提示"><a href="guide/candidates.mp4">打开演示：切换基线候选帧并复核</a></video>
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/candidates.png" src="guide/candidates.mp4" aria-label="切换基线候选帧并复核，含中文讲解和操作提示"><a href="guide/candidates.mp4">打开演示：切换基线候选帧并复核</a></video>
 <figcaption><span>操作演示</span><div>预览 2102，再回到原选基线帧 2101</div></figcaption>
 </figure>
 
@@ -525,7 +587,7 @@
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1280" height="810" poster="guide/starttask.png" src="guide/starttask.mp4" aria-label="创建应用启动分析任务，无配音，画面有操作提示"><a href="guide/starttask.mp4">打开演示：创建应用启动分析任务</a></video>
+<video controls playsinline preload="none" width="1280" height="810" poster="guide/starttask.png" src="guide/starttask.mp4" aria-label="创建应用启动分析任务，含中文讲解和操作提示"><a href="guide/starttask.mp4">打开演示：创建应用启动分析任务</a></video>
 <figcaption><span>操作演示</span><div>选择安卓样本 launch.ftrace，自动识别启动</div></figcaption>
 </figure>
 
@@ -541,7 +603,7 @@
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/startread.png" src="guide/startread.mp4" aria-label="阅读启动报告并定位耗时，无配音，画面有操作提示"><a href="guide/startread.mp4">打开演示：阅读启动报告并定位耗时</a></video>
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/startread.png" src="guide/startread.mp4" aria-label="阅读启动报告并定位耗时，含中文讲解和操作提示"><a href="guide/startread.mp4">打开演示：阅读启动报告并定位耗时</a></video>
 <figcaption><span>操作演示</span><div>鸿蒙示例中，首帧绘制用了 200 ms，启动完成时间未知</div></figcaption>
 </figure>
 
@@ -552,6 +614,24 @@
 </div>
 
 > 本节另用鸿蒙教学样本。比较两个版本前，先核对应用、启动类型、起点和终点。首帧绘制完成与首帧送显是不同事件。某侧缺少对应事件时，只比较两侧都能确认的阶段。
+
+## 对比多次启动 {#step-27}
+
+<div class="lesson">
+<figure class="demo">
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/startcompare.png" src="guide/startcompare.mp4" aria-label="对照两批启动的中位数和一次启动相对基线均值的差异，含中文讲解和操作提示"><a href="guide/startcompare.mp4">打开演示：对比多次启动</a></video>
+<figcaption><span>操作演示</span><div>为什么批次慢了 40 ms，单次启动却只多了 30 ms？</div></figcaption>
+</figure>
+
+1. **看批次趋势**在总览核对应用、启动类型和样本数。本例是安卓音乐应用，两版各 3 次冷启动。首帧耗时中位数从 180 ms 增至 220 ms，增加 40 ms。
+2. **找具体样本**点“查看接近目标中位数的启动样本”，也可以在“启动详情”按应用和记录切换。本次目标耗时 220 ms，基线组均值 190 ms，差值为 30 ms。
+3. **核对统计基线**查看“统计基线明细”。“时序对照”展示的是基线第 1 次启动，耗时 180 ms。计算单次差值时用表中标注的组均值。
+
+</div>
+
+### 中位数和均值怎么算
+
+基线 3 次启动的首帧耗时分别为 180、160、230 ms，排序后中间值为 180 ms，平均值为 190 ms。每个阶段独立统计中位数，不能把各阶段的中位数相加当作一次启动的总耗时。
 
 </section>
 
@@ -567,7 +647,7 @@
 
 1. **选中一条根因**在目标帧 3101 的帧卡上，找到“列表重复布局”，点这条根因旁的“传递问题”。
 2. **核对影响范围**“影响范围”显示 1 个操作、12 帧。点“展开明细”，确认这 12 帧都在音乐的快速滑动操作中。
-3. **分享文字**点“复制问题描述”，把这条根因和影响范围发给负责排查的同事。
+3. **分享文字**点“复制问题描述”。在线报告会自动附上证据链接，拿到链接的人无需登录即可查看证据单和原报告。发送前核对接收人和内容，只想分享文字时先删掉链接。
 
 </div>
 
@@ -588,13 +668,13 @@
 
 </div>
 
-> “复制本机链接”适合自己重新定位。给同事发送图片或独立证据单前，先检查说明和 Trace 链接中的信息。分享在线报告前，确认对方有查看权限。
+> 在线报告中点“复制传递链接”可分享当前证据单和原报告。视频演示的是本地报告，“复制本机链接”只适用于本机相同路径。导出的独立证据单包含图、问题分布和原始链接，不含 Trace 文件。转发前检查说明和链接中的信息。
 
 ## 在报告里对指定帧提问 {#step-15}
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1440" height="900" poster="guide/askframe.png" src="guide/askframe.mp4" aria-label="在报告里对指定帧提问，无配音，画面有操作提示"><a href="guide/askframe.mp4">打开演示：在报告里对指定帧提问</a></video>
+<video controls playsinline preload="none" width="1440" height="900" poster="guide/askframe.png" src="guide/askframe.mp4" aria-label="在报告里对指定帧提问，含中文讲解和操作提示"><a href="guide/askframe.mp4">打开演示：在报告里对指定帧提问</a></video>
 <figcaption><span>操作演示</span><div>两帧相差 46 ms，布局能解释多少？</div></figcaption>
 </figure>
 
@@ -610,13 +690,13 @@
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1440" height="900" poster="guide/feedback.png" src="guide/feedback.mp4" aria-label="提交帧问题并跟踪处理，无配音，画面有操作提示"><a href="guide/feedback.mp4">打开演示：提交帧问题并跟踪处理</a></video>
+<video controls playsinline preload="none" width="1440" height="900" poster="guide/feedback.png" src="guide/feedback.mp4" aria-label="提交帧问题并跟踪处理，含中文讲解和操作提示"><a href="guide/feedback.mp4">打开演示：提交帧问题并跟踪处理</a></video>
 <figcaption><span>操作演示</span><div>从目标帧 3101 提交反馈，回到原帧复查</div></figcaption>
 </figure>
 
 1. **选择入口**在线报告顶部的“反馈报告问题”针对整份报告。要附上当前帧，在帧卡点“反馈此帧问题”。
 2. **写清差异**填写本人姓名或工号，选择“根因分析”。写明已核对的数据和需要复查的部分，点“提交反馈”。
-3. **跟踪进度**打开“问题管理”，按状态、类型或关键词查找。点“定位原帧”复查，有处理权限时可更新状态和说明。
+3. **跟踪进度**打开“问题管理”。能访问多个项目时，先选问题所属项目，再按状态、类型或关键词查找。点“定位原帧”复查，有处理权限时可更新状态和说明。
 
 </div>
 
@@ -646,7 +726,7 @@
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1280" height="810" poster="guide/chatdemo.png" src="guide/chatdemo.mp4" aria-label="通过对话提交分析，无配音，画面有操作提示"><a href="guide/chatdemo.mp4">打开演示：通过对话提交分析</a></video>
+<video controls playsinline preload="none" width="1280" height="810" poster="guide/chatdemo.png" src="guide/chatdemo.mp4" aria-label="通过对话提交分析，含中文讲解和操作提示"><a href="guide/chatdemo.mp4">打开演示：通过对话提交分析</a></video>
 <figcaption><span>操作演示</span><div>附上 scroll.ftrace，用一句话设置 50 ms 阈值</div></figcaption>
 </figure>
 
@@ -660,11 +740,17 @@
 
 ## 按场景编写分析指令 {#chat}
 
-登录后进入“对话”，点输入框左下角的回形针添加附件。等附件准备好，再描述问题，按 Enter 发送。Shift+Enter 可以换行。
+登录后进入“对话”，点输入框左下角的回形针添加附件，最多添加 10 个。写好问题，按 Enter 发送，Shift+Enter 可以换行。**发送后才开始上传和后台准备**，不用在输入框里等待。
 
 <figure><a href="guide/chat.png" target="_blank" rel="noopener"><img src="guide/chat.png" width="752" height="121" alt="左下角添加附件，右下角发送消息" loading="lazy"></a><figcaption>左下角添加附件，右下角发送消息 · 点击图片放大</figcaption></figure>
 
 数据和分析要求明确时，工作台可能直接提交。若打开分析表单，核对已选数据并补齐选项。看到分析任务卡片后，可以在对话中跟进进度。示例里的名称、版本和目录请换成自己的数据。
+
+### 直接询问附件
+
+只想先了解一两份 Trace，可以直接提问。例如添加两个独立的 Trace，发送“这两个 Trace 的性能问题差异是什么？”工作台可以直接在对话里回答。需要完整报告时，按[对话提交分析](#step-22)操作。
+
+只看雷达标记时，可发送“只按雷达对比这两份 Trace”。这种快查使用本轮的完整 Trace。需要限定时间窗、分析含多份 Trace 的压缩包或使用 Excel 表时，请[创建分析任务](#step-6)。两侧未对齐到同一操作时，不能只比较各自最长的回调就判定版本劣化。
 
 ### 附件 · 找出丢帧原因
 
@@ -740,11 +826,13 @@
 分析 产品：示例手机 版本：build-20261014 的鸿蒙应用启动问题。
 ```
 
-版本对比请先通过“数据接入 → 按版本获取”分别准备目标和基线，再在同一分析任务中选择两侧数据。不要把同时指定多个版本理解为已经自动完成对比。
+对比两个版本时，可以直接按[常用对话指令](#commands)写明产品和两侧版本。工作台会分别核对和准备两侧数据，再按提示确认对比任务。想手动选取时，先[分别登记两个版本](#version-groups)，再在同一个任务中指定目标和基线。
 
 ### 请求没有触发时
 
-检查附件是否准备完成、共享来源是否已登记、版本是否能唯一匹配。也可以直接进入“任务管理 → 新建分析”手动提交。尚未在对话中提供的数据，不要仅用“刚才那份”“最新版本”等模糊说法指代。
+- 提示“附件仍在后台准备”时，保留标有“已上传（不重复上传）”的附件。等准备完成后，用“编辑后重发”调出原消息，核对后再发送。已有分析任务卡时直接跟进进度。
+- 添加或移除附件会清除当前关联的任务和调查范围。要继续问原报告，先重新打开对应任务的“详情”。
+- 共享来源要先登记，版本重名时请补充产品名称。数据已经准备好时，也可以从“任务管理 → 新建分析”手动提交。
 
 ## 常用对话指令 {#commands}
 
@@ -811,7 +899,7 @@
 
 <div class="lesson">
 <figure class="demo">
-<video controls playsinline preload="none" width="1280" height="810" poster="guide/personal.png" src="guide/personal.mp4" aria-label="创建并使用个人技能，无配音，画面有操作提示"><a href="guide/personal.mp4">打开演示：创建并使用个人技能</a></video>
+<video controls playsinline preload="none" width="1280" height="810" poster="guide/personal.png" src="guide/personal.mp4" aria-label="创建并使用个人技能，含中文讲解和操作提示"><a href="guide/personal.mp4">打开演示：创建并使用个人技能</a></video>
 <figcaption><span>操作演示</span><div>把帧差复核方法保存为下一轮可用的技能</div></figcaption>
 </figure>
 
@@ -854,7 +942,7 @@
 3. 用状态下拉框选择“执行中”“已完成”等状态。
 4. 需要更早的记录时，点击“加载更早记录”。
 
-列表会自动更新。点击右上方“刷新”只刷新当前页面信息，不需要重新提交任务。
+列表会自动更新。点击右上方“刷新”只刷新当前页面信息，不需要重新提交任务。若刚在对话里查过“今天失败的任务”，回到那条回复点“清除时间和类型筛选”，再清空搜索词和状态筛选，即可查找其他记录。
 
 ### 查看进度和创建配置
 
@@ -889,7 +977,7 @@
 
 ### 在对话中追问
 
-发送问题时说明是哪个任务，例如：
+先在“任务管理”点已完成任务的“详情”，再回到原对话提问。也可以直接在问题里写明完整任务 ID，例如：
 
 ```text
 任务 <任务ID> 的核心性能问题是什么？
@@ -899,6 +987,44 @@
 
 任务 ID 可以从任务详情中查看，优先使用完整 ID。已经归档的结果先加载再阅读；结果已清理时，按提示处理，不要把无报告误认为无问题。
 
+## 自动复查调度等待 {#step-28}
+
+<div class="lesson" id="recheck">
+<figure class="demo">
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/recheck.png" src="guide/recheck.mp4" aria-label="用指定的阈值复查选中帧和同一操作的其他帧，含中文讲解和操作提示"><a href="guide/recheck.mp4">打开演示：自动复查调度等待</a></video>
+<figcaption><span>操作演示</span><div>复查指定帧 3101，再看同一操作的相似帧和对照帧</div></figcaption>
+</figure>
+
+1. **关联报告**在“任务管理”打开已完成的丢帧分析任务详情，核对版本后回到原对话。本轮不选个人技能。
+2. **指定阈值和帧号**发送 `复查调度等待 5 ms，vsync ID 3101`。核对所选帧的回调区间、线程和累计 Runnable 等待。本例中，帧号 3101 对应的线程累计等待 6.2 ms，达到 5 ms 阈值。
+3. **核对其他帧**指定帧达到阈值后，系统从同一操作中最多再选 1 个相似帧和 1 个对照帧。本例中，相似帧 3102 实测 5.4 ms，达到阈值。对照帧 3104 的调度记录不完整，无法判断。
+
+</div>
+
+### 如何设置复查范围 {#recheck-scope}
+
+只发“自动复查调度等待”时，默认阈值为 4 ms。要指定帧，请把示例中的编号换成报告里的实际帧号。
+
+点“下载逐帧复判证据”或展开“查看本轮逐帧证据”，核对每帧的选取依据和实测值。证据不足的帧单独列出，不能算作低于阈值。达到阈值只说明等待较长，判断原因还要核对当时的 CPU 占用、线程运行和唤醒证据。
+
+## 保留原报告并补查 {#step-29}
+
+<div class="lesson" id="followup">
+<figure class="demo">
+<video controls playsinline preload="none" width="1320" height="864" poster="guide/followup.png" src="guide/followup.mp4" aria-label="区分补查新问题与重新生成版本总结，含中文讲解和操作提示"><a href="guide/followup.mp4">打开演示：保留原报告并补查</a></video>
+<figcaption><span>操作演示</span><div>补查会创建新任务，只需重做版本总结时另有入口</div></figcaption>
+</figure>
+
+1. **关联原任务**打开完整双版本报告对应的任务详情，核对目标和基线。回到原对话，保持附件栏为空。
+2. **明确补查要求**发送“补查预取是否导致后续工作增加并更新报告”。核对回复中的原任务编号和补查内容，点“确认补查”。
+3. **跟进新任务**点“查看新任务”，核对新编号。补查沿用原任务的目标和基线，原报告保留。
+
+</div>
+
+### 只重新生成版本总结 {#summary-retry}
+
+视频最后切换到另一份任务“相册滑动”。如果只需更新版本总结，在“任务管理 → 详情”点“检查并重新生成版本总结”。该入口只在任务允许重试时出现，已保存的证据通过检查后才会重做总结。要从头重跑整项分析，使用[重新分析](#recovery)。
+
 ## 取消、恢复和重新分析 {#recovery}
 
 在任务管理中打开“详情”或“更多”，使用该任务当前提供的操作。
@@ -907,6 +1033,7 @@
 | --- | --- |
 | 请求取消 | 不再需要当前分析，希望停止执行 |
 | 恢复 | 原任务中断，页面允许继续原任务 |
+| 检查并重新生成版本总结 | 在任务详情中看到这个按钮时，可检查已保存的证据。通过检查后只重新生成版本总结。 |
 | 重新分析 | 希望独立重跑，或提示更新后不能恢复 |
 
 取消请求提交后需等待任务停止。恢复继续原任务；重新分析创建新任务，保留原记录和报告。
@@ -921,9 +1048,11 @@
 
 输入消息时，Enter 发送，Shift+Enter 换行。向上浏览消息后，可点击出现的向下箭头跳到最新消息。
 
-在会话菜单点“置顶”或“重命名”，方便按任务查找。归档后从“查看已归档”找回记录。输入框中用上下方向键可调取之前的消息，发送前请再次核对任务和附件。
+在会话菜单点“置顶”或“重命名”，方便按任务查找。归档后从“查看已归档”找回记录，点“取消归档”恢复到最近会话。最多保存 200 个会话，达到上限时可用“删除对话”移除不再需要的记录。删除对话会保留报告和后台任务。
 
-关闭页面、新建对话或退出登录不会代替任务取消操作；停止分析应在任务管理中请求取消。
+消息旁的“复制”可以复制原文。“编辑后重发”把之前的问题放回输入框，也可用上下方向键调取历史消息。核对任务和附件后再发送。
+
+“停止等待”只结束本轮等待。关闭页面、新建对话或退出登录后，已提交的任务也会继续执行。要停止分析，请在[任务管理](#recovery)中请求取消。
 
 ### 归档和加载报告
 
@@ -986,7 +1115,8 @@
 
 | 提示或现象 | 操作建议 |
 | --- | --- |
-| 附件准备未完成或工作区容量不足 | 停止重复上传，联系维护人员释放空间 |
+| 附件仍在后台准备 | 到“任务管理”确认数据准备状态，保留已上传附件，准备完成后再发原请求 |
+| 工作区容量不足 | 停止重复上传，核对[数据保留设置](#retention)，联系维护人员释放空间 |
 | 没有可分析数据 | 到任务管理查看准备任务是否完成，或重新接入所需数据 |
 | 共享来源未登记 | 到共享目录页面选择已有来源，或请维护人员登记 |
 | 版本不存在或同名版本重复 | 核对版本名称、补充产品，或通过页面选择 |
@@ -998,7 +1128,7 @@
 | 任务长时间不更新 | 查看详情中的阶段，将任务 ID、阶段和持续时间告知维护人员 |
 | 浏览器无法访问控制台 | 核对地址和端口，联系维护人员检查服务 |
 
-反馈问题时提供任务 ID、选择的分析配置和页面提示即可，不要发送密码、涉密 Trace 或含访问凭据的链接。
+反馈问题时提供任务 ID、分析配置和页面提示。若同一任务显示不同结果，到“详情 → 关联标识”核对报告修订。需要确认工作台版本时，把鼠标悬停在左栏的版本号上查看完整提交编号。不要发送密码、涉密 Trace 或含访问凭据的链接。
 
 ## 集群监控 {#monitor}
 
@@ -1010,11 +1140,13 @@
 
 存储柜标出各配置目录所在文件系统的剩余容量和总量。分片按配置顺序编号，同盘目录共享可用空间。容量约每分钟采集一次，读取失败时请留意采样时间。
 
+“近一小时完成”里的执行耗时包含重试时间，不含排队时间。看实际处理了多少份 Trace，请读“Trace 处理速度”。集群各阶段显示最近五分钟的工作单元数，单位是“单元/分钟”，不能直接换算成 Trace 份数。
+
 工位气泡标出状态，“运行 × 2”表示有两个调用正在执行。点击工位查看实测速率、关联任务、逐帧深查并发和完成情况，也可以展开全部指标。点击工牌旁的“关闭”后停止接单，已接的调查继续执行。确认空闲后，机器人进入休息区，原工位留空。在原工位或休息区点击“开启”，机器人就会回到原位。工作台 Agent 没有接单开关。
 
 ## 补充说明 {#references}
 
-以下补充文档需登录工作台后下载。
+以下文档需登录工作台后下载。离线阅读时，请回到工作台，打开“使用手册 → 排障与运维 → 补充说明”下载。
 
 - [预约执行](workbench-reservations.md)
 - [统计图表口径](workbench-statistics.md)

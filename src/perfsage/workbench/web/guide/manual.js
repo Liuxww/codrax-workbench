@@ -29,6 +29,14 @@ function addCopyButton(parent, label, value, className) {
   parent.append(button);
 }
 
+const offline = location.protocol === 'file:';
+if (offline) {
+  document.querySelector('header a[href="/"]').replaceWith('离线版');
+  for (const link of document.querySelectorAll('a[href^="/help/reference/"]')) {
+    link.replaceWith(link.textContent);
+  }
+}
+
 const directory = document.querySelector('.directory');
 const nav = directory.querySelector('nav');
 const mobile = matchMedia('(max-width:880px)');
@@ -38,7 +46,7 @@ headings.forEach(heading => {
   const target = new URL(location.href);
   target.search = '';
   target.hash = heading.id;
-  addCopyButton(heading, '复制链接', target.href, 'share');
+  addCopyButton(heading, offline ? '复制本机链接' : '复制链接', target.href, 'share');
 });
 function resetDirectory() {
   directory.open = !mobile.matches;
@@ -112,8 +120,12 @@ function revealCurrent() {
   }
 }
 function highlight() {
-  const index = headings.findLastIndex(h => h.getBoundingClientRect().top <= 150);
-  const current = links[Math.max(index, 0)];
+  // The last sections can share a scroll position on tall screens.
+  const atEnd = Math.ceil(window.scrollY + window.innerHeight) >= document.documentElement.scrollHeight;
+  const index = atEnd
+    ? headings.findIndex(h => h.matches(':target') && h.getBoundingClientRect().top >= 0)
+    : headings.findLastIndex(h => h.getBoundingClientRect().top <= 150);
+  const current = links[index] ?? (atEnd ? links.at(-1) : links[0]);
   if (current.hasAttribute('aria-current')) return;
   document.querySelector('nav [aria-current]')?.removeAttribute('aria-current');
   current.setAttribute('aria-current', 'location');
@@ -124,5 +136,6 @@ directory.addEventListener('toggle', () => {
   if (directory.open) revealCurrent();
 });
 window.addEventListener('scroll', highlight, {passive:true});
+window.addEventListener('hashchange', highlight);
 window.addEventListener('resize', highlight);
 highlight();
