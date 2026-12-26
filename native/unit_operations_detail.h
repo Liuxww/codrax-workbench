@@ -15,6 +15,8 @@ struct OperationRecord {
     // Only multi-producer operations need an explicit display preference.
     struct Primary {I tid;const char* basis;};
     std::map<std::uint8_t,Primary> primary{};
+    // Comparison-only suffix equivalence never becomes a local window observation.
+    std::map<std::pair<std::uint8_t,I>,std::string> matching_aliases{};
 };
 struct OperationBindings {
     // Uncatalogued containing frames have no directory index or threshold sample.

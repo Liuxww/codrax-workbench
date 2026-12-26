@@ -120,6 +120,7 @@ V matching_thread_identity(const V& frame) {
     return result;
 }
 std::string matching_application(const V& frame) {
+    if(const auto* alias=get(frame,"_matching_application"))return alias->text();
     if(const auto* inferred=get(frame,"_frame_application"))return inferred->text();
     const auto process=str(frame,"process_name");
     if(facts::package_label(process))return process;
@@ -4195,7 +4196,7 @@ void publish_drawing_lanes(const A& target,const A& baseline,const A& requested,
                     head[label+"_source"]=id;
                     head[label+"_tid"]=frame.at("thread_id");
                     head[label+"_origin_ns"]=lane.origin;
-                    head[label+"_window"]=frame.at("_matching_window");
+                    if(const auto* window=get(frame,"_matching_window"))head[label+"_window"]=*window;
                 }
                 V part=O{{"source_id",id},{"origin_ns",lane.origin},{"first_us",lane.begin}};
                 const auto start=int_at(frame,"_matching_trace_start_ns"),stop=int_at(frame,"_matching_trace_end_ns");
@@ -4701,9 +4702,12 @@ MatchingDemand matching_demand(const SourceSet& sources,const ScopePlan& plan,
                 {"process_id",pid&&*pid>0?V(*pid):V()},
                 {"process_name",process},
                 {"thread_role",pid&&*pid>0?(frame.tid==*pid?"main":"worker"):"unknown"}}).first;
-            const auto& owners=operations.operations[op].frame_owners;
+            const auto& record=operations.operations[op];
+            const auto& owners=record.frame_owners;
             const auto owner=owners.find({frame.frame_platform,frame.tid});
             if(owner!=owners.end())found->second["_frame_application"]=owner->second.at("application");
+            const auto alias=record.matching_aliases.find({frame.frame_platform,frame.tid});
+            if(alias!=record.matching_aliases.end())found->second["_matching_application"]=alias->second;
         }
         return found->second;
     };
@@ -5691,7 +5695,9 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
             const auto preferred=op.primary.find(f.frame_platform);
             if(preferred!=op.primary.end())lane.preference=&preferred->second;
             const auto owner=op.frame_owners.find({f.frame_platform,f.tid});
-            if(owner!=op.frame_owners.end())lane.app=str(owner->second,"application");
+            const auto alias=op.matching_aliases.find({f.frame_platform,f.tid});
+            if(alias!=op.matching_aliases.end())lane.app=alias->second;
+            else if(owner!=op.frame_owners.end())lane.app=str(owner->second,"application");
             else if(f.application_code>=0)lane.app=plan.frames->applications.at(f.application_code);
             const auto declared=first_string(op.scope,{"application","application_name","app_name"});
             if(lane.main&&(declared.empty()||declared=="main"||facts::declared_owner(declared,lane.app)))populated.insert(&op);
@@ -5765,37 +5771,62 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
     }
     // No requested jank: build only the timing/event rows, never candidate
     // profiles, similarity scores, assignments or synthetic observations.
-    const auto align_unique=[&](const Sides& sides) {
-        if(sides[0].size()!=1||sides[1].size()!=1)return;
+    const auto align_unique=[&](Sides sides) {
+        if(sides[0].empty()||sides[1].empty())return;
+        const bool split=sides[0].size()>1||sides[1].size()>1;
+        for(auto& parts:sides) {
+            const auto* head=parts.front();
+            std::set<std::size_t> sources_seen;
+            for(auto* lane:parts)
+                if(used.count(lane)||lane->tid!=head->tid||lane->app!=head->app||
+                   lane->op->identity!=head->op->identity||!sources_seen.insert(lane->op->source_index).second)return;
+            std::stable_sort(parts.begin(),parts.end(),[](const auto* x,const auto* y){
+                return x->frames.front().at<y->frames.front().at;
+            });
+        }
         auto* t=sides[0].front();auto* b=sides[1].front();
-        if(used.count(t)||used.count(b)||!same_behavior_application(t->app,b->app))return;
+        if(!same_behavior_application(t->app,b->app))return;
         std::array<A,2> rows;
+        std::array<std::vector<A>,2> physical;
+        std::array<DrawingOrigins,2> origins;
         for(int side=0;side<2;++side) {
-            const auto& lane=*(side?b:t);
-            const auto& op=*lane.op;
-            const auto origin=*op.start_ns;
-            auto& seq=rows[side];
-            for(const auto& point:lane.frames) {
-                const auto* f=point.row;
-                const auto at=double(point.at)/1000.;
-                seq.emplace_back(O{{"_vnext_start_ns",f->start_ns},{"_vnext_end_ns",f->end_ns},
-                    {"_matching_source_index",I(op.source_index)},{"_vnext_source_id",op.source_id},
-                    {"_frame_platform",lane.platform=="harmony"?"harmony":"aosp"},{"thread_id",lane.tid},
-                    {"_detection_state",f->detection_state},{"_operation_offset_us",at},{"kernel_time",at},
-                    {"_matching_operation_duration_us",double(*op.end_ns-origin)/1000.},
-                    {"_matching_operation_time_bound",true},{"_event_priority_matching",true}});
+            auto& runs=physical[side];
+            for(const auto* lane:sides[side]) {
+                const auto& op=*lane->op;
+                const auto origin=*op.start_ns;
+                auto& seq=runs.emplace_back();
+                for(const auto& point:lane->frames) {
+                    const auto* f=point.row;
+                    const auto at=double(point.at)/1000.;
+                    seq.emplace_back(O{{"_vnext_start_ns",f->start_ns},{"_vnext_end_ns",f->end_ns},
+                        {"_vnext_vsync_id",f->frame_identity},{"_matching_operation_start_ns",origin},
+                        {"_matching_source_index",I(op.source_index)},{"_vnext_source_id",op.source_id},
+                        {"_frame_platform",lane->platform=="harmony"?"harmony":"aosp"},{"thread_id",lane->tid},
+                        {"_detection_state",f->detection_state},{"_operation_offset_us",at},{"kernel_time",at},
+                        {"_matching_operation_duration_us",double(*op.end_ns-origin)/1000.},
+                        {"_matching_operation_time_bound",true},{"_event_priority_matching",true}});
+                }
+                auto lease=sources.acquire(op.source_index);
+                if(lease.store)annotate_events(seq,provider_for(input,op.source_id,op.side,op.scope),*lease.store,
+                    lane->app,{lane->tid},double(origin)/1000.,true,plan.frames->harmony_animations.at(op.source_index));
             }
-            auto lease=sources.acquire(op.source_index);
-            if(lease.store)annotate_events(seq,provider_for(input,op.source_id,op.side,op.scope),*lease.store,
-                lane.app,{lane.tid},double(origin)/1000.,true,plan.frames->harmony_animations.at(op.source_index));
+            if(split) {
+                DrawingRuns captures;
+                for(const auto& run:runs)captures.push_back(&run);
+                rows[side]=drawing_callbacks(captures,origins[side]);
+            } else rows[side]=std::move(runs.front());
         }
         DrawingEvidence evidence;
         align_operation_events(rows[0],rows[1],control,evidence);
         const auto start=audit.size();
         A joined;
-        publish_drawing_lanes(rows[0],rows[1],{},V(),evidence,audit,joined);
+        publish_drawing_lanes(rows[0],rows[1],{},V(),evidence,audit,joined,split?&origins:nullptr);
+        if(split) {
+            members[{t,b}]=sides;
+            audit.insert(audit.end(),std::make_move_iterator(joined.begin()),std::make_move_iterator(joined.end()));
+        }
         for(auto i=start;i<audit.size();++i)aligned[{t,b}].push_back(i);
-        used.insert(t);used.insert(b);
+        for(const auto& parts:sides)used.insert(parts.begin(),parts.end());
     };
     for(const auto& [group,sides]:pending) {
         if(sides[0].empty()||sides[1].empty())continue;
@@ -6655,27 +6686,23 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     std::map<std::pair<std::size_t,std::int64_t>,std::set<std::string>> scope_applications;for(const auto& scope:plan.scopes){const auto app=first_string(*observation_scope(scope.observation),{"application","application_name","app_name"});if(!app.empty())scope_applications[{scope.source_index,scope.tid}].insert(app);}
     const auto application_for=[&](std::size_t i){
         const auto& frame=plan.frames->rows[i];
-        const auto operation=operations.operation_key(i);
-        if(!operation.empty()){
-            const auto record=records.find({frame.source_index,operation});
-            if(record!=records.end()){
-                const auto app=first_string(record->second->scope,{"application","application_name","app_name"});
-                // A missing or truncated declaration must not split a resolved
-                // producer from the same fully named process on the other side.
-                if(app.empty()||app=="main"||app.size()==facts::package_comm_length){
-                    const auto& owners=record->second->frame_owners;
-                    const auto owner=owners.find({frame.frame_platform,frame.tid});
-                    if(owner!=owners.end()&&str(owner->second,"status")=="resolved_process"){
-                        const auto process=str(owner->second,"application");
-                        if(app.empty()||facts::private_comm(app)||app=="main"||
-                           facts::same_application(app,process))return process;
-                    }
-                    const auto recorded=matching_application(prepared[i]);
-                    if(recorded.size()>facts::package_comm_length&&
-                       (app=="main"||facts::same_application(app,recorded)))return recorded;
+        const auto binding=operations.frame_operation_keys.find(i);
+        if(binding!=operations.frame_operation_keys.end()){
+            const auto& record=operations.operations[binding->second];
+            const auto app=first_string(record.scope,{"application","application_name","app_name"});
+            if(app.empty()||app=="main"||app.size()==facts::package_comm_length){
+                const auto& owners=record.frame_owners;
+                const auto owner=owners.find({frame.frame_platform,frame.tid});
+                if(owner!=owners.end()&&str(owner->second,"status")=="resolved_process"){
+                    const auto process=str(owner->second,"application");
+                    if(app.empty()||facts::private_comm(app)||app=="main"||
+                       facts::same_application(app,process))return process;
                 }
-                if(!app.empty())return app;
+                const auto recorded=matching_application(prepared[i]);
+                if(recorded.size()>facts::package_comm_length&&
+                   (app.empty()||app=="main"||facts::same_application(app,recorded)))return recorded;
             }
+            if(!app.empty())return app;
         }
         const auto observed=scope_applications.find({frame.source_index,frame.tid});if(observed!=scope_applications.end()&&observed->second.size()==1)return *observed->second.begin();
         const auto recorded=frame.application_code>=0?plan.frames->applications.at(frame.application_code):std::string();

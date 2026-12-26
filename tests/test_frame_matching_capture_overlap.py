@@ -106,6 +106,97 @@ def test_capture_owner_controls_candidate_admission(tmp_path, platform, witness)
     assert alignment['capture_pairs'] == [['late', 'peer']]
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_stepinfo_prefix_binds_frame_before_the_owner_capture(tmp_path, platform):
+    from test_native_scenario_operations import marker
+    sources, scopes = [], []
+    for side in ('target', 'baseline'):
+        for later in (False, True):
+            sid = side + ('-later' if later else '-early')
+            path = tmp_path / (sid + '.ftrace')
+            at = 8754.1 if later else 8749.79797
+            first = 8753.0 if later else 8711.8391
+            frame = 957414 if later else 957314
+            markers = ['ACTION_DOWN', 'ACTION_MOVE', 'ACTION_UP']
+            if later:
+                markers.append('notifyContentCapture(START) for {com.deepseek.chat/org.shared.Page}')
+            _trace(path, [(frame-1, at-.1, .008, markers),
+                          (frame, at, .075 if side == 'target' else .008, ('Paint',))])
+            data = path.read_text().replace('com.example.app', 'com.deepseek.chat'[-15:])
+            data = data.replace('0.900000000:', f'{first:.9f}:')
+            if later:
+                data += marker(8755.245742, 'next') + marker(8756, 'next', 'End')
+                scopes.append(dict(side=side, source_id=sid, test_case_name='case', test_case_execution_id='A',
+                                   operation_index=1, operation_name='tap', start_us=8734798403,
+                                   end_us=8755245742, time_domain='trace'))
+            path.write_text(data)
+            sources.append(_source(sid, path, side=side, platform=platform, test_case_name='case',
+                                   test_case_execution_id='A', data_directory=str(tmp_path),
+                                   clock_alignment=dict(status='aligned', offset_ns=1000000000, uncertainty_ns=0),
+                                   sha256=sha256(path.read_bytes()).hexdigest()))
+    matching, series, cards = _project_operation(tmp_path, platform, sources, scopes)
+    group, = matching['matching_audit']['groups']
+    assert group['application'] == 'com.deepseek.chat'
+    assert matching['counts']['baseline_normal'] == len(cards) == 2
+    lane, = [row for row in matching['operation_alignment'] if row['atom_scene_operation'] == 'tap']
+    for side in ('target', 'baseline'):
+        assert lane[side]['frames'] == sum(s[5] for s in lane[side]['stages']) == 4
+        assert [part['source_id'] for part in lane[side]['captures']] == [side+'-early', side+'-later']
+    early, = [c for c in cards if c['target']['vsync_id'] == 957314]
+    row, = [r for r in matching['rows'] if r['target_observation_id'] == early['frame_key']]
+    assert row['target_frame_ref']['source_id'] == 'target-early'
+    assert row['baseline_frame_ref']['source_id'] == 'baseline-early'
+    assert early['drawing_timeline']['positions'] == [8749797970 - 8734798403] * 2
+    assert len(series) == 1
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+@pytest.mark.parametrize('full,short_side', [
+    ('com.deepseek.chat', 'target'), ('com.ss.android.ugc.aweme.lite', 'baseline')])
+@pytest.mark.parametrize('witness', ['prefix', 'only_peer', 'collision'])
+def test_matching_group_for_undeclared_package(tmp_path, platform, full, short_side, witness):
+    sources, scopes = [], []
+    short = full[-15:]
+    for side in ('target', 'baseline'):
+        for i in (0, 1):
+            sid = side + str(i)
+            path = tmp_path / (sid + '.ftrace')
+            at = 7.1 if i else 1.
+            marks = ['ACTION_DOWN', 'ACTION_MOVE', 'ACTION_UP']
+            owner = full
+            if side == short_side and (i or witness != 'prefix'):
+                owner = None
+            elif side != short_side and not i and witness == 'collision':
+                owner = 'org.other.' + full
+            if owner:
+                marks.append('notifyContentCapture(START) for {' + owner + '/org.shared.Page}')
+            _trace(path, [(20*i, at-.1, .008, marks), (20*i+1, at, .075, ('Paint',)),
+                          (20*i+2, at+.1, .008, ('Rest',))])
+            path.write_text(path.read_text().replace('com.example.app', short))
+            sources.append(_source(sid, path, side=side, platform=platform,
+                                   sha256=sha256(path.read_bytes()).hexdigest()))
+            scopes.append(dict(source_id=sid, side=side, test_case_name='case', test_case_execution_id='A',
+                               operation_index=1, operation_name='tap', start_us=800_000, end_us=8_000_000,
+                               time_domain='trace'))
+    matching, _, cards = _project_operation(tmp_path, platform, sources, scopes)
+    if witness == 'collision':
+        assert len(matching['rows']) == 2
+        assert all(row['status'] == 'unmatched' for row in matching['rows'])
+        producers = [p for row in matching['rows'] for p in
+                     [row['matching_conditions']['target'], *row['matching_conditions']['baselines']]]
+        assert {p['inferred_application'] for p in producers if p['inferred_application']} == {
+            'org.other.' + full, full}
+        return
+    assert matching['counts']['baseline_jank'] == len(cards) == 2
+    group, = matching['matching_audit']['groups']
+    assert group['application'] == full
+    assert (group['target_frame_count'], group['baseline_frame_count']) == (6, 6)
+    alignment, = matching['operation_alignment']
+    assert alignment['target']['frames'] == alignment['baseline']['frames'] == 6
+    assert {tuple(pair) for pair in alignment['capture_pairs']} == {
+        ('target0', 'baseline0'), ('target1', 'baseline1')}
+
+
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
 @pytest.mark.parametrize('target_overlap,baseline_overlap', [
     (0, 0), (1, 0), (0, 1), (1, 1), (5, 5), ('distinct', 'distinct'),

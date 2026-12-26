@@ -118,7 +118,7 @@ def test_light_candidate_population_is_not_expanded(tmp_path,late,expected):
     assert outcome['diagnostics']['additional_scope_request_counts']['baseline_frame_reference']==1
 
 
-def scale_case(tmp_path,count=300,platform='aosp'):
+def scale_case(tmp_path,count=300,platform='aosp',*,jank=True):
     """Two target fragments and three baseline fragments of one light thread."""
     sources=[];scopes=[]
     for side,parts in (('target',2),('baseline',3)):
@@ -127,7 +127,7 @@ def scale_case(tmp_path,count=300,platform='aosp'):
             for i in range(count*part//parts,count*(part+1)//parts):
                 start=1.+i*.15
                 if i%50==0:frames.append((1000+i,start-.01,.001,('ACTION_DOWN','ACTION_MOVE','ACTION_UP')))
-                frames.append((i,start,.05 if side=='target' and i%50==1 else .01,('Work'+str(i%7),)))
+                frames.append((i,start,.05 if jank and side=='target' and i%50==1 else .01,('Work'+str(i%7),)))
             sid=side+str(part);path=tmp_path/(sid+'.ftrace');_trace(path,frames)
             if platform=='harmony':
                 path.write_text(path.read_text().replace('Choreographer#doFrame ','H:ReceiveVsync name:WM_app vsyncId:'))
@@ -194,6 +194,19 @@ def test_drawing_lanes_join_captures_on_the_operation_clock(tmp_path,platform,mo
         assert len(binding['positions'])==2
         for side,stamp in zip(('target','baseline'),binding['positions']):
             assert stamp in {int(p.split(',')[0]) for p in series[side].split(';') if p}
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+def test_no_requested_jank_still_joins_the_operation_captures(tmp_path,platform):
+    _,request=scale_case(tmp_path,count=60,platform=platform,jank=False)
+    request.update(output_profile='report',final_frame_results=True,frame_cards_only=True)
+    result=native_unit.execute(request)
+    matching=result['analysis']['comparison_contract']['frame_matching']
+    assert not matching['rows']
+    clock,=matching['operation_alignment']
+    for side,n in [('target',2),('baseline',3)]:
+        assert clock[side]['frames']==62==sum(s[5] for s in clock[side]['stages'])
+        assert {p['source_id'] for p in clock[side]['captures']}=={side+str(i) for i in range(n)}
 
 
 def test_capture_coverage_does_not_require_a_callback_or_cross_executions(tmp_path):

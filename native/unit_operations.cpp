@@ -753,14 +753,20 @@ std::string startup_identity(const V& observation) {
 // need only the resolved intervals, never another read of the marker events.
 V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlView& control) {
     const auto& entries=sources.entries;
-    if(std::none_of(entries.begin(),entries.end(),[](const auto& e){
+    const auto& original=input.at("local_scopes").items();
+    std::map<std::string,std::vector<const V*>> saved_windows;
+    for(const auto& row:original) {
+        const auto basis=str(row,"operation_window_basis");
+        if((basis=="stepinfo_to_first_start"||basis=="next_start")&&str(row,"time_domain")=="trace")
+            saved_windows[str(row,"source_id")].push_back(&row);
+    }
+    if(saved_windows.empty()&&std::none_of(entries.begin(),entries.end(),[](const auto& e){
         return e.store&&!e.store->metadata.at("scenario_markers").null();
     }))return {};
     using Group=std::vector<std::size_t>;
     std::map<std::pair<std::string,std::string>,Group> groups;
     for(std::size_t i=0;i<entries.size();++i)if(entries[i].store)
         groups[{source_side(sources,i),physical_execution_identity(entries[i].descriptor,V::object())}].push_back(i);
-    const auto& original=input.at("local_scopes").items();
     std::set<std::size_t> replaced;
     std::set<std::size_t> marker_sources;
     const auto owns_step=[&](std::size_t i,const V& row) {
@@ -834,7 +840,41 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                     else ends.emplace(t,std::move(point));
                 }
             }
-            if(starts.empty())continue;
+            // Establish the operation once on this execution's clock. Each
+            // overlapping Trace keeps its own source and the full interval.
+            const auto publish_window=[&](const V& row,I begin,I end,const std::set<std::size_t>& present) {
+                for(auto i:domain) {
+                    const auto& entry=entries[i];
+                    if(present.count(i)||entry.store->last<begin||entry.store->first>=end)continue;
+                    scopes.push_back(row);
+                    auto& part=scopes.back();
+                    part["source_id"]=source_id(sources,i);
+                    if(has(entry.descriptor,"data_directory"))part["data_directory"]=entry.descriptor.at("data_directory");
+                }
+            };
+            if(starts.empty()) {
+                // A saved effective catalogue can predate cross-capture
+                // binding. Complete its absolute windows without re-timing them.
+                if(domain.size()<2||saved_windows.empty())continue;
+                using Window=std::tuple<std::string,std::string,I,I>;
+                std::map<Window,std::pair<const V*,std::set<std::size_t>>> covered;
+                for(auto i:domain) {
+                    const auto it=saved_windows.find(source_id(sources,i));
+                    if(it==saved_windows.end())continue;
+                    for(const auto* row:it->second) {
+                        if(!owns_step(i,*row))continue;
+                        const auto begin=normalized_bound_ns(*row,&entries[i].descriptor,"start_us");
+                        const auto end=normalized_bound_ns(*row,&entries[i].descriptor,"end_us");
+                        if(!begin||!end||!valid_range(*begin,*end))continue;
+                        auto& known=covered[{operation_identity(*row,key.first),scalar_key(get(*row,"operation_type")),*begin,*end}];
+                        known.first=row;
+                        known.second.insert(i);
+                    }
+                }
+                for(const auto& [window,known]:covered)
+                    publish_window(*known.first,std::get<2>(window),std::get<3>(window),known.second);
+                continue;
+            }
             marker_sources.insert(domain.begin(),domain.end());
             std::sort(observed.begin(),observed.end());
             struct Step {std::size_t index;I start,end;};
@@ -852,9 +892,10 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                 }
             }
             I ordinal=0;
-            // Only the step already running at capture start may fill the
-            // prefix. A later marker takes precedence over the StepInfo end.
+            // One capture must witness the active step at its own start.
+            // Earlier files can start before the step and still contain it.
             const I first_start=starts.begin()->first;
+            std::set<const V*> published;
             for(auto i:domain) {
                 const auto& entry=entries[i];
                 const I first=entry.store->first;
@@ -870,7 +911,7 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                     if(active){active=nullptr;break;}
                     active=&row;begin=*a;
                 }
-                if(!active)continue;
+                if(!active||!published.insert(active).second)continue;
                 V row=*active;
                 row["source_id"]=source_id(sources,i);
                 row["catalog_origin"]="trace_scenarios/1";
@@ -880,7 +921,7 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                 row["start_ns"]=begin;row["end_ns"]=first_start;
                 row["start_us"]=begin/1000.0;row["end_us"]=first_start/1000.0;
                 ordinal=std::max(ordinal,int_at(row,"operation_index").value_or(1));
-                scopes.push_back(std::move(row));
+                publish_window(row,begin,first_start,{});
             }
             for(auto it=starts.begin();it!=starts.end();++it) {
                 check_cancelled(control);
@@ -1413,6 +1454,8 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     // Only physical observations on the same side can witness a full name.
     if(comparison) {
         using CaptureKey=std::tuple<std::string_view,std::string_view,std::string,std::uint8_t,I>;
+        using Occurrence=std::tuple<std::string_view,std::string,std::uint8_t>;
+        std::map<Occurrence,std::array<facts::PackageIndex,2>> observed;
         struct Capture {OperationRecord* op;std::string name;};
         std::map<CaptureKey,std::vector<Capture>> captures;
         for(const auto& [family,population]:populations) {
@@ -1426,18 +1469,21 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
                 if(owner!=op.frame_owners.end()&&str(owner->second,"status")=="resolved_process")
                     name=str(owner->second,"application");
                 if(name!="main"&&name.size()<facts::package_comm_length&&!facts::process_label(name))continue;
+                if((owner==op.frame_owners.end()&&name.size()>facts::package_comm_length)||
+                   (owner!=op.frame_owners.end()&&str(owner->second,"status")=="resolved_process"))
+                    observed[{op.identity,platform,family.second}][op.side=="baseline"].add(name);
                 captures[{op.side,op.identity,platform,family.second,tid}].push_back({&op,std::move(name)});
             }
         }
         for(const auto& [key,parts]:captures) {
-            if(parts.size()<2)continue;
             const auto id=std::make_pair(std::get<3>(key),std::get<4>(key));
+            const auto peers=observed.find({std::get<1>(key),std::get<2>(key),id.first});
             facts::PackageIndex names;
             std::set<std::string> packages;
             for(const auto& part:parts) {
                 const auto owner=part.op->frame_owners.find(id);
                 if(owner!=part.op->frame_owners.end()&&str(owner->second,"status")!="resolved_process")continue;
-                if(part.name.size()>facts::package_comm_length)names.add(part.name);
+                if(part.name.size()>facts::package_comm_length||owner!=part.op->frame_owners.end())names.add(part.name);
                 if(facts::process_label(part.name)&&
                    (part.name.size()!=facts::package_comm_length||owner!=part.op->frame_owners.end()))
                     packages.insert(part.name);
@@ -1451,7 +1497,20 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
                 // on this main PID/TID can identify it, never a case-wide vote.
                 if(part.name=="main"&&packages.size()!=1)continue;
                 const auto full=part.name=="main"?*packages.begin():names.resolve(part.name);
-                if(full==part.name)continue;
+                if(full==part.name) {
+                    // The two sides may have different PIDs. Only compare an
+                    // undeclared comm with a unique, observed peer suffix.
+                    // Never infer ownership from the peer or override a named app.
+                    if(part.name.size()!=facts::package_comm_length||peers==observed.end()||
+                       facts::private_comm(part.name))continue;
+                    const auto declared=first_string(part.op->scope,{"application","application_name","app_name"});
+                    if(!declared.empty()&&declared!="main")continue;
+                    const auto& side=peers->second;
+                    if(side[part.op->side=="baseline"].resolve(part.name)!=part.name)continue;
+                    const auto peer=side[part.op->side=="target"].resolve(part.name);
+                    if(!peer.empty()&&peer!=part.name)part.op->matching_aliases[id]=peer;
+                    continue;
+                }
                 if(local!=owners.end()) {
                     const auto prior=str(local->second,"application");
                     if(!prior.empty()&&prior!="main"&&!full.empty()&&!facts::same_application(prior,full))continue;

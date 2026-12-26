@@ -161,6 +161,57 @@ def test_stepinfo_carry_in_until_first_start(tmp_path):
         ('A',1,4000000000),('B',2,5000000000)]
 
 
+@pytest.mark.parametrize('windowed',[False,True])
+@pytest.mark.parametrize('basis',['live','stepinfo_to_first_start','next_start'])
+def test_operation_window_covers_earlier_capture(tmp_path,windowed,basis):
+    # The StepInfo is active at the start of the later Trace only.
+    early=capture(tmp_path,'4df695',[],first=8711.8391,at=8749.79797)
+    path=Path(early['path'])
+    path.write_text(path.read_text().replace('doFrame 1','doFrame 957314'))
+    early['sha256']=hashlib.sha256(path.read_bytes()).hexdigest()
+    later=capture(tmp_path,'d9962723',[marker(8755.245742,'B'),marker(8757,'B','End')]
+                  if basis=='live' else [],first=8753,at=8754.1)
+    before=capture(tmp_path,'before',[],first=8710,at=8711)
+    other=capture(tmp_path,'other',[],first=8748,at=8749.7,execution='008')
+    unaligned=capture(tmp_path,'unaligned',[],first=8755.1,at=8755.2,aligned=False)
+    step=dict(side='target',source_id='d9962723',test_case_name='QQ 启动',test_case_execution_id='007',
+              operation_name='A',start_us=8734798403,end_us=8755245742,time_domain='trace',operation_index=1)
+    if basis!='live':
+        step.update(catalog_origin='trace_scenarios/1',operation_window_basis=basis,
+                    start_ns=8734798403000,end_ns=8755245742000)
+    result=analyze(tmp_path,[later,early,other,before,unaligned],[step],windowed)
+    by_id={r['source_id']:r for r in result['findings']}
+    assert {sid for sid,r in by_id.items() if r['scope'].get('operation_name')=='A'}=={'4df695','d9962723'}
+    first=by_id['4df695']
+    assert first['scope']['operation_start_us']==8734798403
+    assert first['scope']['operation_end_us']==8755245742
+    if basis=='live':
+        scopes=[s for s in result['scenario_catalog']['scopes'] if s['operation_name']=='A']
+        assert {s['source_id'] for s in scopes}=={'4df695','d9962723'}
+        assert all(s['marker_evidence']['next_start']['source_id']=='d9962723' for s in scopes)
+
+
+@pytest.mark.parametrize('other,expected', [
+    ((1.,2.),'A'),          # The other window excludes the frame start.
+    ((1.5,2.5),'B'),        # Shorter interval wins.
+    ((2.,4.),'B'),          # Same duration, latest start wins.
+    ((1.,3.),None),         # Same bounds but a distinct operation.
+])
+def test_cross_capture_preserves_window_ties(tmp_path,other,expected):
+    a=capture(tmp_path,'early',[],at=2)
+    b=capture(tmp_path,'later',[],at=2.2)
+    step=dict(side='target',source_id='later',test_case_name='QQ 启动',test_case_execution_id='007',
+              operation_name='A',operation_window_basis='next_start',operation_index=1,
+              start_us=1000000,end_us=3000000,time_domain='trace')
+    local=dict(step,source_id='early',operation_name='B',operation_index=2,
+               start_us=int(other[0]*1e6),end_us=int(other[1]*1e6))
+    result=analyze(tmp_path,[a,b],[step,local])
+    row,=[r for r in result['findings'] if r['source_id']=='early']
+    assert row['scope'].get('operation_name')==expected
+    if expected is None:
+        assert row['operation_alignment']['reason']=='ambiguous_operation'
+
+
 def test_mismatched_end_cannot_bridge_unaligned_sources(tmp_path):
     a=capture(tmp_path,'a',[marker(1,'A')],at=1.1)
     b=capture(tmp_path,'b',[marker(3,'other','End'),marker(4,'B')],first=2,at=2.1,aligned=False)

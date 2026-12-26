@@ -64,7 +64,7 @@ def _analysis_fingerprint(manifest,backend):
             operation_markers='sh-66666-start-to-start/1',
             operation_frame_profiles='execution-screen/1',
             application_identity='scoped-package/1',
-            operation_alignment='shared-drawing-windows/4-capture-owner-and-spans',
+            operation_alignment='shared-drawing-windows/5-occurrence-window-and-comm',
             target_admission=target_admission_version,
             public_mechanisms=public_mechanism_baseline()['version'],
             fence_association=ASSOCIATION_VERSION,
