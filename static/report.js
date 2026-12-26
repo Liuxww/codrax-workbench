@@ -4381,13 +4381,31 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const body=share.closest('.analysis-result-body');
       const root=body?.querySelector('.analysis-result-root');
       const frames=[item.target,detail?.baseline||item.baseline];
-      const rows=frames.map(f=>f&&frameAttributionRows(f));
+      // Older cards have displayed observations and local ranks but no native ledger.
+      // Keep the actual card order, including local observations and merged evidence.
+      const rows=frames.map((frame,index)=>{
+        if(!frame)return null;
+        const ledger=frameAttributionRows(frame);
+        if(ledger?.length)return ledger;
+        const column=card.querySelectorAll('.frame-analysis-column')[index]||card.querySelector('.frame-body');
+        return [...column.querySelectorAll('div.analysis-result-group [data-share-kind="saved"]')].map(button=>{
+          const body=button.closest('.analysis-result-body');
+          const title=body.querySelector('.analysis-result-root');
+          const name=title.title||title.textContent;
+          const rank=button.dataset.shareRank;
+          const record=frame.analysis_results?.find(r=>r.root_cause===name&&String(r.rank)===rank);
+          return {root_cause:name,rank,evidence:body.querySelector('.analysis-result-evidence')?.textContent,
+            impact_us:record?.impact_duration_ns==null?null:record.impact_duration_ns/1000};
+        });
+      });
       const selected=peer?1:0;
       const comparison=framePairAttribution(item);
-      const source=difference&&comparison?.status==='measured'?displayedFrameRows(item):
-        share.dataset.shareKind==='ledger'?rows[selected]:null;
+      const differences=detail?null:comparison?.status==='measured'?displayedFrameRows(item):
+        !comparison&&item.conclusion_mode==='difference'&&hasFrameMatch(item)
+          ?legacyDifferenceRows(item).map(r=>({...r,impact_us:r.impact_duration_ns/1000})):null;
+      const source=difference?differences:rows[selected];
       const entry=source?.[Number(share.dataset.shareRow)];
-      const row=entry?.root_cause===root?.title?entry:null;
+      const row=entry?.root_cause===root?.title?entry:source?.find(r=>r.root_cause===root?.title&&String(r.rank)===share.dataset.shareRank);
       const issue=root&&{name:root.title||root.textContent,description:body.querySelector('.analysis-result-evidence')?.textContent,
         rank:share.dataset.shareRank,row,selected,difference};
       const name=issue?.name||getFrameFirstConclusion(item);
@@ -4408,8 +4426,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const route={issue_index:items.indexOf(item),issue_key:item.frame_key,issue_side:side,
         section:document.querySelector('[data-app-platform][aria-pressed="true"]')?.dataset.appPlatform||'report'};
       globalThis.PerfSageEvidenceSheet.open({item,frames,rows,issue,side,candidate:!!detail,comparison,impact:impactFor(issue),impactFor,links,locator,route,restore,
-        differences:!detail&&comparison?.status==='measured'?(difference?source:displayedFrameRows(item)):null,
-        conclusions:issue?[]:globalThis.PerfSageEvidenceSheet.frameConclusions(card),
+        differences,
         context:card.querySelector('.context-line').textContent.trim(),versions:REPORT_DATA.overview?.version_comparison,
         load:()=>frameEvidence(item,detail)});
       return true;

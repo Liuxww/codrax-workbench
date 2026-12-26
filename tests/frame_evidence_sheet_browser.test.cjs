@@ -1,6 +1,8 @@
 // Run with the same Playwright/Chrome environment as report_frame_multiselect.
 const assert=require('node:assert/strict');
 const path=require('node:path');
+const {pathToFileURL}=require('node:url');
+const {readFile}=require('node:fs/promises');
 const {chromium}=require('playwright');
 
 function windowData(tid,duration){
@@ -19,16 +21,25 @@ async function main(){
   const executablePath=process.env.PERFSAGE_TEST_CHROME;
   const browser=await chromium.launch(executablePath?{executablePath}:{channel:'chrome'});
   try{
-    const page=await browser.newPage({viewport:{width:1200,height:850}});
-    for(const file of ['frame_trace_evidence.js','frame_evidence_sheet.js'])
-      await page.addScriptTag({path:path.resolve(__dirname,'../static',file)});
+    const context=await browser.newContext({viewport:{width:1200,height:850},offline:true});
+    const page=await context.newPage();
+    await page.goto(pathToFileURL(__filename).href);
+    await page.setContent('<!doctype html><html lang="zh-CN"><body></body></html>');
+    await page.addStyleTag({path:path.resolve(__dirname,'../static/report.css')});
+    for(const file of ['frame_trace_evidence.js','frame_evidence_sheet.js']){
+      const content=await readFile(path.resolve(__dirname,'../static',file),'utf8');
+      // The report publisher inserts its watermark before the closing body tag.
+      assert.doesNotMatch(content,/<\/body>/i);
+      await page.addScriptTag({content});
+    }
     await page.evaluate(async evidence=>{
       const result={rank:2,root_cause:'测量高负载'};
       const fn={name:'measure',role:'main'};
       const sides=[11,22];
-      const row={traceBinding:{fn},comparison_tables:[{rows:[
+      const row={root_cause:'测量负载增加',impact_us:1125,traceBinding:{fn},comparison_tables:[{rows:[
         {metric:'等效负载',unit:'ms',target:5.125,baseline:4,delta:1.125}]}]};
       window.testInput={
+        differences:[row],impactFor:()=>testInput.impact,
         item:{baseline_match:{matched:true},test_scene_name:'示例_容器重启后冷启动_DH',
           atom_scene_operation:'采集后段（构造）'},side:'target',links:['',''],
         rows:sides.map(thread_id=>[{...result,attribution_group:'load',traceBinding:{fn:{...fn,
@@ -43,7 +54,7 @@ async function main(){
       await PerfSageEvidenceSheet.open(window.testInput);
     },{target:windowData(11,20),baseline:windowData(22,15)});
     assert.deepEqual(await page.locator('.scene strong').allTextContents(),['示例','容器重启后冷启动']);
-    assert.equal(await page.locator('.handoff h2').innerText(),'测量负载增加');
+    assert.equal(await page.locator('.sheet-browser .head strong[title]').innerText(),'测量负载增加');
     assert.equal(await page.locator('.detail').innerText(),'影响时长 +1.125 ms');
     assert.equal(await page.locator('.reach table').isVisible(),false);
     await page.locator('.reach summary').click();
@@ -57,8 +68,8 @@ async function main(){
     assert.ok(geometry[0].right<=geometry[1].left);
     assert.ok(geometry.every(r=>r.height>0&&r.bottom<=page.viewportSize().height));
     assert.match(await page.locator('[data-annotation="1"]').textContent(),/等效负载.*4.000 ms/);
-    assert.doesNotMatch(await page.locator('.handoff').innerText(),/采集阶段|采集后段/);
-    assert.doesNotMatch(await page.locator('.handoff').innerText(),/请协助|核查|反馈/);
+    assert.doesNotMatch(await page.locator('.sheet-browser').innerText(),/采集阶段|采集后段/);
+    assert.doesNotMatch(await page.locator('.sheet-browser').innerText(),/请协助|核查|反馈/);
     const panes=page.locator('.trace-pane');
     assert.equal(await panes.count(),2);
     const pointers=panes.locator('[data-difference-pointer]');
@@ -90,58 +101,55 @@ async function main(){
     await page.locator('[data-close]').click();
     await page.evaluate(()=>PerfSageEvidenceSheet.open({...testInput,restore:{peer:true},
       issue:{name:'测量高负载',description:'影响时长 5.125 ms',selected:0,row:testInput.rows[0][0]}}));
-    assert.equal(await page.locator('.handoff h2').innerText(),'测量高负载');
+    assert.equal(await page.locator('.sheet-browser .head strong[title]').innerText(),'测量高负载');
     assert.equal(await page.locator('.detail').innerText(),'影响时长 5.125 ms');
     assert.equal(await page.locator('.editions').textContent(),'目标版本　R1');
     assert.equal(await panes.count(),1);
     assert.equal(await page.locator('[data-duration-diff]').count(),0);
     assert.equal(await pointers.count(),0);
     await page.locator('[data-close]').click();
+    // Saved-only cards use the same navigation even if the peer has no ledger.
     await page.evaluate(()=>{
-      const card=document.createElement('article');
-      const row=(name,text)=>`<div class="analysis-result-body">
-        <div class="analysis-result-root">${name}</div>
-        <div class="analysis-result-evidence">${text}</div></div>`;
-      const group=(label,rows)=>`<div class="analysis-result-group">
-        <div class="analysis-result-group-title">${label}</div>${rows}</div>`;
-      card.innerHTML=`<div class="frame-body"><div class="frame-analysis-columns">
-        <section class="frame-analysis-column">${group('目标帧根因',
-          row('测量高负载','影响时长 5.125 ms')+row('绘制高负载','影响时长 3 ms'))}</section>
-        <section class="frame-analysis-column">${group('基线帧根因',row('布局高负载','影响时长 4 ms'))}</section>
-        </div>${group('差异分析',row('测量负载增加','增加 1.125 ms'))}
-        <details>${group('预分析差异',row('原配对','旧结果'))}</details></div>`;
-      window.whole={...testInput,issue:null,conclusions:PerfSageEvidenceSheet.frameConclusions(card)};
-      return PerfSageEvidenceSheet.open(whole);
+      const first={root_cause:'测量高负载',evidence:'影响时长 5.125 ms',rank:2};
+      const second={root_cause:'绘制高负载',evidence:'影响时长 3 ms',rank:3};
+      const baseline={root_cause:'布局高负载',evidence:'影响时长 4 ms'};
+      window.savedInput={...testInput,rows:[[first,second],[baseline]],issue:null,differences:null};
+      return PerfSageEvidenceSheet.open(savedInput);
     });
-    assert.equal(await page.locator('.handoff h2').innerText(),'目标帧根因 · 测量高负载');
-    assert.equal(await page.locator('.detail').innerText(),'影响时长 5.125 ms');
-    const groups=page.locator('.conclusions .group');
-    const titles=groups.locator('details summary');
-    assert.deepEqual(await groups.locator('.preview').allTextContents(),['测量高负载','布局高负载','测量负载增加']);
-    assert.deepEqual(await groups.locator('small').allTextContents(),['2 项','1 项','1 项']);
-    assert.equal(await titles.first().isVisible(),false);
-    assert.deepEqual(await titles.allTextContents(),['测量高负载','绘制高负载','布局高负载','测量负载增加']);
-    await groups.first().locator('strong').click();
-    assert.deepEqual(await groups.first().locator('details summary').allTextContents(),['测量高负载','绘制高负载']);
-    await titles.first().click();
-    assert.equal(await page.locator('.conclusions details[open] > p').innerText(),'影响时长 5.125 ms');
-    await titles.first().click();
-    await groups.last().locator('strong').click();
-    await titles.last().click();
-    assert.equal(await page.locator('.conclusions details[open] > p').innerText(),'增加 1.125 ms');
+    const rows=page.locator('[data-issue-row]');
+    assert.equal(await page.locator('.sheet-browser').count(),1);
+    assert.equal(await page.locator('.handoff,.conclusions,[data-peer],footer').count(),0);
+    assert.equal(await rows.count(),2);
+    assert.match(await rows.first().innerText(),/测量高负载.*—/s);
+    await rows.nth(1).click();
+    assert.equal(await page.locator('.detail').innerText(),'影响时长 3 ms');
+    await page.locator('.sheet-actions summary').click();
     await page.locator('[data-message]').click();
     const message=await page.locator('[data-url]').inputValue();
-    assert.match(message,/测量高负载.*5\.125 ms.*绘制高负载.*3 ms.*基线帧根因.*4 ms.*差异分析.*1\.125 ms/s);
-    assert.doesNotMatch(message,/旧结果/);
-    assert.equal(message.match(/测量高负载/g).length,1);
-    await page.locator('[data-edit]').click();
-    await page.locator('[data-peer]').uncheck();
-    assert.deepEqual(await titles.allTextContents(),['测量高负载','绘制高负载']);
-    await page.locator('[data-message]').click();
-    assert.doesNotMatch(await page.locator('[data-url]').inputValue(),/基线|差异分析|布局高负载/);
+    assert.match(message,/绘制高负载.*3 ms/s);
+    assert.doesNotMatch(message,/布局高负载|差异分析/);
+    await page.locator('[data-view="1"]').click();
+    assert.equal(await rows.count(),1);
+    assert.match(await rows.first().innerText(),/布局高负载/);
+    await page.locator('[data-view="0"]').click();
+    await page.locator('[data-view="locate"]').click();
+    assert.equal(await page.locator('.trace-pane').count(),1);
+    assert.equal(await page.locator('[data-frame-trace-evidence-range="second"]').count(),1);
     await page.locator('[data-close]').click();
-    await page.evaluate(()=>PerfSageEvidenceSheet.open({...whole,candidate:true,restore:{peer:true}}));
-    assert.deepEqual(await titles.allTextContents(),['测量高负载','绘制高负载','布局高负载']);
+    await page.evaluate(()=>PerfSageEvidenceSheet.open({...savedInput,issue:{
+      name:'手工标记',description:'记录的结论',rank:5,selected:0,row:null},
+      restore:{peer:false,title:'旧链接'},load:async()=>{throw new Error('读取失败');}}));
+    assert.equal(await page.locator('.sheet-browser .custom-title').innerText(),'旧链接');
+    assert.equal(await page.locator('.detail').innerText(),'记录的结论');
+    assert.match(await page.locator('[role=status]').innerText(),/读取失败/);
+    await page.locator('[data-view="analysis"]').click();
+    assert.equal(await page.locator('[data-issue-row][aria-pressed=true]').getAttribute('title'),'手工标记');
+    await page.locator('[data-close]').click();
+    await page.evaluate(()=>PerfSageEvidenceSheet.open({...savedInput,issue:null,
+      frames:[testInput.frames[0],null],rows:[null,null],load:async()=>({})}));
+    assert.match(await page.locator('.sheet-browser').innerText(),/没有可展示的单帧根因/);
+    await page.locator('[data-view="trace"]').click();
+    assert.match(await page.locator('.trace-pane').innerText(),/未保存 Trace 轨道/);
     await page.locator('[data-close]').click();
     await testHandoffFlow(page);
   }finally{
@@ -192,6 +200,30 @@ async function testHandoffFlow(page){
   });
   const summary=page.locator('[data-summary-issue]');
   assert.equal(await summary.count(),2);
+  const download=async action=>{
+    await page.locator('.sheet-actions summary').click();
+    const [file]=await Promise.all([page.waitForEvent('download'),page.locator(action).click()]);
+    return readFile(await file.path());
+  };
+  await page.locator('.sheet-actions summary').click();
+  await page.locator('[data-message]').click();
+  const message=await page.locator('[data-url]').inputValue();
+  assert.match(message,/整帧净差.*\+5\.000 ms.*优先级反转.*\+4\.000 ms.*测量负载增加.*\+1\.125 ms/s);
+  assert.doesNotMatch(message,/已改善项|持平项|首因影响范围/);
+  const html=(await download('[data-export]')).toString();
+  assert.doesNotMatch(html,/<script|已改善项|持平项|class="handoff"/);
+  const offline=await page.context().newPage();
+  await offline.setContent(html);
+  assert.deepEqual(await offline.locator('main>details>summary').allTextContents(),
+    ['目标帧根因','差异分析','基线帧根因','整帧 Trace 证据']);
+  await offline.getByText('差异分析',{exact:true}).click();
+  await offline.locator('[data-tab="diff"] .issues details summary').first().click();
+  assert.match(await offline.locator('.issues details[open] .members').first().innerText(),/11420.*11720/s);
+  await offline.close();
+  const image=await download('[data-save]');
+  assert.equal(image.toString('ascii',1,4),'PNG');
+  assert.equal(image.readUInt32BE(16),2280);
+  assert.ok(image.readUInt32BE(20)>200);
   await summary.first().click();
   const problems=page.locator('[data-issue-row]');
   assert.equal(await problems.count(),2);

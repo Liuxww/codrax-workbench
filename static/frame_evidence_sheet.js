@@ -82,7 +82,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
 
   function project(w,frame,rows,issue,index,confirmed,member,chain=true){
     if(!w)return null;
-    if(!issue)return rows?trace.attributionWindow(w,frame,rows):w;
+    if(!issue)return rows?.some(r=>r.traceBinding)?trace.attributionWindow(w,frame,rows):w;
     if(!issue.difference&&index!==issue.selected)return null;
     const projected=projectIssue(w,frame,rows,issue,index,confirmed,member);
     // Keep complete call lanes for the threads actually involved. A native
@@ -140,7 +140,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
         (member.incarnation==null||member.incarnation===m.incarnation)&&m.thread_name===member.thread_name);
       if(members?.length)return trace.attributionWindow(w,frame,[{...issue.row,traceBinding:{...binding,worker:{members}}}]);
     }
-    if(book&&!pool&&issue.row&&(!issue.difference||confirmed&&!binding?.fn&&!binding?.lock))
+    if(book&&!pool&&(binding||issue.row?.attribution_group)&&(!issue.difference||confirmed&&!binding?.fn&&!binding?.lock))
       return trace.attributionWindow(w,frame,[issue.row]);
     if(confirmed&&binding?.lock){
       const lock=matchingLock(book?.lock_groups,binding.lock);
@@ -332,30 +332,8 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     return url.href;
   }
 
-  // Read the rendered groups in card order, excluding the folded original
-  // comparison on a candidate card and independent, non-frame observations.
-  function frameConclusions(card){
-    const groups=card.querySelectorAll('.frame-body > div.analysis-result-group, .frame-analysis-column > div.analysis-result-group');
-    const results=[];
-    for(const group of groups){
-      if(group.querySelector('[data-independent-sample]'))continue;
-      const column=group.closest('.frame-analysis-column');
-      const label=group.querySelector('.analysis-result-group-title').textContent;
-      const side=column?.previousElementSibling?1:0;
-      const difference=!column&&!!group.previousElementSibling?.matches('.frame-analysis-columns');
-      const bodies=group.querySelectorAll('.analysis-result-body');
-      for(const body of bodies.length?bodies:[group]){
-        const root=body.querySelector(':scope > .analysis-result-root, :scope > strong, :scope > p.muted');
-        const description=[...body.querySelectorAll(':scope > .analysis-result-evidence:not(details)')]
-          .map(el=>el.textContent.trim()).join('\n');
-        if(root||description)results.push({label,side,difference,name:root?.title||root?.textContent||'',description});
-      }
-    }
-    return results;
-  }
-
   function handoff(input,windows,includePeer,focus,heading,note){
-    const {labels,status,confirmed}=pairing(input);
+    const {labels,status,delta}=pairing(input);
     const {item,frames,issue,versions,impact}=input;
     const indexes=includePeer?[0,1]:[issue?.selected||0];
     const {app,action,context,fromCase}=activity(item);
@@ -379,36 +357,34 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       const frame=[labels[i]+'版本',f.vsync_id!=null?'VSync '+f.vsync_id:f.frame_display_name].filter(Boolean).join('  ·  ');
       return {frame,start:Number.isFinite(w?.start_ns)?'窗口起点 '+w.start_ns+' ns':'',index:i};
     });
-    const conclusions=(input.conclusions||[]).filter(row=>row.difference
-      ? includePeer&&confirmed
-      : includePeer||row.side===0);
-    const first=conclusions[0];
-    const title=issue?.name||(first?[first.label,first.name].filter(Boolean).join(' · '):input.initial);
-    const detail=[input.memberNote,issue?.description||issue?.row?.evidence||first?.description].filter(Boolean).join('\n');
+    const title=issue?.name||input.initial;
+    const detail=[input.memberNote,issue?.description||issue?.row?.evidence].filter(Boolean).join('\n');
     const observation=heading&&heading!==title?'原结论　'+title:'';
     const selected=focus?labels[focus.index]+'标记　'+focus.name+'（'+ms(focus.end-focus.start)+'，TID '+focus.tid+'）':'';
     const scope=impact.line||impact.summary;
     const scopeLabel=issue?'影响范围':'首因影响范围';
     const fields=[[fromCase?'测试应用':'应用',app],['操作',action],['问题',heading||title]];
-    const brief={fields,identity,editions,evidenceStatus,title:heading||title,defaultTitle:title,observation,detail,conclusions,selected,scopeLabel,scope,note,positions};
+    const brief={fields,identity,editions,evidenceStatus,title:heading||title,defaultTitle:title,observation,detail,selected,scopeLabel,scope,note,positions};
+    const summary=input.summaryRows;
     brief.message=[fields.map(([label,value])=>label+'　'+value).join('　｜　'),editions,identity,
       issue?'影响　'+[detail,observation].filter(Boolean).join(' '):[observation,detail].filter(Boolean).join('\n'),
-      ...conclusions.slice(1).map(r=>[r.label,r.name,r.description].filter(Boolean).join('　')),
-      selected,note,scopeLabel+'　'+scope,
+      summary&&delta!=null&&'整帧净差　'+(delta>0?'+':'')+ms(delta),
+      ...(summary||[]).map(r=>r.root_cause+'　+'+ms(r.impact_us/1000)),
+      summary&&!summary.length&&'本次对比没有达到展示条件的劣化项。',
+      selected,note,!summary&&scopeLabel+'　'+scope,
       ...positions.map(p=>p.frame)].filter(Boolean).join('\n');
     return brief;
   }
 
-  // The same text is used for the recipient page, clipboard message and PNG.
-  const readerStyle=`
+  const sheetStyle=`
   .sheet-browser{padding:16px 28px 4px;color:#17334b;background:#fff;font:14px/1.55 "Microsoft YaHei",Arial,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
   .sheet-browser nav,.sheet-browser .head,.sheet-browser .members{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
   .sheet-browser .head{justify-content:space-between;padding:12px 0}
   .sheet-browser h2{margin:0;font-size:18px;line-height:1.45}
   .sheet-browser small{color:#50677e;font-size:13px}
-  .sheet-browser button{padding:7px 10px;border:1px solid transparent;border-radius:5px;color:#325479;line-height:1.55;text-align:left}
+  .sheet-browser :is(button,.action){padding:7px 10px;border:1px solid transparent;border-radius:5px;color:#325479;line-height:1.55;text-align:left}
   .sheet-browser button:is(:hover,:focus-visible){background:#edf4f8;color:#075f65}
-  .sheet-browser button[aria-pressed=true]{background:#e4f4f1;color:#056665;box-shadow:inset 3px 0 #0b7977}
+  .sheet-browser [aria-pressed=true]{background:#e4f4f1;color:#056665;box-shadow:inset 3px 0 #0b7977}
   .sheet-browser nav{border-bottom:1px solid #dbe5ed;padding-bottom:8px}
   .sheet-browser .issues{overflow-x:auto}
   .sheet-browser .issue{display:grid;grid-template-columns:minmax(180px,1fr) 110px 90px;align-items:center;gap:10px;width:100%;border-bottom:1px solid #e9eef2;border-radius:0;padding:10px 12px;text-align:right}
@@ -421,47 +397,55 @@ globalThis.PerfSageEvidenceSheet=(()=>{
   .sheet-browser .increase{color:#b93c26;font-weight:600}
   .sheet-browser .detail-box{padding:14px 12px;background:#f5f9fb}
   .sheet-browser .members{margin-top:8px}
-  .sheet-browser .members button{border-color:#dce6ee;font-size:13px}
+  .sheet-browser .members :is(button,.action){border-color:#dce6ee;font-size:13px}
   .sheet-browser .go{background:#056d70;color:white}
   .sheet-browser .path{margin:8px 0;background:#f4f8fb;padding:8px 12px}
   .evidence-sheet .sheet-body [hidden]{display:none}
-  .sheet-browser+.handoff{padding-top:8px}
+  .sheet-browser,.sheet-browser *{box-sizing:border-box}
+  .sheet-browser button,.sheet-browser .action{font:inherit;cursor:pointer;background:white;text-decoration:none}
+  .sheet-browser,.sheet-browser :is(button,.action){font-size:14px}
+  .sheet-browser .head h2{color:#15324b;letter-spacing:0;border:0;padding:0}
+  .sheet-browser .scene{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;color:#52677a;font-size:13px}
+  .sheet-browser .scene strong{color:#224458}
+  .sheet-browser .scene .editions{margin-left:4px}
+  .sheet-browser .note,.sheet-browser .selection,.sheet-browser .detail{white-space:pre-line;margin:6px 0}
+  .sheet-browser .note{padding:6px 12px;background:#f1f6fc}
+  .sheet-browser .head+.head{padding-top:0}
+  .sheet-browser .meta{padding:6px 0 4px}
+  .sheet-browser summary{font-size:13px;cursor:pointer;color:#365c72}
+  .sheet-browser .detail-box>small{display:block;margin-top:4px}
+  .sheet-browser .context{margin-top:8px}
+  .sheet-browser .missing{color:#785016;background:#fff7e6;border-radius:6px;padding:8px 12px}
+  .sheet-browser .selection{color:#8c401f}
+  .sheet-browser [data-clear]{margin-left:12px;padding:2px 6px;font-size:13px}
+  .sheet-browser .path{overflow-wrap:anywhere}
+  .sheet-browser .meta:empty{display:none}
+  .sheet-browser .reach[open] summary{margin-bottom:6px}
+  .sheet-browser .reach summary:hover,.sheet-browser .where a:hover{text-decoration:underline}
+  .sheet-browser .reach summary:after{content:'⌄';padding-left:4px}
+  .sheet-browser .reach[open] summary:after{content:'⌃'}
+  .sheet-browser .where:empty{display:none}
+  .sheet-browser .where a{text-decoration:none}
+  .sheet-browser .context .detail{color:#3b5264}
+  .sheet-browser .where span{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .sheet-browser .meta,.sheet-browser .detail-box{overflow-wrap:anywhere}
+  .sheet-browser p{margin:8px 0}
+  .sheet-browser [hidden],.sheet-preview[hidden]{display:none!important}
+  .sheet-browser nav [aria-pressed=true]{color:#046667;box-shadow:inset 0 -2px #067574;background:transparent;border-radius:0}
+  .sheet-browser nav{padding-bottom:0}
+  .sheet-browser .head{gap:6px 10px}
+  .sheet-browser .detail-box .head{padding-bottom:0}
   @media(max-width:760px){.sheet-browser{padding:10px}.sheet-browser .issue:not(.paired){grid-template-columns:1fr 86px 50px}}
-  .sheet-tools[hidden]{display:none}
-  .handoff{font:16px/1.7 "Microsoft YaHei",Arial,sans-serif;color:#26374c;padding:24px 30px 0;background:white;overflow-wrap:anywhere}
-  .handoff .scene{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-size:15px;line-height:1.45;color:#40536d}
-  .handoff .scene span{color:#9badc6}
-  .handoff .scene .editions{font-size:13px;color:#607189;margin-left:auto}
-  .handoff h2{font-size:21px;line-height:1.45;font-weight:700;margin:10px 0 8px;color:#15263d}
-  .handoff h2 em{font-style:normal;color:#be3344;white-space:nowrap}
-  .handoff p{font-size:16px;line-height:1.7;margin:0}
-  .handoff p:empty{display:none}
-  .handoff .detail{white-space:pre-line}
-  .handoff .conclusions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:8px;margin:14px 0 8px;font-size:14px;align-items:start}
-  .handoff .conclusions section{background:#f5f7fa;padding:9px 14px;border-radius:7px;min-width:0}
-  .handoff .conclusions summary{cursor:pointer;color:#26374c}
-  .handoff .conclusions summary:hover,.handoff .reach summary:hover{color:#245cd8}
-  .handoff .group>summary{list-style:none;font-size:13px;color:#546780}
-  .handoff .group>summary:before,.handoff .reach summary:after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
-  .handoff .group>summary:before{float:right;margin:5px 2px 0 8px}
-  .handoff .group[open]>summary:before,.handoff .reach[open] summary:after{transform:rotate(225deg);margin-top:8px}
-  .handoff .group small{margin-left:8px;font-size:12px}
-  .handoff .group .preview{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;color:#172b46}
-  .handoff .group[open] .preview{display:none}
-  .handoff .group>details{margin-top:5px}
-  .handoff .conclusions p{padding:4px 0 4px 16px;font-size:14px;white-space:pre-line;color:#51647e}
-  @media screen{.handoff .conclusions section{max-height:30vh;overflow:auto}}
-  .handoff .meta{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:4px 15px;margin:6px 0 10px}
-  .handoff .reach[open]{width:100%}
-  .handoff .reach summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:13px;color:#536780;cursor:pointer;list-style:none}
-  .handoff .reach summary:after{margin-top:-3px}
-  .handoff .reach table{width:100%;border-collapse:collapse;font-size:14px;background:white}
-  .handoff .reach :is(th,td){text-align:left;padding:8px 16px;border:0;border-top:1px solid #e6eefb}
-  .handoff .reach :is(th,td):last-child{text-align:right;white-space:nowrap}
-  .handoff .reach p{padding:9px 15px;font-size:13px;color:#536981}
-  .handoff .where{font-size:13px;color:#62778c;display:flex;flex-wrap:wrap;gap:8px 18px}
-  .handoff .where a{display:inline;background:none;font-size:13px;border:0;color:#245cd8;padding:0;margin:0 0 0 6px}
-  @media(max-width:650px){.handoff{padding:16px 15px 0}.handoff .scene,.handoff h2{font-size:17px}.handoff p{font-size:15px}}
+  .sheet-browser .meta{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:4px 15px;margin:6px 0 10px}
+  .sheet-browser .reach[open]{width:100%}
+  .sheet-browser .reach summary{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:13px;color:#536780;cursor:pointer;list-style:none}
+  .sheet-browser .reach summary:after{margin-top:-3px}
+  .sheet-browser .reach table{width:100%;border-collapse:collapse;font-size:14px;background:white}
+  .sheet-browser .reach :is(th,td){text-align:left;padding:8px 16px;border:0;border-top:1px solid #e6eefb}
+  .sheet-browser .reach :is(th,td):last-child{text-align:right;white-space:nowrap}
+  .sheet-browser .reach p{padding:9px 15px;font-size:13px;color:#536981}
+  .sheet-browser .where{font-size:13px;color:#62778c;display:flex;flex-wrap:wrap;gap:8px 18px}
+  .sheet-browser .where a{display:inline;background:none;font-size:13px;border:0;color:#245cd8;padding:0;margin:0 0 0 6px}
   .trace-sheet{font:14px/1.6 "Microsoft YaHei",Arial,sans-serif;color:#415572;padding:0 18px 14px}
   .trace-sheet .trace-options,.trace-sheet .trace-colors{display:flex;align-items:center;flex-wrap:wrap;gap:7px 15px}
   .trace-sheet .trace-options{padding:9px 12px;background:#f6f9fd;border:1px solid #dfe7f0;border-radius:8px 8px 0 0;font-size:13px}
@@ -489,14 +473,10 @@ globalThis.PerfSageEvidenceSheet=(()=>{
   @media screen{
     /* A pair shares the space left by the brief. Keep all lanes and use
        the same horizontal scale even when the track depths differ. */
-    .sheet-export:has([data-together]:checked),.evidence-sheet[open]:has([data-together]:checked){
+    .evidence-sheet[open]:has([data-together]:checked){
       display:flex;flex-direction:column;width:98vw;max-width:min(98vw,1800px);height:calc(100dvh - 20px);
       max-height:calc(100dvh - 20px);margin:auto;box-sizing:border-box;overflow:auto}
-    .sheet-export:has([data-together]:checked){margin:10px auto}
-    .sheet-export:has([data-together]:checked)>footer{display:none}
     .evidence-sheet:has([data-together]:checked) :is(.sheet-body,.sheet-preview){display:flex;flex-direction:column;flex:1;min-height:0}
-    :is(.sheet-export,.evidence-sheet):has([data-together]:checked) .handoff{padding:14px 22px 0}
-    :is(.sheet-export,.evidence-sheet):has([data-together]:checked) .handoff h2{margin:4px 0}
     .trace-sheet:has([data-together]:checked){display:flex;flex-direction:column;flex:1;min-height:260px;padding:0 14px 6px}
     .trace-sheet:has([data-together]:checked) .trace-options{padding:5px 12px}
     .trace-sheet:has([data-together]:checked) .trace-panes{flex:1;min-height:0;overflow:auto}
@@ -510,71 +490,44 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     .trace-sheet:has([data-together]:checked):has([data-enlarge]:checked) .trace-pane>svg{height:auto;flex:none}
     .trace-sheet:has([data-together]:checked) svg [data-wide-label]{font-size:17px}
     @media(max-height:820px){
-      :is(.sheet-export,.evidence-sheet):has([data-together]:checked)>:is(header,footer){padding-block:6px}
-      :is(.sheet-export,.evidence-sheet):has([data-together]:checked) .handoff{padding-top:8px}
-      :is(.sheet-export,.evidence-sheet):has([data-together]:checked) .handoff .reach summary{padding-block:5px}
-      :is(.sheet-export,.evidence-sheet):has([data-together]:checked) .handoff p{font-size:15px;line-height:1.5}
     }
   }
   @media print{.trace-sheet .trace-options label{display:none}.trace-sheet .trace-stack{width:100%!important;min-width:0!important}.trace-sheet .trace-pane{max-height:none!important;overflow:visible!important}}
   `;
-  function reader(svg,links){
-    const {brief,impact}=svg;
-    const el=document.createElement('article');
-    el.className='handoff';
-    el.innerHTML=`<style>${readerStyle}</style>
-      <div class="scene"><strong></strong><span>/</span><strong></strong><span class="editions"></span></div>
-      <h2></h2><div class="account"><p class="detail"></p><p class="observation"></p>
-        <p class="selection"></p><p class="note"></p></div>
-      <div class="meta"><details class="reach"><summary><b></b><span></span></summary></details>
-        <span class="where"></span></div>`;
-    const fill=(selector,value)=>{el.querySelector(selector).textContent=value;};
-    const scenario=el.querySelectorAll('.scene strong');
-    scenario[0].textContent=brief.fields[0][1];scenario[1].textContent=brief.fields[1][1];
-    fill('.editions',brief.editions);
-    fill('h2',brief.title);
-    const detail=brief.conclusions.length?brief.detail.split('\n',1)[0]:brief.detail;
-    fill('.detail',detail);fill('.observation',brief.observation);
-    const value=detail.match(/(?:影响时长|累计阻塞贡献)\s*[+−-]?\d+(?:\.\d+)? ms/);
-    if(value){
-      const key=document.createElement('b');
-      key.style.color=red;key.textContent=value[0];
-      el.querySelector('.detail').replaceChildren(detail.slice(0,value.index),key,detail.slice(value.index+value[0].length));
-    }
-    fill('.selection',brief.selected);fill('.note',brief.note);
-    if(brief.conclusions.length){
-      const list=document.createElement('div');
-      list.className='conclusions';
-      let group,previous;
-      for(const row of brief.conclusions){
-        if(!previous||previous.label!==row.label||previous.side!==row.side){
-          const section=document.createElement('section');
-          section.innerHTML='<details class="group"><summary><strong></strong><small></small><span class="preview"></span></summary></details>';
-          group=section.firstElementChild;
-          group.querySelector('strong').textContent=row.label;
-          group.querySelector('.preview').textContent=row.name||row.description;
-          list.append(section);
-        }
-        previous=row;
-        if(!row.name||!row.description){
-          const line=document.createElement('p');
-          line.textContent=row.name||row.description;
-          group.append(line);
-          continue;
-        }
-        const entry=document.createElement('details');
-        const name=document.createElement('summary');
-        name.textContent=row.name;
-        const evidence=document.createElement('p');
-        evidence.textContent=row.description;
-        entry.append(name,evidence);
-        group.append(entry);
+  function contextPanel(root,input,brief,focus,windows,clear){
+    const {impact,links,issue}=input;
+    const add=(tag,cls,value)=>{
+      const el=document.createElement(tag);
+      el.className=cls;
+      el.textContent=value;
+      root.append(el);
+      return el;
+    };
+    if(brief.observation)add('p','custom-title',brief.title);
+    if(brief.note)add('p','note',brief.note);
+    if(brief.selected){
+      const line=add('div','selection',brief.selected);
+      if(clear){
+        const cancel=document.createElement('button');
+        cancel.type='button';
+        cancel.dataset.clear='';
+        cancel.textContent='取消片段';
+        cancel.onclick=clear;
+        line.append(cancel);
       }
-      for(const el of list.querySelectorAll('.group'))el.querySelector('small').textContent=(el.childElementCount-1)+' 项';
-      el.querySelector('.account').append(list);
+      const stack=callPath(windows[focus.index],focus);
+      if(stack)add('div','path','调用栈　'+stack);
     }
-    fill('.reach b',brief.scopeLabel);
-    fill('.reach span',brief.scope);
+    if(issue&&brief.detail){
+      const box=add('details','context','');
+      box.open=!issue.row?.traceBinding?.worker;
+      box.innerHTML='<summary>完整结论与计量明细</summary><p class="detail"></p>';
+      box.querySelector('.detail').textContent=brief.detail;
+    }
+    const el=add('div','meta','');
+    el.innerHTML='<details class="reach"><summary><b></b><span></span></summary></details><span class="where"></span>';
+    el.querySelector('.reach b').textContent=brief.scopeLabel;
+    el.querySelector('.reach span').textContent=brief.scope;
     const reach=el.querySelector('.reach');
     if(impact.apps?.length){
       const table=document.createElement('table');
@@ -599,8 +552,11 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       }
       if(group.querySelector('a'))where.append(group);
     }
-    if(!where.childElementCount)where.textContent='未提供原始 Trace 链接';
-    return el;
+    if(!input.frames[1]&&links[1]){
+      const extra=document.createElement('span');
+      extra.innerHTML=links[1];
+      if(extra.querySelector('a'))where.append(extra);
+    }
   }
 
   // HTML and PNG use exactly the same windowView nodes. Keep each side's original
@@ -685,7 +641,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     return panel;
   }
 
-  function sheet(input,windows,focus,heading,note,includePeer){
+  function traceCharts(input,windows,focus,brief,includePeer){
     const {frames,issue}=input;
     const pair=pairing(input);
     const {labels}=pair;
@@ -786,8 +742,6 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     for(const i of indexes)draw(i);
     const charts=add('g',{});
     charts.append(...Array.from(root.children).slice(chartIndex,-1));
-    const fullHeight=y;
-    y=36;
     const records=[];
     for(const chart of charts.querySelectorAll('[data-chart]')){
       const events=[];
@@ -799,9 +753,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       events.forEach((event,i)=>records.push({...event,order:i+1}));
     }
     root.records=records;
-    const brief=handoff(input,windows,includePeer,focus,heading,note);
     root.brief=brief;
-    root.impact=input.impact;
     const metric=issue?.difference&&includePeer&&pair.confirmed&&issueMetric(issue.row);
     if(metric?.unit==='ms'&&[metric.target,metric.baseline,metric.delta].every(Number.isFinite)){
       for(const note of charts.querySelectorAll('[data-annotation]')){
@@ -816,45 +768,6 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     brief.legend=[brief.evidenceStatus,includePeer&&pair.confirmed&&'同一时间刻度',
       charts.querySelector('[data-difference-pointer]')&&'箭头指向原结论关联片段',
       windows[issue?.selected||0]?.binder&&'红框标出调用、休眠和关联线程的就绪等待','单位 ms'].filter(Boolean).join(' · ');
-    paragraph(brief.fields[0][1]+'  /  '+brief.fields[1][1],19,'#244675',700);
-    paragraph(brief.editions,15,muted,600);
-    y+=6;
-    paragraph(brief.title,21,ink,700);
-    y+=4;
-    paragraph(brief.detail,18,ink,500);
-    paragraph(brief.observation,18,ink,500);
-    for(const row of brief.conclusions.slice(1)){
-      paragraph([row.label,row.name].filter(Boolean).join(' · '),17,'#244675',700);
-      paragraph(row.description,16,ink,500);
-    }
-    paragraph(brief.selected,16,muted,500);
-    paragraph(brief.note,16,ink,500);
-    y+=8;
-    paragraph(brief.scopeLabel,16,'#245cd8',700);
-    paragraph(brief.scope,17,ink,500);
-    y+=8;
-    add('path',{d:'M22 '+y+' H1118',stroke:'#dfe6ee'});
-    y+=30;
-    paragraph('Trace 证据　'+brief.legend,16,ink,600);
-    for(const p of brief.positions)paragraph([p.frame,p.start].filter(Boolean).join('　'),14,ink,500);
-    y+=10;
-    let x=22;
-    for(const [label,color] of legend){
-      add('rect',{x,y:y-11,width:12,height:12,rx:2,fill:color});text(x+18,y,label,13,muted);x+=145;
-    }
-    y+=15;
-    // PNG keeps both frame windows on one row. The interactive reader
-    // moves each chart into its own SVG with its original coordinates.
-    function placePair(first,second,top){
-      first.setAttribute('transform','translate(0 '+top+') scale(.5) translate(0 '+(-Number(first.dataset.top))+')');
-      second.setAttribute('transform','translate(570 '+top+') scale(.5) translate(0 '+(-Number(second.dataset.top))+')');
-      y=top+Math.max(Number(first.dataset.height),Number(second.dataset.height))/2;
-    }
-    if(includePeer)placePair(charts.firstElementChild,charts.lastElementChild,y);
-    else{
-      charts.setAttribute('transform','translate(0 '+y+')');
-      y+=fullHeight;
-    }
     if(focus&&indexes.includes(focus.index)){
       const {index,start,end,name,tid}=focus;
       const pad=Math.max(.5,(end-start)*.4);
@@ -865,33 +778,60 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       const headingGroup=add('g',{'data-chart':'选中片段','data-top':top,'data-height':y-top,'data-zoom':''});
       headingGroup.append(...Array.from(root.children).slice(first,-1));
       const region={start_ms:Math.max(0,start-pad),end_ms:Math.min(scale,end+pad)};
-      const startY=y;
       for(const i of indexes)draw(i,region);
-      if(includePeer)placePair(root.lastElementChild.previousElementSibling,root.lastElementChild,startY);
     }
     const partial=indexes.filter(i=>windows[i]?.truncated||windows[i]?.relations_truncated||
       windows[i]?.tracks?.some(t=>t.omitted_state_count||t.coverage?.complete===false));
     if(partial.length){
       root.coverage=partial.map(i=>labels[i]).join('、')+'侧只保存了部分事件或状态。空白区间不代表线程没有活动。';
-      paragraph(root.coverage,13,muted,400);
     }
     root.setAttribute('viewBox','0 0 1140 '+y);
     return root;
   }
 
-  async function png(svg){
-    const img=new Image(),canvas=document.createElement('canvas');
-    const height=svg.viewBox.baseVal.height;
-    const scale=Math.min(svg.brief.positions.length===2?3:2,16000/height);
-    canvas.width=Math.ceil(1140*scale);canvas.height=Math.ceil(height*scale);
-    const clone=svg.cloneNode(true);
-    clone.style.removeProperty('display');
-    clone.setAttribute('width',canvas.width);clone.setAttribute('height',canvas.height);
-    img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(clone));
+  // Capture the current layer, including its exact row selection and call stack.
+  // Keep SVGs inline so PNGs do not need external fonts, styles or network access.
+  async function png(body){
+    const width=1140;
+    const snapshot=body.cloneNode(true);
+    snapshot.className='sheet-image';
+    const isZoomed=body.querySelector('[data-detail]:checked');
+    snapshot.querySelectorAll(isZoomed?'.trace-pane:not(.zoomed)':'.trace-pane.zoomed').forEach(el=>el.remove());
+    if(body.querySelector('[data-together]:checked'))snapshot.classList.add('paired');
+    for(const el of snapshot.querySelectorAll('label,details:not([open]),[data-clear],[data-view="chain"],[data-view="locate"],[data-view="details"],.where'))el.remove();
+    for(const el of snapshot.querySelectorAll('button')){
+      const span=document.createElement('span');
+      span.className=el.className+' action';
+      span.setAttribute('aria-pressed',el.getAttribute('aria-pressed'));
+      span.append(...el.childNodes);el.replaceWith(span);
+    }
+    const style=document.createElement('style');
+    style.textContent=sheetStyle+`
+      .sheet-image{width:1140px;background:white;padding-bottom:12px}
+      .sheet-image.paired .trace-stack{display:grid;grid-template-columns:1fr 1fr}
+      .sheet-image .trace-pane{min-width:0}
+      .sheet-image .side-caption{min-height:32px;box-sizing:border-box}
+      .sheet-image .trace-pane>svg{max-height:none}
+    `;
+    snapshot.prepend(style);
+    snapshot.style.cssText='position:fixed;left:-9999px;top:0';
+    body.after(snapshot);
+    const height=Math.ceil(snapshot.getBoundingClientRect().height);
+    snapshot.remove();
+    snapshot.removeAttribute('style');
+    const scale=Math.min(2,16000/height);
+    const canvas=document.createElement('canvas');
+    canvas.width=Math.ceil(width*scale);canvas.height=Math.ceil(height*scale);
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+canvas.width+'" height="'+canvas.height+
+      '" viewBox="0 0 '+width+' '+height+'"><foreignObject width="100%" height="100%">'+
+      new XMLSerializer().serializeToString(snapshot)+'</foreignObject></svg>';
+    const img=new Image();
+    img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
     await img.decode();
     canvas.getContext('2d').drawImage(img,0,0);
     return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error('图片编码失败'))));
   }
+
 
   function issueMetric(row){
     return row?.comparison_tables?.[0]?.rows?.find(m=>m.unit==='ms');
@@ -920,6 +860,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     const {page,tab,at,member,chain}=view;
     const root=document.createElement('section');
     root.className='sheet-browser';
+    root.dataset.tab=tab;
     const add=(el,tag,value,cls)=>{
       const child=document.createElement(tag);
       if(cls)child.className=cls;
@@ -932,7 +873,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       btn.type='button';
       if(key)btn.dataset.view=key;
       if(selected!=null)btn.setAttribute('aria-pressed',selected);
-      btn.onclick=()=>go(next);
+      if(go)btn.onclick=()=>go(next);
       return btn;
     };
     const caption=r=>{
@@ -950,14 +891,16 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     const head=add(root,'div','','head');
     const {app,action}=activity(input.item);
     const frames=input.frames.map((f,i)=>{
-      if(!f||(!paired&&i!==Number(tab)))return '';
+      if(!f||(tab!=='diff'&&i!==Number(tab)))return '';
       const duration=(f.frame_attribution||f.frame_information?.frame_attribution)?.duration_us;
-      return [labels[i],f.vsync_id!=null?'VSync '+f.vsync_id:'',duration!=null?ms(duration/1000):''].filter(Boolean).join(' ');
+      return [labels[i],f.vsync_id!=null?'VSync '+f.vsync_id:'',duration!=null?ms(duration/1000):Number.isFinite(f.frame_duration_ms)?ms(f.frame_duration_ms):''].filter(Boolean).join(' ');
     });
     const title=add(head,'div','');
-    add(title,'small',[app,action,status,editions].filter(Boolean).join('　·　'));
+    const scene=add(title,'div','','scene');
+    add(scene,'strong',app);add(scene,'span','·');add(scene,'strong',action);
+    add(scene,'span',status);add(scene,'span',editions,'editions');
     add(title,'h2',frames.filter(Boolean).join('　 /　 '));
-    if(paired&&delta!=null)add(head,'b','整帧净差　'+(delta>0?'+':'')+ms(delta),delta>0?'increase':'');
+    if(tab==='diff'&&delta!=null)add(head,'b','整帧净差　'+(delta>0?'+':'')+ms(delta),delta>0?'increase':'');
     const rows=tabs[tab],row=rows?.[at],diff=tab==='diff';
     if(page==='trace'){
       if(row){
@@ -979,14 +922,14 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       }
     }else add(root,'strong','主要劣化项');
     const summary=page==='summary';
-    const list=summary?tabs.diff.slice(0,2):rows;
+    const list=summary?input.summaryRows:rows;
     if(!list.length)add(root,'p',diff?'本次对比没有达到展示条件的劣化项。':'没有可展示的单帧根因。');
     else{
       const table=add(root,'div','','issues');
       const cls=diff?'issue paired':'issue';
       const headerRow=add(table,'div','',cls+' labels');
       for(const name of diff?['影响时长（ms）',...labels,'增量','相对大小']:['单帧根因','影响（ms）','相对大小'])add(headerRow,'span',name);
-      const largest=Math.max(...list.map(r=>r.impact_us));
+      const largest=Math.max(...list.map(r=>r.impact_us||0));
       for(const [i,r] of list.entries()){
         const entry=button(table,'',null,{page:'analysis',tab,at:i},!summary&&i===at);
         entry.className=cls;
@@ -998,7 +941,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
           for(const n of [metric?.target,metric?.baseline])add(entry,'span',Number.isFinite(n)?n.toFixed(3):'—');
         }
         add(entry,'span',r.impact_us==null?'—':(diff?'+':'')+(r.impact_us/1000).toFixed(3),diff?'increase':'');
-        add(add(entry,'span','','bar'),'i','').style.width=(largest?r.impact_us*100/largest:0)+'%';
+        add(add(entry,'span','','bar'),'i','').style.width=(largest?(r.impact_us||0)*100/largest:0)+'%';
       }
     }
     if(summary){
@@ -1009,7 +952,7 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       const detail=add(root,'div','','detail-box');
       add(detail,'strong',caption(row)).title=row.root_cause;
       const counts=row.comparison_tables?.[0]?.rows?.find(m=>m.metric==='cnt');
-      if(counts)add(detail,'small','调用次数　'+labels[0]+' '+counts.target+' 次　/　'+labels[1]+' '+counts.baseline+' 次');
+      if(diff&&counts)add(detail,'small','调用次数　'+labels[0]+' '+counts.target+' 次　/　'+labels[1]+' '+counts.baseline+' 次');
       for(const side of diff?[0,1]:[Number(tab)]){
         const members=issueMembers(row,side);
         if(!members.length)continue;
@@ -1032,53 +975,52 @@ globalThis.PerfSageEvidenceSheet=(()=>{
   }
 
   async function open(input){
-    const {item,frames,issue}=input;
+    const {frames,issue}=input;
     const dialog=document.createElement('dialog');
     dialog.className='evidence-sheet';
     dialog.setAttribute('aria-label','传递问题');
-    dialog.innerHTML=`<header><strong>codrax workbench　/　问题传递</strong>
-      <button type="button" data-edit>编辑说明</button>
-      <button type="button" data-message disabled>复制问题描述</button>
-      <button type="button" data-link disabled>复制传递链接</button>
-      <button type="button" data-close aria-label="关闭">×</button></header>
-      <div class="sheet-fields" hidden><input aria-label="证据单标题" maxlength="160">
-      <input aria-label="补充说明" maxlength="400" placeholder="补充问题或影响（选填）">
-      <label><input type="checkbox" data-peer checked> 双侧对照</label></div>
+    dialog.innerHTML=`<style>${sheetStyle}</style>
+      <header class="sheet-bar">
+        <strong>codrax workbench</strong><span>帧分析</span>
+        <details class="sheet-actions"><summary>更多</summary>
+          <div>
+            <button type="button" data-edit>编辑说明</button>
+            <button type="button" data-message>复制问题描述</button>
+            <button type="button" data-copy>复制图片</button>
+            <button type="button" data-save>下载 PNG</button>
+            <button type="button" data-export hidden>导出独立 HTML</button>
+          </div>
+        </details>
+        <button type="button" data-link>分享当前页</button>
+        <button type="button" data-close aria-label="关闭">×</button>
+      </header>
+      <div class="sheet-fields" hidden><input aria-label="问题标题" maxlength="160">
+      <input aria-label="补充说明" maxlength="400" placeholder="补充问题或影响（选填）"></div>
       <textarea data-url rows="2" hidden readonly aria-label="传递内容"></textarea>
-      <div role="status">正在读取已保存的 Trace 证据…</div>
-      <div class="sheet-body"><div class="sheet-summary"></div><div class="sheet-preview"></div>
-      <div class="sheet-tools"><div class="sheet-links"></div>
-      </div></div>
-      <footer><button type="button" data-trace disabled>定位 Trace 轨道</button>
-      <button type="button" data-clear hidden>取消片段</button>
-      <button type="button" data-export hidden disabled>导出独立证据单</button>
-      <button type="button" data-copy>复制图片</button>
-      <button type="button" data-save>下载 PNG</button></footer>`;
+      <div role="status"></div>
+      <div class="sheet-body"><div class="sheet-summary"></div><div class="sheet-preview" hidden></div></div>`;
     document.body.append(dialog);
     const find=s=>dialog.querySelector(s);
     const [title,note]=dialog.querySelectorAll('.sheet-fields input');
-    const peer=find('[data-peer]'),clear=find('[data-clear]'),status=find('[role=status]');
-    const copy=find('[data-copy]'),save=find('[data-save]'),panel=find('.sheet-preview');
-    const initial=issue?.name||input.locator?.name||'整帧分析';
-    input.initial=initial;
+    const status=find('[role=status]'),panel=find('.sheet-preview'),body=find('.sheet-body');
     const {restore}=input;
-    const jump=find('[data-trace]'),body=find('.sheet-body'),fields=find('.sheet-fields');
+    const menu=find('.sheet-actions'),fields=find('.sheet-fields');
     find('[data-edit]').onclick=()=>{fields.hidden=!fields.hidden;if(!fields.hidden)title.focus();};
+    dialog.addEventListener('click',event=>{
+      if(!menu.querySelector('summary').contains(event.target))menu.open=false;
+    });
     title.value=String(restore?.title||'').slice(0,160);
     note.value=String(restore?.note||'').slice(0,400);
-    peer.checked=!!frames[1]&&(issue?issue.difference:restore?.peer!==false);
-    const url=find('[data-url]'),link=find('[data-link]');
+    const url=find('[data-url]'),link=find('[data-link]'),message=find('[data-message]');
     const local=location.protocol==='file:';
     const standalone=find('[data-export]');
     if(local){link.textContent='复制本机链接';standalone.hidden=false;}
-    peer.parentElement.hidden=!frames[1]||!!issue;
     find('[data-close]').onclick=()=>dialog.close();
     const loadId=new URLSearchParams(location.search).get('load_id');
     dialog.onclose=()=>{
       dialog.remove();
       if(parent!==window)parent.postMessage({type:'perfsage.sheet-closed',load_id:loadId},'*');
     };
-    copy.disabled=save.disabled=true;
     if(restore){
       dialog.classList.add('received');
       find('[data-close]').textContent='查看原帧';
@@ -1086,99 +1028,67 @@ globalThis.PerfSageEvidenceSheet=(()=>{
     }
     dialog.showModal();
     if(parent!==window)parent.postMessage({type:'perfsage.sheet-opened',load_id:loadId},'*');
-    let evidence;
-    try{evidence=await input.load();}
-    catch(error){status.textContent='读取证据失败，请关闭后重试。'+error.message;return;}
-    if(!dialog.open)return;
     const pair=pairing(input),{confirmed,labels}=pair;
-    const tabs={};
-    if(input.differences!==undefined&&input.rows[0]?.length&&(!issue||issue.row)){
-      tabs[0]=input.rows[0];
-      if(input.rows[1]?.length)tabs[1]=input.rows[1];
-      if(confirmed&&input.differences)tabs.diff=input.differences.filter(row=>row.impact_us>0);
+    const tabs={0:input.rows[0]||[]};
+    if(frames[1])tabs[1]=input.rows[1]||[];
+    if(confirmed&&input.differences)tabs.diff=input.differences.filter(row=>row.impact_us>0);
+    const firstTab=issue?.difference?'diff':String(issue?.selected||0);
+    let originalIndex=issue?tabs[firstTab]?.indexOf(issue.row):-1;
+    if(issue&&!issue.difference&&originalIndex<0){
+      // A saved observation can have a display rank but no attribution row.
+      originalIndex=tabs[firstTab].length;
+      tabs[firstTab]=[...tabs[firstTab],{root_cause:issue.name,rank:issue.rank,evidence:issue.description}];
     }
     const initialInput=input;
-    let windows,focus=null,brief,view;
-    const message=find('[data-message]');
-    const whole=()=>({page:tabs.diff?'summary':'analysis',tab:tabs.diff?'diff':'0',at:0});
+    let evidence,loadError,windows,focus=null,brief,view;
     function go(next){
       const {page,at=0,tab=tabs.diff?'diff':'0',member,chain=true}=next;
-      const row=tabs[tab]?.[at];
+      const row=page==='summary'?null:tabs[tab][at];
       const difference=tab==='diff',selected=difference?0:Number(tab);
-      const selection=page==='summary'||!row?null:{name:row.root_cause,description:row.evidence,row,selected,difference};
+      const original=issue&&tab===firstTab&&at===originalIndex;
+      const selection=row?{name:row.root_cause,description:row.evidence||(original&&issue.description),
+        rank:row.rank??(original?issue.rank:null),row,selected,difference}:null;
       view={page,tab,at,member,chain};
       const impact=selection?.row===input.issue?.row?input.impact:initialInput.impactFor(selection);
       const memberNote=member&&[labels[member.side]+'侧定位',member.thread_name,'TID '+member.thread_id,ms(member.impact_us/1000)].join('　');
-      input={...initialInput,issue:selection,memberNote,impact,conclusions:selection?[]:tabs.diff?.map(r=>({
-        difference:true,label:'差异分析',name:r.root_cause,description:r.evidence}))||initialInput.conclusions};
-      peer.checked=difference;
-      peer.parentElement.hidden=true;
+      input={...initialInput,initial:page==='summary'?'问题摘要':'整帧轨道',issue:selection,memberNote,impact,
+        summaryRows:page==='summary'?tabs.diff.slice(0,2):null};
       focus=null;
-      projectWindows();
       redraw();
       body.scrollTop=0;
     }
-    function projectWindows(){
-      windows=frames.map((frame,i)=>frame&&project(evidence?.[i?'baseline':'target'],frame,input.rows[i],
-        input.issue,i,confirmed,view?.member?.side===i?view.member:null,view?.chain));
-    }
-    jump.onclick=()=>{
-      if(view&&view.page!=='trace')go({...view,page:'trace',at:view.page==='summary'?-1:view.at});
-      else body.scrollTop=panel.offsetTop;
-    };
     function redraw(){
-      clear.hidden=!focus;
       url.hidden=true;
-      find('.sheet-links').innerHTML=!frames[1]&&input.links[1]?'<span>'+labels[1]+'　'+input.links[1]+'</span>':'';
-      find('.sheet-tools').hidden=!find('.sheet-links a');
-      const svg=sheet(input,windows,focus,title.value,note.value,peer.checked);
-      brief=svg.brief;
+      body.querySelector('.sheet-image-preview')?.remove();
+      const tracePage=view.page==='trace';
+      const paired=view.tab==='diff';
+      windows=frames.map((frame,i)=>{
+        const saved=evidence?.[i?'baseline':'target'];
+        return tracePage&&frame?project(saved,frame,input.rows[i],input.issue,i,confirmed,
+          view.member?.side===i?view.member:null,view.chain):saved;
+      });
+      brief=handoff(input,windows,paired,focus,title.value,note.value);
       title.placeholder=brief.defaultTitle;
-      const summary=find('.sheet-summary');
-      const article=reader(svg,input.links);
-      summary.replaceChildren(article);
-      if(view){
-        const nav=browser(input,pair,view,tabs,windows,brief.editions,go);
-        summary.prepend(nav);
-        article.querySelector('.scene').hidden=true;
-        article.querySelector('h2').hidden=!title.value;
-        const detail=article.querySelector('.detail');
-        if(input.issue?.row?.traceBinding?.worker){
-          const extra=document.createElement('details');
-          extra.innerHTML='<summary>查看完整结论与计量明细</summary>';
-          detail.replaceWith(extra);
-          extra.append(detail);
-        }
-        article.querySelector('.account').hidden=view.page==='summary'&&!note.value;
-        if(view.page==='summary'){
-          article.querySelector('.conclusions')?.remove();
-          article.querySelector('.detail').hidden=true;
-          article.querySelector('.meta').hidden=true;
-        }
-        panel.hidden=view.page!=='trace';
-        if(focus){
-          const path=callPath(windows[focus.index],focus);
-          if(path){
-            const stack=document.createElement('div');
-            stack.className='path';
-            stack.textContent=labels[focus.index]+' · 调用栈　'+path;
-            nav.append(stack);
-          }
-        }
-        if(panel.hidden){
-          panel.replaceChildren();
-          status.textContent='';
-          return;
-        }
+      const page=browser(input,pair,view,tabs,windows,brief.editions,go);
+      if(view.page!=='summary')contextPanel(page,input,brief,focus,windows,()=>{focus=null;redraw();});
+      else for(const text of [title.value,note.value]){
+        if(!text)continue;
+        const line=document.createElement('p');
+        line.className='note';
+        line.textContent=text;
+        page.append(line);
       }
+      find('.sheet-summary').replaceChildren(page);
+      status.textContent='';
+      panel.hidden=!tracePage;
+      if(!tracePage){panel.replaceChildren();return;}
       const zoom=panel.querySelector('[data-enlarge]')?.checked;
       const together=panel.querySelector('[data-together]')?.checked;
-      panel.replaceChildren(tracePanel(svg));
+      panel.replaceChildren(tracePanel(traceCharts(input,windows,focus,brief,paired)));
       if(zoom)panel.querySelector('[data-enlarge]').checked=true;
       if(together!=null&&panel.querySelector('[data-together]'))panel.querySelector('[data-together]').checked=together;
-      status.textContent='';
+      if(loadError)status.textContent='读取 Trace 证据失败。'+loadError.message;
     }
-    peer.onchange=clear.onclick=()=>{focus=null;redraw();};
     title.oninput=note.oninput=redraw;
     function selectSpot(spot){
       if(Number(spot.closest('[data-side]').dataset.origin)){
@@ -1211,22 +1121,24 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       event.preventDefault();
       event.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));
     };
-    const firstTab=issue?.difference?'diff':String(issue?.selected||0);
-    const originalIndex=tabs[firstTab]?.indexOf(issue?.row);
-    if(tabs[0]&&(!issue||originalIndex>=0)){
-      const start=issue?{page:'trace',tab:firstTab,at:originalIndex}:whole();
-      const saved=restore?.view;
-      const row=saved&&tabs[saved.tab]?.[saved.at];
-      if(saved&&((row&&row.root_cause===saved.name)||(saved.at===-1&&tabs[saved.tab])||
-         (saved.page==='summary'&&tabs.diff))){
-        const member=saved.member&&issueMembers(row,saved.member.side).find(m=>
-          m.thread_id===saved.member.id&&m.incarnation===saved.member.incarnation);
-        go({...saved,member:member&&{...member,side:saved.member.side}});
-      }else go(start);
-    }else{
-      projectWindows();
-      redraw();
-    }
+    status.textContent='正在读取已保存的 Trace 证据…';
+    const actions=dialog.querySelectorAll('.sheet-bar button:not([data-close])');
+    for(const button of actions)button.disabled=true;
+    try{evidence=await input.load();}
+    catch(error){loadError=error;}
+    if(!dialog.open)return;
+    for(const button of actions)button.disabled=false;
+    const start=originalIndex>=0?{page:'trace',tab:firstTab,at:originalIndex}:
+      restore?.focus?{page:'trace',tab:tabs.diff&&restore.peer!==false?'diff':'0',at:-1}:
+      tabs.diff&&restore?.peer!==false?{page:'summary'}:{page:'analysis',tab:'0'};
+    const saved=restore?.view;
+    const savedRow=saved&&tabs[saved.tab]?.[saved.at];
+    if(saved&&((savedRow&&savedRow.root_cause===saved.name)||(saved.at===-1&&tabs[saved.tab])||
+       (saved.page==='summary'&&tabs.diff))){
+      const member=saved.member&&issueMembers(savedRow,saved.member.side).find(m=>
+        m.thread_id===saved.member.id&&m.incarnation===saved.member.incarnation);
+      go({...saved,member:member&&{...member,side:saved.member.side}});
+    }else go(start);
     if(restore?.focus){
       const match=[...panel.querySelectorAll('[data-spot]')].find(s=>{
         const d=s.dataset;
@@ -1236,42 +1148,97 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       redraw();
       if(!match)status.textContent='未定位链接中的标记片段，已展示原问题。';
     }
-    message.disabled=jump.disabled=standalone.disabled=link.disabled=copy.disabled=save.disabled=false;
     function download(blob,extension){
       const a=document.createElement('a');
       a.href=URL.createObjectURL(blob);a.download='codrax-'+(frames[0].vsync_id??'frame')+'.'+extension;
       a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
     }
     standalone.onclick=()=>{
-      const svg=sheet(input,windows,focus,title.value,note.value,peer.checked);
-      const tracks=tracePanel(svg);
-      for(const el of tracks.querySelectorAll('[tabindex]')){
+      // Portable pages link to native HTML sections. No report scripts or raw payloads leave the page.
+      const doc=document.createElement('main');
+      const append=(page,heading,open=false)=>{
+        const section=document.createElement('details');
+        section.open=open;
+        const label=document.createElement('summary');
+        label.textContent=heading;
+        section.append(label,page);doc.append(section);
+      };
+      const paired=view.tab==='diff';
+      const summary=view.page==='summary';
+      const current=find('.sheet-browser').cloneNode(true);
+      doc.append(current);
+      if(summary){
+        for(const tab of ['0','diff','1']){
+          if(!tabs[tab]?.length)continue;
+          const screen=browser(input,pair,{page:'analysis',tab,at:-1},tabs,windows,brief.editions,null);
+          append(screen,tab==='diff'?'差异分析':labels[tab]+'帧根因');
+        }
+      }
+      // Expand each listed problem with its own measurements and members.
+      for(const page of doc.querySelectorAll('.sheet-browser')){
+        const tab=page.dataset.tab;
+        for(const entry of page.querySelectorAll('[data-issue-row]')){
+          const at=Number(entry.dataset.issueRow);
+          if(entry.getAttribute('aria-pressed')==='true')continue;
+          const row=tabs[tab][at];
+          const extra=document.createElement('details');
+          const heading=document.createElement('summary');
+          entry.replaceWith(extra);
+          heading.append(entry);
+          const detail=browser(input,pair,{page:'analysis',tab,at},tabs,windows,brief.editions,null).querySelector('.detail-box');
+          const facts=document.createElement('div');
+          facts.className='detail';
+          facts.textContent=row.evidence||'未记录计量明细';
+          detail.append(facts);
+          extra.append(heading,detail);
+        }
+      }
+      const selected=view.page==='trace';
+      if(selected)doc.append(panel.firstElementChild.cloneNode(true));
+      else{
+        const projected=frames.map((frame,i)=>frame&&project(evidence?.[i?'baseline':'target'],frame,input.rows[i],input.issue,i,confirmed));
+        const chart=tracePanel(traceCharts(input,projected,null,brief,paired));
+        append(chart,summary?'整帧 Trace 证据':'所选问题的 Trace 证据',!summary);
+      }
+      for(const el of doc.querySelectorAll('nav,[data-view],[data-clear]'))el.remove();
+      for(const el of doc.querySelectorAll('button')){
+        const item=document.createElement('span');
+        item.className=el.className+' action';
+        if(el.title)item.title=el.title;
+        if(el.hasAttribute('aria-pressed'))item.setAttribute('aria-pressed',el.getAttribute('aria-pressed'));
+        item.append(...el.childNodes);
+        el.replaceWith(item);
+      }
+      for(const el of doc.querySelectorAll('[data-spot]')){
         el.removeAttribute('tabindex');el.removeAttribute('role');
         for(const key of Object.keys(el.dataset))delete el.dataset[key];
       }
-      const tools=find('.sheet-tools').cloneNode(true);
-      const summary=reader(svg,input.links);
-      for(const anchor of [...tools.querySelectorAll('a'),...summary.querySelectorAll('a')]){
+      for(const anchor of doc.querySelectorAll('a')){
         if(['file:','http:','https:'].includes(anchor.protocol))anchor.href=anchor.href;
         else anchor.removeAttribute('href');
       }
-      if(!tools.querySelector('a'))tools.hidden=true;
-      const html='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>问题证据单 · codrax workbench</title>'+
-        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\';style-src \'unsafe-inline\'">'+
-        '<meta name="viewport" content="width=device-width,initial-scale=1">'+
-        '<style>html{background:#f4f7fb}body{font:14px/1.7 Microsoft YaHei,Arial,sans-serif;margin:28px auto;max-width:1250px;color:#18212f;background:white;border:1px solid #dfe7f0;border-radius:12px;overflow:hidden}header{color:#245cd8;font-weight:600;padding:15px 28px;border-bottom:1px solid #e1e8f1}a,summary{color:#245cd8;cursor:pointer;text-decoration:none}a:hover{text-decoration:underline}.sheet-links,.sheet-tools,body>details{padding:10px 30px}.sheet-links{padding:0 0 20px;display:flex;gap:24px;flex-wrap:wrap}.sheet-distribution{white-space:pre-line;padding:10px;background:#f8faff;overflow-wrap:anywhere}.sheet-links a{padding:6px 10px;border:1px solid #cbdaf5;border-radius:6px}footer{margin-top:12px;padding:12px 30px;background:#fafbfd;color:#63768e;font-size:13px}</style>'+
-        '<body class="sheet-export"><header>codrax workbench　/　问题传递</header>'+summary.outerHTML+tracks.outerHTML+tools.outerHTML+
-        '<footer>原始 Trace 需要访问对应的本地文件。此页仅包含所选问题的证据。</footer>';
+      for(const check of doc.querySelectorAll('input[type=checkbox]'))check.defaultChecked=check.checked;
+      const html=`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'">
+        <meta name="viewport" content="width=device-width,initial-scale=1"><title>帧分析 · codrax workbench</title>
+        <style>${sheetStyle}
+          body{background:#f3f6fa;color:#19354d;font:14px/1.6 "Microsoft YaHei",Arial,sans-serif;margin:24px auto;max-width:1280px}
+          main{background:white;padding:18px 0;border-radius:10px}
+          main>details{border-top:1px solid #e1e8f0;margin:0 24px}
+          main>details>summary{padding:12px;color:#066865;font-weight:600;cursor:pointer}
+          .sheet-browser .action{cursor:default}.issues summary{list-style:none}
+          .issues summary .action{cursor:pointer}.issues summary:hover .action{background:#f0f6fa}
+          .issues details .bar:after{content:'⌄';position:relative;left:100%}
+          .trace-sheet:has([data-together]:checked) .trace-stack{min-height:440px}
+        </style><body>${doc.outerHTML}<\/body><\/html>`;
       download(new Blob([html],{type:'text/html;charset=utf-8'}),'html');
-      status.textContent='可直接传递导出的 HTML，内含图、问题分布和原始链接，不含 Trace 文件。';
+      status.textContent='已导出当前分析和对应轨道。原始 Trace 链接需要访问本地文件。';
     };
     message.onclick=link.onclick=async event=>{
       const asMessage=event.currentTarget===message;
-      const state={...input.locator,peer:peer.checked};
-      if(view){
-        const {member}=view;
-        state.view={...view,name:input.issue?.name,member:member&&{side:member.side,id:member.thread_id,incarnation:member.incarnation}};
-      }
+      const {member}=view;
+      const state={...input.locator,peer:view.tab==='diff',view:{...view,name:input.issue?.name,
+        member:member&&{side:member.side,id:member.thread_id,incarnation:member.incarnation}}};
       if(title.value)state.title=title.value;
       if(note.value)state.note=note.value;
       if(focus)state.focus=[focus.index,focus.id,focus.source,focus.thread,focus.kind,focus.spot];
@@ -1287,12 +1254,12 @@ globalThis.PerfSageEvidenceSheet=(()=>{
         status.textContent=(asMessage?'问题描述已复制。':'链接已复制。')+hint;
       }catch{status.textContent='请按 Ctrl+C 复制已选内容。'+hint;}
     };
-    copy.onclick=save.onclick=async event=>{
+    const copy=find('[data-copy]');
+    copy.onclick=find('[data-save]').onclick=async event=>{
       const copying=event.currentTarget===copy;
-      const svg=sheet(input,windows,focus,title.value,note.value,peer.checked);
       status.textContent='正在生成图片…';
       try{
-        const image=png(svg);
+        const image=png(body);
         if(copying&&navigator.clipboard?.write&&globalThis.ClipboardItem){
           try{
             await navigator.clipboard.write([new ClipboardItem({'image/png':image})]);
@@ -1302,10 +1269,15 @@ globalThis.PerfSageEvidenceSheet=(()=>{
         const blob=await image;
         if(copying||window.parent!==window){
           const img=new Image();
+          img.className='sheet-image-preview';
           const reader=new FileReader();
-          reader.onload=()=>{img.src=reader.result;panel.replaceChildren(img);body.scrollTop=panel.offsetTop-body.offsetTop;};
+          reader.onload=()=>{
+            img.src=reader.result;body.prepend(img);
+            img.onclick=()=>img.remove();
+            body.scrollTop=0;
+          };
           reader.readAsDataURL(blob);
-          status.textContent='请右键下方图片复制或另存。修改标题可恢复预览。';
+          status.textContent='请右键复制或另存图片，点击图片可收起。';
         }else{
           download(blob,'png');
           status.textContent='已请求下载 PNG。';
@@ -1313,5 +1285,5 @@ globalThis.PerfSageEvidenceSheet=(()=>{
       }catch(error){status.textContent='图片生成失败。'+error.message;}
     };
   }
-  return {open,pairing,project,issueMembers,impact,shareURL,markDifferences,handoff,frameConclusions};
+  return {open,pairing,project,issueMembers,impact,shareURL,markDifferences,handoff};
 })();
