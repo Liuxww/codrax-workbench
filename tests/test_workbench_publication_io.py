@@ -1,6 +1,8 @@
 """Progressive publication preserves the independent seal without a redundant read."""
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 
@@ -108,3 +110,77 @@ def test_independent_index_verification_rejects_changed_copy(service,monkeypatch
         artifacts.publish_job(store,'job',result,attempt=1,progressive=True)
     assert raised.value.code=='artifact_changed'
     assert published()==prior
+
+
+@pytest.mark.parametrize('outcome,projection',[
+    ('completed',None),('partial','same'),('completed','different'),
+])
+def test_terminal_snapshot_shares_only_identical_files(service,monkeypatch,outcome,projection):
+    from perfsage.vnext.artifact_io import write_json,write_text_chunks
+    store,result=registered(service)
+    result['status']=outcome
+    engine={name:Path(path) for name,path in result['artifacts'].items()}
+    engine['report.html'].write_bytes(b'<html><p>saved untrusted report</p></html>')
+    expected={name:path.read_bytes() for name,path in engine.items()}
+    if projection:
+        if projection=='different':
+            # Same length as the engine HTML; only the content distinguishes them.
+            expected['report.html']=expected['report.html'].replace(b'untrusted',b'published')
+        monkeypatch.setattr(trace_links,'report_projection',lambda *args:(True,lambda value:value))
+        monkeypatch.setattr(artifacts,'_report_chunks',lambda *args:iter([expected['report.html'].decode()]))
+    assert artifacts.publish_job(store,'job',result,attempt=1,progressive=True,outcome_status=outcome)
+    with store.db() as db:
+        job=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+        rows={row['name']:dict(row) for row in db.execute("SELECT * FROM artifacts WHERE job_id='job'")}
+        receipt=json.loads(db.execute('SELECT identities FROM report_indexes').fetchone()[0])
+    paths={name:Path(row['path']) for name,row in rows.items()}
+    assert report_index.seal(paths)==receipt
+    assert paths['analysis.json'].samefile(engine['analysis.json'])
+    assert paths['report.html'].samefile(engine['report.html'])==(projection!='different')
+    assert b'untrusted' in engine['report.html'].read_bytes()
+    for name,data in expected.items():
+        assert rows[name]['sha256']==hashlib.sha256(data).hexdigest()
+    # A resume publishes new engine generations without changing this revision.
+    write_text_chunks(engine['report.html'],lambda:iter(['next generation']))
+    write_json(engine['analysis.json'],{'findings':[]})
+    for name,data in expected.items():
+        assert paths[name].read_bytes()==data and not paths[name].samefile(engine[name])
+    assert report_index.query_published(store,job,rows['report.html'],'saved')['status']=='ready'
+    url='/api/workbench/v1/artifacts/'+rows['report.html']['id']
+    assert service[1].get(url+'/download').content==expected['report.html']
+
+
+def test_terminal_index_rechecks_linked_content_after_metadata_change(service):
+    store,result=registered(service)
+    assert artifacts.publish_job(store,'job',result,attempt=1,progressive=True,outcome_status='completed')
+    with store.db() as db:
+        job=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+        report=dict(db.execute("SELECT * FROM artifacts WHERE name='report.html'").fetchone())
+    source=Path(result['artifacts']['report.html'])
+    assert source.samefile(report['path'])
+    stamp=source.stat()
+    os.utime(source,ns=(stamp.st_atime_ns,stamp.st_mtime_ns+2_000_000_000))
+    report_index.query_published(store,job,report,'saved')
+    with store.db() as db:
+        saved=json.loads(db.execute('SELECT identities FROM report_indexes').fetchone()[0])
+    assert saved['report.html']==report_index.file_identity(source)
+    source.write_bytes(source.read_bytes().replace(b'untrusted',b'corrupted'))
+    os.utime(source,ns=(stamp.st_atime_ns,stamp.st_mtime_ns+4_000_000_000))
+    with pytest.raises(WorkbenchError,match='artifact_changed'):
+        report_index.query_published(store,job,report,'saved')
+
+
+def test_terminal_snapshot_copies_on_cross_device_link(service,monkeypatch):
+    store,result=registered(service)
+    attempted=[]
+    def cross_device(source,target):
+        attempted.append(source.name)
+        raise OSError(errno.EXDEV,'cross-device link')
+    monkeypatch.setattr(os,'link',cross_device)
+    assert artifacts.publish_job(store,'job',result,attempt=1,progressive=True,outcome_status='completed')
+    assert set(attempted)=={'analysis.json','report.html'}
+    with store.db() as db:
+        paths={name:Path(path) for name,path in db.execute("SELECT name,path FROM artifacts WHERE job_id='job'")}
+    for name,source in result['artifacts'].items():
+        assert not paths[name].samefile(source)
+        assert paths[name].read_bytes()==Path(source).read_bytes()

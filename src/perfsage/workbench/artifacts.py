@@ -118,6 +118,16 @@ def _copy_digest(source,destination):
     return digest.hexdigest()
 
 
+def _link_snapshot_file(source,destination):
+    """Pin one engine generation, falling back to private storage across volumes."""
+    try:
+        os.link(source,destination)
+    except OSError as error:
+        LOG.info('stage=artifact_publication file=%s fallback=private reason=%s',source.name,error)
+        return False
+    return True
+
+
 def _scope_index(value,paths,*,descriptors=False):
     """Visit the result once, preserving per-observation scope order."""
     indexed={path:{} for path in paths}
@@ -165,6 +175,8 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
     from .report_index import NAME as INDEX_NAME, build as build_query_index,file_identity
     copy_s=hash_s=index_s=projection_s=0.
     copied_bytes=0
+    linked_files=set()
+    linked_bytes=0
     linked_frame_bytes=0
     copy_device=None
     if engine_status.get('status') not in ('completed','partial','failed') or engine_status.get('cancel_requested'):return
@@ -201,16 +213,25 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             if name=='report.html' or (progressive and name in ('analysis.json','result.json')):
                 source=_controlled(store,job['project_id'],path)
                 destination=revision/source.name
-                if name=='report.html' and progressive and has_link_projection and kind=='trace':
-                    # Trace projection reads the copied JSON, never the old HTML.
+                before=time.monotonic()
+                # The engine publishes final generations by atomic replacement.
+                # In-progress previews still need their own private copies.
+                if (outcome_status in ('completed','partial') and name in ('report.html','analysis.json')
+                        and _link_snapshot_file(source,destination)):
+                    linked_files.add(name)
+                elif name=='report.html' and progressive and has_link_projection and kind=='trace':
+                    # Trace projection reads the saved JSON, never the old HTML.
                     # Reserve the controlled path for atomic replacement below.
                     file_stamp(source)
                     destination.touch(exist_ok=False)
                     paths[name]=str(destination)
                     continue
-                before=time.monotonic()
-                copied_digests[name]=_copy_digest(source,destination)
+                else:
+                    copied_digests[name]=_copy_digest(source,destination)
                 copy_s+=time.monotonic()-before
+                saved=destination.stat()
+                copy_device=saved.st_dev
+                if name not in linked_files:copied_bytes+=saved.st_size
                 if name=='analysis.json':
                     from ..vnext.result_store import ResultReader
                     # The engine can already have replaced its manifest. Bind
@@ -221,19 +242,16 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                         payload=_controlled(store,job['project_id'],source.with_name(payload_name))
                         attached=revision/payload_name
                         before=time.monotonic()
-                        try:os.link(payload,attached)
-                        except OSError:
+                        if _link_snapshot_file(payload,attached):
+                            linked_frame_bytes=attached.stat().st_size
+                        else:
                             shutil.copy2(payload,attached)
                             copied_bytes+=attached.stat().st_size
-                        else:linked_frame_bytes=attached.stat().st_size
                         copy_s+=time.monotonic()-before
                         before=time.monotonic()
                         key=('verified-frame-payload',job_id,payload_name,tuple(file_identity(attached,shared=True)))
                         store.artifact_reads.get(key,published.verify_frame_payload)
                         hash_s+=time.monotonic()-before
-                copied=destination.stat()
-                copied_bytes+=copied.st_size
-                copy_device=copied.st_dev
                 paths[name]=str(destination)
             else:paths[name]=path
         engine_status=dict(engine_status,artifacts=paths)
@@ -269,8 +287,14 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
                         projected_digest.update(payload)
                     stream.flush();os.fsync(stream.fileno())
                 digest=projected_digest.hexdigest()
+                # Only keep the pinned engine HTML if it matches the actual
+                # projection. Index and stamp the exact file we will serve.
+                if (name in linked_files and candidate.stat().st_size==content.stat().st_size
+                        and _digest(candidate)==digest):
+                    content=candidate
+                else:
+                    replacements[name]=(content,candidate)
                 projection_s+=time.monotonic()-before
-                replacements[name]=(content,candidate)
                 if name=='report.html':online_identity=_online_projection_identity(request,link_inputs)
         stamp=file_stamp(content)
         if digest is None:
@@ -279,6 +303,7 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             hash_s+=time.monotonic()-before
             if file_stamp(content)!=stamp:raise WorkbenchError('artifact_changed',409)
         stamps[name]=stamp
+        if name in linked_files and content==candidate:linked_bytes+=stamp[0]
         prepared.append((name,str(candidate),'text/html' if name.endswith('.html') else 'application/json',digest))
     obs.mark('project_and_hash')
     if outcome_status is not None:
@@ -410,9 +435,9 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
     if progressive or reused_report:sealed[0]=True
     obs.mark('commit')
     LOG.warning('stage=artifact_publication job_id=%s run_id=%s terminal=%s copy_s=%.6f bytes=%d device=%s '
-                'projection_s=%.6f hash_s=%.6f index_s=%.6f total_s=%.6f linked_frame_bytes=%d',
+                'projection_s=%.6f hash_s=%.6f index_s=%.6f total_s=%.6f linked_frame_bytes=%d linked_report_bytes=%d',
                 job_id,engine_status['run_id'],outcome_status is not None,copy_s,copied_bytes,copy_device,projection_s,
-                hash_s,index_s,time.monotonic()-started,linked_frame_bytes)
+                hash_s,index_s,time.monotonic()-started,linked_frame_bytes,linked_bytes)
     return True
 
 
