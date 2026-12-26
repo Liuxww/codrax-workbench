@@ -193,6 +193,54 @@ def test_capture_coverage_does_not_require_a_callback_or_cross_executions(tmp_pa
     assert head['target_points'].count(';')==10
 
 
+@pytest.mark.parametrize('platform',['aosp','guest'])
+@pytest.mark.parametrize('owners,other_pid,joined',[
+    pytest.param(('org.com.example.app',None),False,True,id='full_then_short'),
+    pytest.param((None,'org.com.example.app'),False,True,id='short_then_full'),
+    pytest.param(('org.com.example.app','net.com.example.app'),False,False,id='different_package'),
+    pytest.param(('org.com.example.app',None),True,False,id='different_pid')])
+def test_drawing_lanes_keep_only_compatible_window_owners(tmp_path,platform,owners,other_pid,joined):
+    """Only the second capture has a jank. The recorded comm is 15 bytes in both."""
+    from perfsage.vnext.frame_card_records import prepare
+    sources=[];scopes=[]
+    for side in ('target','baseline'):
+        for part,owner in enumerate(owners):
+            sid=side+str(part)
+            path=tmp_path/(sid+'.ftrace')
+            start=6. if part else 1.
+            markers=['ACTION_DOWN','ACTION_MOVE','ACTION_UP'] if part else []
+            if owner:
+                markers.append('notifyContentCapture(START) for {'+owner+'/org.shared.Page}')
+            _trace(path,[(10*part,start,.008,markers),
+                         (10*part+1,start+.1,.075 if part and side=='target' else .008,('Work',)),
+                         (10*part+2,start+.2,.008,('Rest',))])
+            if not part and other_pid:
+                content=path.read_text().replace('100 (100)','200 (200)').replace('B|100|','B|200|')
+                path.write_text(content.replace('pid=100','pid=200'))
+            sources.append(_source(sid,path,side=side,platform=platform,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+            scopes.append(dict(source_id=sid,side=side,application_name='com.example.app',test_case_name='case',
+                test_case_execution_id='A',operation_index=1,operation_name='scroll',start_us=900000,end_us=7000000,time_domain='trace'))
+    config=_config('frame_duration');config['frame_platform']=platform
+    manifest=dict(run_id='window',config=config,sources=sources,metrics=[],local_scopes=scopes,comparison_context={})
+    request=_request(manifest,'window-unit','window-fingerprint',native_unit.implementation_identity())
+    request['input_assets']=[dict(s,cache_directory=str(tmp_path/'facts'/s['source_id'])) for s in sources]
+    request.update(output_profile='report',final_frame_results=True,frame_cards_only=True)
+    result=native_unit.execute(request)
+    matching=result['analysis']['comparison_contract']['frame_matching']
+    row,=matching['rows']
+    assert row['baseline_frame_ref']['source_id']=='baseline1'
+    analysis=prepare(result,manifest)['analysis']
+    card,=[f['frame_card'] for f in analysis['findings'] if f['side']=='target' and f.get('frame_card')]
+    binding=card['drawing_timeline']
+    lane=analysis['drawing_series'][binding['series_id']]
+    assert binding['positions']==[5_200_000,5_200_000]
+    for side in ('target','baseline'):
+        points=[int(p.split(',')[0]) for p in lane[side].split(';') if p]
+        assert points==([100_000,200_000,300_000] if joined else [])+[5_100_000,5_200_000,5_300_000]
+        if joined:
+            assert [c['source_id'] for c in lane['captures'][side]]==[side+'0',side+'1']
+
+
 def test_unmatched_frame_binds_only_its_own_capture_context():
     from perfsage.vnext.frame_card_records import drawing_timelines
     stages=[dict(target_source='t',baseline_source=side,target_tid=1,baseline_tid=2,
