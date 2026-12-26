@@ -142,8 +142,9 @@ def scale_case(tmp_path,count=300,platform='aosp'):
 
 
 @pytest.mark.parametrize('platform',['aosp','guest','harmony'])
-def test_drawing_lanes_join_captures_on_the_operation_clock(tmp_path,platform):
+def test_drawing_lanes_join_captures_on_the_operation_clock(tmp_path,platform,monkeypatch):
     from perfsage.vnext.frame_card_records import prepare
+    from perfsage.vnext import operation_radar
     manifest,request=scale_case(tmp_path,platform=platform)
     request.update(output_profile='report',final_frame_results=True,frame_cards_only=True)
     result=native_unit.execute(request)
@@ -153,6 +154,8 @@ def test_drawing_lanes_join_captures_on_the_operation_clock(tmp_path,platform):
     spans=[s for s in matching['drawing_stages'] if 'target_points' in s]
     assert len(pairs)==4
     span,=spans
+    alignment,=matching['operation_alignment']
+    assert {tuple(pair) for pair in alignment['capture_pairs']} == pairs
     for side,n in [('target',2),('baseline',3)]:
         points=[int(p.split(',')[0]) for p in span[side+'_points'].split(';') if p]
         assert len(points)==306 and points==sorted(set(points))
@@ -160,7 +163,28 @@ def test_drawing_lanes_join_captures_on_the_operation_clock(tmp_path,platform):
         assert [p['source_id'] for p in captures]==[side+str(i) for i in range(n)]
         assert all(p['start_us']<=p['first_us']<p['end_us'] for p in captures)
         assert len(span['events'][side])>=6
+        clock=alignment[side]
+        assert clock['frames']==306==sum(stage[5] for stage in clock['stages'])
+        assert clock['events']==span['events'][side]
+        assert [part['source_id'] for part in clock['captures']]==[side+str(i) for i in range(n)]
+        assert all(part['frames']==sum(s[5] for s in part['stages']) for part in clock['captures'])
     analysis=prepare(result,manifest)['analysis']
+    clocks={p['source_id']:p for side in ('target','baseline') for p in alignment[side]['captures']}
+    assert {r['source_id'] for r in analysis['user_operation_replays']
+            if r['stage_basis']=='operation_alignment'}==set(clocks)
+    # A physical query may only use a pair the matcher actually selected.
+    monkeypatch.setattr(operation_radar,'collect_operation_captures',lambda *args,**kw:[{},{}])
+    monkeypatch.setattr(operation_radar,'uncached_summary_executor',lambda inputs:
+                        lambda req,**kw:req['operation_behavior'][0]['operation_alignment'])
+    for t in ('target0','target1'):
+        for b in ('baseline0','baseline1','baseline2'):
+            rows=operation_radar.align_operation_events(None,t,b,{t:{},b:{}},'com.example.app',
+                lambda:None,behavior=True,operation_alignment=[alignment])
+            if (t,b) in pairs:
+                row,=rows
+                assert (row['target'],row['baseline'])==(clocks[t],clocks[b])
+            else:
+                assert rows==[]
     cards=[f['frame_card'] for f in analysis['findings'] if f['side']=='target' and f.get('frame_card')]
     assert len(cards)==6
     assert len(analysis['drawing_series'])==1
@@ -185,7 +209,10 @@ def test_capture_coverage_does_not_require_a_callback_or_cross_executions(tmp_pa
         request['input_assets'].append(dict(source,cache_directory=str(tmp_path/'facts'/name)))
     request['manifest']=manifest
     result=native_unit.execute(request)
-    head,=[s for s in result['analysis']['comparison_contract']['frame_matching']['drawing_stages'] if 'captures' in s]
+    matching=result['analysis']['comparison_contract']['frame_matching']
+    head,=[s for s in matching['drawing_stages'] if 'captures' in s]
+    assert sorted((row['execution_id'],row['operation_ordinal']) for row in matching['operation_alignment'])==[
+        ('A',1),('A',2),('B',1)]
     parts={part['source_id']:part for part in head['captures']['target']}
     assert set(parts)=={'t-prefix','idle','t-suffix'}
     assert 'first_us' not in parts['idle']

@@ -112,9 +112,18 @@ def align_operation_events(inputs, target, baseline, bounds, application, check,
         return captures
     if behavior:
         if operation_alignment:
-            captures[0]['operation_alignment']=[lane for lane in operation_alignment
-                if (lane.get('target') or {}).get('source_id')==target and
-                   (lane.get('baseline') or {}).get('source_id')==baseline]
+            pairs = []
+            for lane in operation_alignment:
+                if 'capture_pairs' in lane:
+                    if [target, baseline] not in lane['capture_pairs']:
+                        continue
+                    lane = dict(lane, **{
+                        side: next(part for part in lane[side]['captures'] if part['source_id'] == source)
+                        for side, source in (('target', target), ('baseline', baseline))})
+                if ((lane.get('target') or {}).get('source_id') == target and
+                        (lane.get('baseline') or {}).get('source_id') == baseline):
+                    pairs.append(lane)
+            captures[0]['operation_alignment'] = pairs
         return uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',
             operation_behavior=captures, operation_application=application), cancelled=cancelled)
     comparison = uncached_summary_executor(inputs)(dict(schema='native-operation-evidence-comparison-request/1',

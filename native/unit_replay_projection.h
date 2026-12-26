@@ -25,24 +25,29 @@ inline Value project(const SourceSet& sources,const Value& profiles,
     if(matching&&!matching->null()&&!matching->at("operation_alignment").null())
         for(const auto& pair:matching->at("operation_alignment").items()) {
             if(pair.at("target").null()||pair.at("baseline").null())continue;
-            for(const auto* side:{"target","baseline"}) {
-                const auto& lane=pair.at(side);
-                if(lane.at("stages").items().empty())continue;
+            const auto bind_clock=[&](const char* side,const Value& lane) {
+                if(lane.at("stages").items().empty())return;
                 const auto key=clock(side,lane);
                 const auto [it,inserted]=aligned.emplace(key,&lane);
                 if(!inserted) {
                     it->second=nullptr;
                     extra.erase(key);
-                    continue;
+                    return;
                 }
                 // A system UI main thread may be excluded from application
                 // statistics. Project its measured clock without changing counts.
-                if(profiled.count(key)||!std::get<bool>(lane.at("main").data)||lane.at("first_ns").null())continue;
+                if(profiled.count(key)||!std::get<bool>(lane.at("main").data)||lane.at("first_ns").null())return;
                 Value row=Object{{"side",side},{"first_frame_ns",lane.at("first_ns")}};
                 for(const auto* field:{"source_id","thread_id","start_ns","end_ns"})row[field]=lane.at(field);
                 for(const auto* field:{"platform","test_scene_name","app_name","atom_scene_operation","execution_id"})
                     row[field]=pair.at(field);
                 extra.emplace(key,std::move(row));
+            };
+            for(const auto* side:{"target","baseline"}) {
+                const auto& lane=pair.at(side);
+                const auto& parts=lane.at("captures");
+                if(parts.null())bind_clock(side,lane);
+                else for(const auto& part:parts.items())bind_clock(side,part);
             }
         }
     std::map<std::string,std::size_t> index;

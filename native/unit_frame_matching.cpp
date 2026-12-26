@@ -2471,6 +2471,14 @@ std::string canonical(std::string text) {return frame_marker_template(std::move(
 // The drawing projection can join additional runs after assignment.
 using ThreadSequence=std::tuple<I,I,I>;
 using ThreadRuns=std::map<ThreadSequence,A>;
+auto thread_owner(const V& row,const std::string& app) {
+    const bool main=str(row,"thread_role")=="main"&&facts::process_label(app);
+    const auto name=[&](const char* field) {
+        const auto raw=str(row,field);
+        return facts::same_application(raw,app)||(main&&(raw.empty()||raw=="main"))?app:raw;
+    };
+    return std::make_tuple(app,name("process_name"),name("thread_name"));
+}
 ThreadRuns logical_threads(A rows) {
     using Identity=std::tuple<I,I,std::string,std::string,std::string,bool,I,std::string>;
     std::map<Identity,std::map<I,A>> captures;
@@ -2480,7 +2488,8 @@ ThreadRuns logical_threads(A rows) {
         const bool bound=truthy(get(row,"_matching_operation_time_bound"))&&pid>0;
         // Without a shared operation clock or PID, retain capture isolation.
         // Each occurrence keeps its own event sequence even when names repeat.
-        captures[{pid,tid,str(row,"process_name"),str(row,"thread_name"),matching_application(row),bound,bound?I(0):source,
+        const auto [app,process,thread]=thread_owner(row,matching_application(row));
+        captures[{pid,tid,process,thread,app,bound,bound?I(0):source,
             str(row,"_matching_occurrence")}][source].push_back(std::move(row));
     }
     std::map<ThreadSequence,A> result;I lane_id=0;
@@ -2530,12 +2539,7 @@ DrawingRuns drawing_runs(const A& selected,const ThreadRuns& scored,const Thread
     }
     if(runs.size()==1)return runs;
     const auto owner=[&](const V& row) {
-        const auto app=names.resolve(matching_application(row));
-        const auto name=[&](const char* field) {
-            const auto raw=str(row,field);
-            return facts::same_application(raw,app)?app:raw;
-        };
-        return std::make_tuple(app,name("process_name"),name("thread_name"));
+        return thread_owner(row,names.resolve(matching_application(row)));
     };
     const auto expected=owner(head);
     // A known suffix collision cannot identify a producer. Threads without
@@ -2549,35 +2553,41 @@ DrawingRuns drawing_runs(const A& selected,const ThreadRuns& scored,const Thread
     return runs;
 }
 
-// Keep the first physical callback for every origin, even when the entire
-// capture is duplicated. The stage kernel consumes only unique callbacks.
+template<class Row> struct DrawingPoint { I at,vsync,source;const Row* row; };
+template<class Row,class Rank>
+void unique_drawing_points(std::vector<DrawingPoint<Row>>& points,Rank rank) {
+    std::stable_sort(points.begin(),points.end(),[](const auto& a,const auto& b){
+        return std::tie(a.at,a.vsync)<std::tie(b.at,b.vsync);
+    });
+    std::size_t count=0;
+    for(std::size_t i=0;i<points.size();) {
+        const auto& first=points[i++];
+        auto chosen=first;
+        while(i<points.size()&&points[i].at==first.at&&points[i].vsync==first.vsync&&points[i].source!=first.source) {
+            const auto& next=points[i++];
+            if(rank(*next.row)>rank(*chosen.row))chosen=next;
+        }
+        points[count++]=chosen;
+    }
+    points.resize(count);
+}
+
+// Keep every physical origin, even when the entire capture is duplicated.
 using DrawingOrigins=std::map<I,const V*>;
 A drawing_callbacks(const DrawingRuns& runs,DrawingOrigins& origins) {
-    struct Point { I at,vsync,source;const V* row; };
-    std::vector<Point> points;
+    std::vector<DrawingPoint<V>> points;
     for(const auto* rows:runs)for(const auto& row:*rows) {
         const I source=*int_at(row,"_matching_source_index");
         origins.try_emplace(source,&row);
         points.push_back({*int_at(row,"_vnext_start_ns")-*int_at(row,"_matching_operation_start_ns"),
                           *int_at(row,"_vnext_vsync_id"),source,&row});
     }
-    std::stable_sort(points.begin(),points.end(),[](const Point& a,const Point& b){
-        return std::tie(a.at,a.vsync)<std::tie(b.at,b.vsync);
+    unique_drawing_points(points,[](const V& row){
+        return std::make_pair(int_at(row,"_detection_state")==1,str(row,"_frame_window_basis")!="unavailable");
     });
     A result;
     result.reserve(points.size());
-    for(std::size_t i=0;i<points.size();) {
-        const auto& first=points[i++];
-        const V* chosen=first.row;
-        while(i<points.size()&&points[i].at==first.at&&points[i].vsync==first.vsync&&points[i].source!=first.source) {
-            const auto* next=points[i++].row;
-            const auto rank=[](const V& row) {
-                return std::make_pair(int_at(row,"_detection_state")==1,str(row,"_frame_window_basis")!="unavailable");
-            };
-            if(rank(*next)>rank(*chosen))chosen=next;
-        }
-        result.push_back(*chosen);
-    }
+    for(const auto& point:points)result.push_back(*point.row);
     return result;
 }
 
@@ -4158,8 +4168,8 @@ void publish_drawing_lanes(const A& target,const A& baseline,const A& requested,
             V mark=A{I(std::llround(event.stamp)),event.kind,
                 event.touch_label.empty()?event.meaning:event.touch_label,
                 event.pair>0&&!event.ambiguous?event.pair:I(0)};
-            if(split)marks[side].push_back(mark);
-            if(!projection)lane.events.push_back(std::move(mark));
+            if(split)marks[side].push_back(std::move(mark));
+            else lane.events.push_back(std::move(mark));
         }
     }
     // Keep the operation clock from logical_threads. Coverage comes from
@@ -4231,37 +4241,24 @@ void publish_drawing_lanes(const A& target,const A& baseline,const A& requested,
         const auto& left=captures[0].at(pair.first);
         const auto& right=captures[1].at(pair.second);
         for(const auto& interval:evidence.intervals) {
-            auto item=interval;
-            // A physical capture must not inherit subdivisions from the
-            // other captures of its logical thread where it has no points.
-            if(split)for(int side=0;side<2;++side) {
-                if(captures[side].size()==1)continue;
-                const auto& lane=side?right:left;
-                auto& spans=item[side?"baseline":"target"].items();
-                spans.erase(std::remove_if(spans.begin(),spans.end(),[&](V& span){
-                    auto& parts=span.items();
-                    const auto begin=std::max(parts[0].integer(),lane.begin);
-                    const auto end=std::min(parts[1].integer(),lane.draw_end);
-                    if(begin>=end)return true;
-                    parts[0]=begin;parts[1]=end;
-                    return false;
-                }),spans.end());
-                if(&interval==&evidence.intervals.front()&&lane.begin>=1000000)
-                    spans.insert(spans.begin(),V(A{0,lane.begin,-1,0,false}));
-            }
+            // Retain the chosen physical pairs for per-source queries. The
+            // merged spans are counted and clipped once in operation_alignment.
+            auto item=split?V::object():interval;
             item["target_source"]=str(*left.first,"_vnext_source_id");
             item["baseline_source"]=str(*right.first,"_vnext_source_id");
             item["target_tid"]=copy(get(*left.first,"thread_id"));
             item["baseline_tid"]=copy(get(*right.first,"thread_id"));
             item["target_origin_ns"]=left.origin;
             item["baseline_origin_ns"]=right.origin;
-            if(split)item["_alignment_only"]=true;
+            if(split) {
+                item["_alignment_only"]=true;
+                stages.push_back(std::move(item));
+                break;
+            }
             if(&interval==&evidence.intervals.front()) {
-                if(!split) {
-                    item["target_points"]=std::move(points[0]);
-                    item["baseline_points"]=std::move(points[1]);
-                    item["operation_duration_us"]=A{left.end,right.end};
-                }
+                item["target_points"]=std::move(points[0]);
+                item["baseline_points"]=std::move(points[1]);
+                item["operation_duration_us"]=A{left.end,right.end};
                 item["events"]=O{{"target",left.events},{"baseline",right.events}};
             }
             stages.push_back(std::move(item));
@@ -4295,8 +4292,7 @@ V match_thread_populations(A target,A baseline,std::array<A,2> display_only,Publ
             const auto physical=stages.size(),logical=joined.size();
             publish_drawing_lanes(scored,peer,requested,result,evidence,stages,joined);
             if((single_capture_pair&&extra_target.empty()&&extra_baseline.empty())||evidence.intervals.empty())return;
-            // Only expand the drawing evidence. Keep the selected physical
-            // callbacks and clipped operation_alignment for each card.
+            // Preserve the physical selection when adding display-only captures.
             const auto left=drawing_runs(scored,targets,extra_target);
             const auto right=drawing_runs(peer,baselines,extra_baseline);
             if(left.size()==1&&right.size()==1)return;
@@ -5663,13 +5659,14 @@ bool same_behavior_application(std::string_view lhs,std::string_view rhs) {
 A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const OperationBindings& ops,
                       const V& input,A& audit,const ControlView& control) {
     using Clock=std::tuple<std::string,I,I>;
+    using Point=DrawingPoint<FrameDirectoryRow>;
     struct Lane {
         const OperationRecord* op=nullptr;
         std::string app,platform;
         I tid=0;
         bool main=false;
         const OperationRecord::Primary* preference=nullptr;
-        std::vector<const FrameDirectoryRow*> frames;
+        std::vector<Point> frames;
     };
     std::map<Clock,Lane> lanes;
     std::set<const OperationRecord*> populated;
@@ -5697,9 +5694,9 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
             if(owner!=op.frame_owners.end())lane.app=str(owner->second,"application");
             else if(f.application_code>=0)lane.app=plan.frames->applications.at(f.application_code);
             const auto declared=first_string(op.scope,{"application","application_name","app_name"});
-            if(lane.main&&(declared.empty()||facts::declared_owner(declared,lane.app)))populated.insert(&op);
+            if(lane.main&&(declared.empty()||declared=="main"||facts::declared_owner(declared,lane.app)))populated.insert(&op);
         }
-        lane.frames.push_back(&f);
+        lane.frames.push_back({f.start_ns-*op.start_ns,f.frame_identity,I(f.source_index),&f});
     }
     for(const auto& op:ops.operations)if(!op.match_identity.empty()&&op.status=="observed"&&
             op.start_ns&&op.end_ns&&!populated.count(&op)) {
@@ -5708,7 +5705,11 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
         lane.platform=first_string(sources.entries[op.source_index].descriptor,{"frame_platform","platform"});
     }
     using Pair=std::pair<Lane*,Lane*>;
+    using Sides=std::array<std::vector<Lane*>,2>;
     std::map<Pair,std::vector<std::size_t>> aligned;
+    std::map<Pair,Sides> members;
+    std::set<Pair> selected_pairs;
+    std::set<std::pair<std::string,std::string>> idle_captures;
     std::set<Lane*> used;
     for(std::size_t i=0;i<audit.size();++i) {
         const auto& span=audit[i];
@@ -5720,22 +5721,46 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
         auto* t=find("target");auto* b=find("baseline");
         if(!t||!b||t->op->match_identity!=b->op->match_identity)continue;
         const auto declared=first_string(t->op->scope,{"application","application_name","app_name"});
-        if(!declared.empty()&&t->main&&b->main&&
+        if(!declared.empty()&&declared!="main"&&t->main&&b->main&&
            (!facts::declared_owner(declared,t->app)||!facts::declared_owner(declared,b->app)))continue;
+        if(has(span,"_alignment_only")) {
+            selected_pairs.emplace(t,b);
+            continue;
+        }
+        // Only the first span of a logical pair contains the capture list.
+        // Subsequent spans carry the same two head clocks.
+        if(const auto* captures=get(span,"captures")) {
+            auto& parts=members[{t,b}];
+            for(int side=0;side<2;++side) {
+                const auto* head=side?b:t;
+                for(const auto& part:captures->at(side?"baseline":"target").items()) {
+                    const auto origin=int_at(part,"origin_ns");
+                    if(!origin) {
+                        // The span already accounts for this capture's coverage.
+                        // Suppress only its empty placeholder, never another thread.
+                        idle_captures.emplace(str(part,"source_id"),head->op->identity);
+                        continue;
+                    }
+                    auto it=lanes.find({str(part,"source_id"),*origin,head->tid});
+                    if(it==lanes.end())continue;
+                    parts[side].push_back(&it->second);
+                    used.insert(&it->second);
+                }
+            }
+        }
         aligned[{t,b}].push_back(i);
         used.insert(t);used.insert(b);
     }
     using Group=std::pair<std::string,std::string>;
-    using Sides=std::array<std::vector<Lane*>,2>;
     std::map<Group,Sides> pending;
     for(auto& [clock,lane]:lanes) {
         check_cancelled(control);
-        std::sort(lane.frames.begin(),lane.frames.end(),[](auto* x,auto* y){return x->start_ns<y->start_ns;});
+        std::sort(lane.frames.begin(),lane.frames.end(),[](const Point& x,const Point& y){return x.at<y.at;});
         if(!lane.main||lane.app.empty())continue;
         if(lane.preference&&lane.preference->tid!=lane.tid&&
            std::string_view(lane.preference->basis)!="volume")continue;
         const auto declared=first_string(lane.op->scope,{"application","application_name","app_name"});
-        if(!declared.empty()&&!facts::declared_owner(declared,lane.app))continue;
+        if(!declared.empty()&&declared!="main"&&!facts::declared_owner(declared,lane.app))continue;
         pending[{lane.op->match_identity,lane.platform}][lane.op->side=="baseline"].push_back(&lane);
     }
     // No requested jank: build only the timing/event rows, never candidate
@@ -5750,8 +5775,9 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
             const auto& op=*lane.op;
             const auto origin=*op.start_ns;
             auto& seq=rows[side];
-            for(const auto* f:lane.frames) {
-                const auto at=double(f->start_ns-origin)/1000.;
+            for(const auto& point:lane.frames) {
+                const auto* f=point.row;
+                const auto at=double(point.at)/1000.;
                 seq.emplace_back(O{{"_vnext_start_ns",f->start_ns},{"_vnext_end_ns",f->end_ns},
                     {"_matching_source_index",I(op.source_index)},{"_vnext_source_id",op.source_id},
                     {"_frame_platform",lane.platform=="harmony"?"harmony":"aosp"},{"thread_id",lane.tid},
@@ -5790,12 +5816,15 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
         for(const auto& [ordinal,steps]:by_step)align_unique(steps);
     }
     for(auto& [clock,lane]:lanes)if(!used.count(&lane)) {
+        if(!lane.tid&&idle_captures.count({lane.op->source_id,lane.op->identity}))continue;
         const auto declared=first_string(lane.op->scope,{"application","application_name","app_name"});
-        if(lane.tid&&(!lane.main||(!declared.empty()&&!facts::declared_owner(declared,lane.app))))continue;
+        if(lane.tid&&(!lane.main||(!declared.empty()&&declared!="main"&&!facts::declared_owner(declared,lane.app))))continue;
         aligned[lane.op->side=="target"?Pair{&lane,nullptr}:Pair{nullptr,&lane}]={};
     }
     A result;
-    for(const auto& [pair,indices]:aligned) {
+    for(const auto& item:aligned) {
+        const auto& pair=item.first;
+        const auto& indices=item.second;
         const auto& first=*(pair.first?pair.first:pair.second);
         const auto& scope=first.op->scope;
         V record=O{{"app_name",first_string(scope,{"application","application_name","app_name"})},
@@ -5804,48 +5833,88 @@ A operation_alignment(const SourceSet& sources,const ScopePlan& plan,const Opera
             {"execution_id",scalar_key(get(scope,"test_case_execution_id"))},{"platform",first.platform},
             {"operation_ordinal",scope.at("operation_index").null()?scope.at("operation_ordinal"):scope.at("operation_index")}};
         if(str(record,"app_name").empty())record["app_name"]=first.app;
-        for(int side=0;side<2;++side) {
-            const auto* lane=side?pair.second:pair.first;
-            if(!lane)continue;
-            const auto* label=side?"baseline":"target";
-            const auto& op=*lane->op;
-            V info=O{{"source_id",op.source_id},{"start_ns",*op.start_ns},{"end_ns",*op.end_ns},
-                {"thread_id",lane->tid},{"main",lane->main},{"application",lane->app},
-                {"frames",I(lane->frames.size())}};
-            if(lane->preference&&lane->preference->tid==lane->tid)
-                info["producer_basis"]=lane->preference->basis;
-            if(!lane->frames.empty()) {
-                info["first_ns"]=lane->frames.front()->start_ns;
-                info["last_end_ns"]=lane->frames.back()->end_ns;
-                info["before_first_ns"]=lane->frames.front()->start_ns-*op.start_ns;
-                info["after_last_ns"]=std::max<I>(0,*op.end_ns-lane->frames.back()->end_ns);
+        // All offsets are relative to each source's own operation start.
+        // The head clock anchors the aggregate, never the other sources.
+        const auto project=[&](const Lane& lane,const char* label,const std::vector<Point>& points,
+                               I duration,bool clip) {
+            const auto& op=*lane.op;
+            V info=O{{"source_id",op.source_id},{"start_ns",*op.start_ns},{"end_ns",*op.start_ns+duration},
+                {"thread_id",lane.tid},{"main",lane.main},{"application",lane.app},
+                {"frames",I(points.size())}};
+            if(lane.preference&&lane.preference->tid==lane.tid)
+                info["producer_basis"]=lane.preference->basis;
+            I begin_us=0,end_us=0;
+            if(!points.empty()) {
+                const auto& last=points.back();
+                const I end=last.at+last.row->end_ns-last.row->start_ns;
+                info["first_ns"]=*op.start_ns+points.front().at;
+                info["last_end_ns"]=*op.start_ns+end;
+                info["before_first_ns"]=points.front().at;
+                info["after_last_ns"]=std::max<I>(0,duration-end);
+                begin_us=points.front().at/1000;
+                end_us=(end+999)/1000;
             }
             A stages,missing,boundaries;
             for(auto i:indices) {
                 const auto& span=audit[i];
                 const auto& spans=span.at(label).items();
-                if(!spans.empty()&&has(span,"lifecycle_boundary"))
+                if(!spans.empty()&&has(span,"lifecycle_boundary")&&(!clip||
+                   (spans.front().items()[0].integer()>=begin_us&&spans.front().items()[0].integer()<end_us)))
                     boundaries.emplace_back(A{spans.front().items()[0],span.at("lifecycle_boundary")});
                 for(const auto& s:spans) {
                     const auto& fields=s.items();
-                    const auto from=*op.start_ns+fields[0].integer()*1000;
-                    const auto until=*op.start_ns+fields[1].integer()*1000;
-                    const auto lower=[](auto* f,I stamp){return f->start_ns<stamp;};
-                    auto begin=std::lower_bound(lane->frames.begin(),lane->frames.end(),from,lower);
-                    auto end=std::lower_bound(begin,lane->frames.end(),until,lower);
+                    const auto from=clip?std::max(begin_us,fields[0].integer()):fields[0].integer();
+                    const auto until=clip?std::min(end_us,fields[1].integer()):fields[1].integer();
+                    if(from>=until)continue;
+                    const auto lower=[](const Point& p,I stamp){return p.at<stamp;};
+                    auto begin=std::lower_bound(points.begin(),points.end(),from*1000,lower);
+                    auto end=std::lower_bound(begin,points.end(),until*1000,lower);
                     auto stage=s;
+                    stage.items()[0]=from;stage.items()[1]=until;
                     stage.items().emplace_back(I(end-begin));
-                    stage.items().emplace_back(I(std::count_if(begin,end,[](auto* f){return f->detection_state==1;})));
+                    stage.items().emplace_back(I(std::count_if(begin,end,[](const Point& p){return p.row->detection_state==1;})));
                     stages.push_back(std::move(stage));
                 }
                 if(const auto* gaps=array(get(span,"missing")))for(const auto& gap:*gaps)
-                    if(str(gap,"side")==label)missing.emplace_back(A{gap.at("start_us"),gap.at("end_us")});
-                if(const auto* ev=get(span,"events"))info["events"]=ev->at(label);
+                    if(str(gap,"side")==label) {
+                        auto lo=gap.at("start_us").integer(),hi=gap.at("end_us").integer();
+                        if(clip){lo=std::max(lo,begin_us);hi=std::min(hi,end_us);}
+                        if(lo<hi)missing.emplace_back(A{lo,hi});
+                    }
+                if(!clip)if(const auto* ev=get(span,"events"))info["events"]=ev->at(label);
             }
             if(!boundaries.empty())info["behavior_boundaries"]=std::move(boundaries);
             info["stages"]=std::move(stages);
             info["missing"]=std::move(missing);
-            record[label]=std::move(info);
+            return info;
+        };
+        const auto joined=members.find(pair);
+        for(int side=0;side<2;++side) {
+            const auto* lane=side?pair.second:pair.first;
+            if(!lane)continue;
+            const auto* label=side?"baseline":"target";
+            I duration=*lane->op->end_ns-*lane->op->start_ns;
+            if(joined==members.end()) {
+                record[label]=project(*lane,label,lane->frames,duration,false);
+                continue;
+            }
+            std::vector<Point> points;
+            A parts;
+            for(const auto* part:joined->second[side]) {
+                const I span=*part->op->end_ns-*part->op->start_ns;
+                duration=std::max(duration,span);
+                parts.push_back(project(*part,label,part->frames,span,true));
+                points.insert(points.end(),part->frames.begin(),part->frames.end());
+            }
+            unique_drawing_points(points,[](const FrameDirectoryRow& f){return f.detection_state==1;});
+            record[label]=project(*lane,label,points,duration,false);
+            record[label]["captures"]=std::move(parts);
+        }
+        if(joined!=members.end()) {
+            A pairs;
+            for(auto* a:joined->second[0])for(auto* b:joined->second[1])
+                if(selected_pairs.count({a,b}))pairs.emplace_back(A{a->op->source_id,b->op->source_id});
+            record["capture_pairs"]=std::move(pairs);
         }
         if(pair.first&&pair.second)record["onset_delta_ns"]=record.at("target").at("before_first_ns").integer()-
             record.at("baseline").at("before_first_ns").integer();
@@ -6359,10 +6428,6 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             output.document["algorithm"]="exact_operation_frame_correspondence/5-longer-no-gate";
             output.document["baseline_frame_preference"]="longer";
         }
-        if(plan.frames&&!operations.operations.empty()&&std::any_of(operations.operations.begin(),
-                operations.operations.end(),[](const auto& op){return !op.match_identity.empty();})) {
-            output.document["operation_alignment"]=operation_alignment(sources,plan,operations,input,drawing_audit,control);
-        }
         if(!joined.empty()) {
             // An operation may be captured while this particular thread is
             // idle. Include that coverage without borrowing another thread's
@@ -6389,10 +6454,14 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                     return int_at(a,"start_us").value_or(value(a,"first_us"))<int_at(b,"start_us").value_or(value(b,"first_us"));
                 });
             }
-            drawing_audit.erase(std::remove_if(drawing_audit.begin(),drawing_audit.end(),
-                [](const V& row){return get(row,"_alignment_only")!=nullptr;}),drawing_audit.end());
             drawing_audit.insert(drawing_audit.end(),std::make_move_iterator(joined.begin()),std::make_move_iterator(joined.end()));
         }
+        if(plan.frames&&!operations.operations.empty()&&std::any_of(operations.operations.begin(),
+                operations.operations.end(),[](const auto& op){return !op.match_identity.empty();})) {
+            output.document["operation_alignment"]=operation_alignment(sources,plan,operations,input,drawing_audit,control);
+        }
+        if(!joined.empty())drawing_audit.erase(std::remove_if(drawing_audit.begin(),drawing_audit.end(),
+            [](const V& row){return get(row,"_alignment_only")!=nullptr;}),drawing_audit.end());
         if(cleanup_policy||!drawing_audit.empty())output.document["drawing_stages"]=std::move(drawing_audit);
         if(cleanup_policy) {
             output.document["algorithm"]="exact_operation_frame_correspondence/9-harmony-radar-window";
@@ -6600,9 +6669,12 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                     const auto owner=owners.find({frame.frame_platform,frame.tid});
                     if(owner!=owners.end()&&str(owner->second,"status")=="resolved_process"){
                         const auto process=str(owner->second,"application");
-                        if(app.empty()||facts::private_comm(app)||(str(owner->second,"name_source")=="window_owner"&&
-                           (app=="main"||facts::same_application(app,process))))return process;
+                        if(app.empty()||facts::private_comm(app)||app=="main"||
+                           facts::same_application(app,process))return process;
                     }
+                    const auto recorded=matching_application(prepared[i]);
+                    if(recorded.size()>facts::package_comm_length&&
+                       (app=="main"||facts::same_application(app,recorded)))return recorded;
                 }
                 if(!app.empty())return app;
             }

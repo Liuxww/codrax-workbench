@@ -1408,6 +1408,62 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
             }
         }
     }
+    // Resolve a main-thread comm before constructing either direction's
+    // matching demand. Unlike match_identity, identity retains the occurrence.
+    // Only physical observations on the same side can witness a full name.
+    if(comparison) {
+        using CaptureKey=std::tuple<std::string_view,std::string_view,std::string,std::uint8_t,I>;
+        struct Capture {OperationRecord* op;std::string name;};
+        std::map<CaptureKey,std::vector<Capture>> captures;
+        for(const auto& [family,population]:populations) {
+            auto& op=result.operations[family.first];
+            const auto platform=first_string(sources.entries[op.source_index].descriptor,{"frame_platform","platform"});
+            for(const auto& [tid,producer]:population.producers) {
+                const auto code=producer.first->application_code;
+                const auto owner=op.frame_owners.find({family.second,tid});
+                auto name=owner!=op.frame_owners.end()?str(owner->second,"recorded_name"):
+                    code>=0?plan.frames->applications.at(code):std::string();
+                if(owner!=op.frame_owners.end()&&str(owner->second,"status")=="resolved_process")
+                    name=str(owner->second,"application");
+                if(name!="main"&&name.size()<facts::package_comm_length&&!facts::process_label(name))continue;
+                captures[{op.side,op.identity,platform,family.second,tid}].push_back({&op,std::move(name)});
+            }
+        }
+        for(const auto& [key,parts]:captures) {
+            if(parts.size()<2)continue;
+            const auto id=std::make_pair(std::get<3>(key),std::get<4>(key));
+            facts::PackageIndex names;
+            std::set<std::string> packages;
+            for(const auto& part:parts) {
+                const auto owner=part.op->frame_owners.find(id);
+                if(owner!=part.op->frame_owners.end()&&str(owner->second,"status")!="resolved_process")continue;
+                if(part.name.size()>facts::package_comm_length)names.add(part.name);
+                if(facts::process_label(part.name)&&
+                   (part.name.size()!=facts::package_comm_length||owner!=part.op->frame_owners.end()))
+                    packages.insert(part.name);
+            }
+            for(const auto& part:parts) {
+                auto& owners=part.op->frame_owners;
+                const auto local=owners.find(id);
+                if(local!=owners.end()&&(str(local->second,"status")=="resolved_process"||
+                   str(local->second,"status")=="ambiguous_suffix"))continue;
+                // A literal main has no suffix. Only a single observed package
+                // on this main PID/TID can identify it, never a case-wide vote.
+                if(part.name=="main"&&packages.size()!=1)continue;
+                const auto full=part.name=="main"?*packages.begin():names.resolve(part.name);
+                if(full==part.name)continue;
+                if(local!=owners.end()) {
+                    const auto prior=str(local->second,"application");
+                    if(!prior.empty()&&prior!="main"&&!full.empty()&&!facts::same_application(prior,full))continue;
+                }
+                auto& owner=owners.try_emplace(id,O{}).first->second;
+                owner["status"]=full.empty()?"ambiguous_suffix":"resolved_process";
+                owner["application"]=full.empty()?V():V(full);
+                owner["recorded_name"]=part.name;
+                owner["name_source"]="same_operation_capture";
+            }
+        }
+    }
     if(!named_runs.empty())for(auto& op:result.operations)for(auto& [key,owner]:op.frame_owners) {
         const auto peers=named_runs.find(series(op,key.first));
         if(peers==named_runs.end())continue;

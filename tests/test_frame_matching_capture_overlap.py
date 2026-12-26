@@ -56,7 +56,54 @@ def _project_operation(tmp_path, platform, sources, scopes):
     matching = result['analysis']['comparison_contract']['frame_matching']
     analysis = prepare(result, manifest)['analysis']
     cards = [f['frame_card'] for f in analysis['findings'] if f['side'] == 'target' and f.get('frame_card')]
-    return matching, analysis['drawing_series'], cards
+    return matching, analysis.get('drawing_series', {}), cards
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+@pytest.mark.parametrize('witness', ['same', 'main', 'suffix_without_dot', 'other_step', 'other_run', 'conflict', 'other_pid'])
+def test_capture_owner_controls_candidate_admission(tmp_path, platform, witness):
+    """Only the first target Trace and the only baseline Trace have a window owner."""
+    sources, scopes = [], []
+    short = 'abcdefghijklmno' if witness == 'suffix_without_dot' else 'com.example.app'
+    full = 'org.' + short
+    for sid, side, owner, start in [
+            ('early', 'target', full, 1.),
+            ('late', 'target', None, 6.),
+            ('peer', 'baseline', full, 6.),
+            ('collision', 'target', 'net.com.example.app', 3.)]:
+        if sid == 'collision' and witness != 'conflict':
+            continue
+        path = tmp_path / (sid + '.ftrace')
+        marks = ['ACTION_DOWN', 'ACTION_MOVE', 'ACTION_UP']
+        if owner:
+            marks.append('notifyContentCapture(START) for {' + owner + '/org.shared.Page}')
+        _trace(path, [(10, start, .008, marks), (11, start+.1, .075 if sid == 'late' else .008, ('Paint',)),
+                      (12, start+.2, .008, ('Rest',))])
+        name = 'main' if witness == 'main' and sid == 'late' else short
+        if name != 'com.example.app':
+            path.write_text(path.read_text().replace('com.example.app', name))
+        if sid == 'early' and witness == 'other_pid':
+            raw = path.read_text().replace('100 (100)', '200 (200)').replace('B|100|', 'B|200|')
+            path.write_text(raw.replace('pid=100', 'pid=200'))
+        sources.append(_source(sid, path, side=side, platform=platform, sha256=sha256(path.read_bytes()).hexdigest()))
+        scopes.append(dict(source_id=sid, side=side, application_name=short, test_case_name='case',
+                           test_case_execution_id='B' if sid == 'early' and witness == 'other_run' else 'A',
+                           operation_index=2 if sid == 'early' and witness == 'other_step' else 1,
+                           operation_name='tap', start_us=900_000, end_us=7_000_000, time_domain='trace'))
+    matching, _, _ = _project_operation(tmp_path, platform, sources, scopes)
+    row, = matching['rows']
+    if witness not in ('same', 'main', 'suffix_without_dot'):
+        assert row['status'] == 'unmatched'
+        return
+    group, = matching['matching_audit']['groups']
+    assert group['application'] == full
+    assert row['baseline_frame_ref']['source_id'] == 'peer'
+    assert row['target_thread_identity']['thread_name'] == ('main' if witness == 'main' else short)
+    alignment, = matching['operation_alignment']
+    assert alignment['target']['application'] == full
+    assert alignment['target']['frames'] == 6
+    assert alignment['baseline']['frames'] == 3
+    assert alignment['capture_pairs'] == [['late', 'peer']]
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
@@ -75,6 +122,7 @@ def test_overlap_keeps_both_normal_prefixes(tmp_path, platform, target_overlap, 
     lane = series[binding['series_id']]
     row, = matching['rows']
     head, = [s for s in matching['drawing_stages'] if 'target_points' in s]
+    alignment, = matching['operation_alignment']
     assert len(binding['positions']) == 2
     for side, at in zip(('target', 'baseline'), binding['positions']):
         ref = row[side + '_frame_ref']
@@ -83,6 +131,11 @@ def test_overlap_keeps_both_normal_prefixes(tmp_path, platform, target_overlap, 
         assert lane[side] == head[side + '_points']
         stamps = [int(p.split(',')[0]) for p in lane[side].split(';') if p]
         assert stamps == expected[side]
+        clock = alignment[side]
+        assert clock['frames'] == len(stamps) == sum(stage[5] for stage in clock['stages'])
+        assert sum(stage[6] for stage in clock['stages']) == int(side == 'target')
+        assert [p['source_id'] for p in clock['captures']] == [side + '0', side + '1']
+        assert clock['events'] == lane['events'][side]
         assert [p['source_id'] for p in lane['captures'][side]] == [side + '0', side + '1']
         assert [t for t, kind, *_ in lane['events'][side] if kind == 'gesture'] == [100_300, 5_100_300]
         bands = [span for interval in lane['intervals'] for span in interval[side]]
@@ -94,6 +147,8 @@ def test_duplicate_jank_keeps_both_source_cards(tmp_path, platform):
     matching, series, cards, expected = _overlapping_operation(tmp_path, platform, 6, 6, jank=4)
     rows = {row['target_observation_id']: row for row in matching['rows']}
     assert len(cards) == 2
+    alignment, = matching['operation_alignment']
+    assert sum(s[6] for s in alignment['target']['stages']) == 1
     assert {rows[c['frame_key']]['target_frame_ref']['source_id'] for c in cards} == {'target0', 'target1'}
     for card in cards:
         row = rows[card['frame_key']]
@@ -147,12 +202,11 @@ def test_both_captures_with_jank_share_one_full_operation(tmp_path, platform, de
                                end_us=12_900_000 if side == 'target' else 13_900_000))
     matching, series, cards = _project_operation(tmp_path, platform, sources, scopes)
     rows = {row['target_observation_id']: row for row in matching['rows']}
-    owners = {entry[side]['source_id']: entry[side]['application']
-              for entry in matching['operation_alignment']
-              for side in ('target', 'baseline') if entry.get(side)}
-    for side in ('target', 'baseline'):
-        assert owners[side + '0'] == ('' if declaration == 'main' else 'org.com.example.app')
-        assert owners[side + '1'] == ('' if declaration == 'main' else 'com.example.app')
+    group, = matching['matching_audit']['groups']
+    assert group['application'] == 'org.com.example.app'
+    assert (group['target_frame_count'], group['baseline_frame_count'], group['selected_target_count']) == (877, 864, 3)
+    assert group['algorithm_detail']['target_sequence_count'] == group['algorithm_detail']['baseline_sequence_count'] == 1
+    alignment, = matching['operation_alignment']
     pairs = {258643: (0, 300144), 258803: (0, 300304), 259954: (1, 301012)}
     assert len(cards) == 3
     assert {c['target']['vsync_id'] for c in cards} == set(pairs)
@@ -171,6 +225,13 @@ def test_both_captures_with_jank_share_one_full_operation(tmp_path, platform, de
     assert marked == [positions[frame_id] for frame_id in pairs]
     head, = [s for s in matching['drawing_stages'] if 'target_points' in s]
     for side, total in [('target', 877), ('baseline', 864)]:
+        clock = alignment[side]
+        assert clock['application'] == 'org.com.example.app'
+        assert [c['source_id'] for c in clock['captures']] == [side + '0', side + '1']
+        assert [c['frames'] for c in clock['captures']] == ([774, 103] if side == 'target' else [832, 32])
+        assert clock['frames'] == sum(s[5] for s in clock['stages']) == total
+        assert sum(s[6] for s in clock['stages']) == (3 if side == 'target' else 0)
+        assert [s[:5] for s in clock['stages']] == [s for span in matching['drawing_stages'] for s in span[side]]
         assert lane[side] == head[side + '_points']
         stamps = [int(p.split(',')[0]) for p in lane[side].split(';') if p]
         assert len(stamps) == total
