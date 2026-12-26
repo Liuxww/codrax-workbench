@@ -1016,7 +1016,6 @@ globalThis.PerfSageReplay=(()=>{
   const pageSignals=new Set([...pageEvidence,'route_load','ability_start','ability_resume','page_show']);
   const pageComponent=leaf=>/^[a-z_$][\w$]*(?:Page(?:Wrapper)?|Activity|Fragment|Ability|View)\d*$/i.test(leaf)&&
     !/^(?:Image|Text|List|Scroll|Recycler|Surface|Texture|Web|View|Preview)View$/i.test(leaf);
-  const artNames={neutral:'未知页面',map:'地图',gallery:'相册',music:'音乐',chat:'消息',video:'视频',feed:'图文',list:'列表',camera:'取景',web:'网页'};
   // Independent of sampling order. Scroll estimates stop at navigation cuts;
   // measured active ranges still take precedence in the renderer.
   function pageMotion(motion,t){
@@ -1243,47 +1242,6 @@ globalThis.PerfSageReplay=(()=>{
   function pageAt(visual,t){
     return visual?.pages[lastAt(visual.pages,t)-1]?.[1];
   }
-  // Original offline illustrations. Only fixed artwork and numeric indices enter
-  // this markup. Names from the trace are written separately via textContent.
-  const palettes=[
-    ['#a9daff','#fff6cb','#658bb1','#18476c','#4fadae'],
-    ['#ffd3bd','#fff6db','#d26d68','#603661','#e9a074'],
-    ['#252960','#f9cb86','#7853b3','#242049','#3c5899'],
-    ['#c5edf0','#fff','#77b693','#15564f','#409182'],
-    ['#fece82','#fff4c6','#b25236','#562e39','#dc7c48'],
-    ['#dfdbff','#fff','#9e91de','#55538a','#7e87c8']
-  ];
-  function landscape(index){
-    const [sky,sun,far,near,water]=palettes[index%palettes.length];
-    if(index%4===1)return '<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="'+sky+'"/>'+
-      '<path fill="'+far+'" d="M0 68V26H21V52H38V14H54V57H72V38H86V65H100V100H0Z"/>'+
-      '<path fill="'+near+'" d="M0 100V55H30V68H56V32H78V59H100V100Z"/>'+
-      '<path stroke="'+sun+'" stroke-width="4" stroke-dasharray="6 5" d="M7 66H27M7 75H27M62 40H75M62 49H75M62 58H75M62 67H75M81 74H99"/></svg>';
-    if(index%4===3)return '<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="'+near+'"/>'+
-      '<path stroke="'+far+'" stroke-width="4" d="M50 100Q62 75 50 42"/><path fill="'+water+'" d="M55 93Q25 95 16 63Q54 65 55 93M55 80Q82 77 96 52Q67 54 55 80"/>'+
-      '<g fill="'+sky+'"><circle cx="50" cy="23" r="17"/><circle cx="32" cy="42" r="17"/><circle cx="68" cy="42" r="17"/><circle cx="50" cy="56" r="17"/></g><circle fill="#ffbe53" cx="50" cy="41" r="11"/></svg>';
-    const ridge=index%3===0?'M0 58L23 20 45 42 66 13 100 59Z':
-      'M0 45Q20 13 47 42T100 30V70H0Z';
-    const foreground=index%2?'<path d="M0 89Q17 65 45 72T100 53V100H0Z"/>':
-      '<path d="M0 54L20 60 42 79 76 84 100 76V100H0Z"/><path d="M9 68l6-35 7 35zm13 4 5-27 6 27z"/>';
-    return '<svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" aria-hidden="true">'+
-      '<path fill="'+sky+'" d="M0 0h100v100H0Z"/><circle fill="'+sun+'" cx="'+(index%2?30:72)+'" cy="27" r="14"/>'+
-      '<path fill="'+far+'" d="'+ridge+'"/><path fill="'+water+'" d="M0 54h100v46H0Z"/>'+
-      '<path d="M51 58h25m-18 5h31M38 68h19M7 18h17m-10 4h16" stroke="white" opacity=".52" stroke-width="2"/>'+
-      '<g fill="'+near+'">'+foreground+'</g></svg>';
-  }
-  const cityArt=`<svg viewBox="0 0 200 340" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-    <rect width="200" height="340" fill="#eaeef4"/>
-    <path fill="#bce8cb" d="M-10 63l49-14 11 60-42 14zM124 151l62-13 14 42-74 9zM10 223l55-15 7 45-53 6z"/>
-    <path fill="none" stroke="#fff" stroke-width="3" d="M-8 74L207 25M-10 120L210 68M-5 172L200 118M0 228L208 177M-10 282L210 225M10 0L84 320M45 0L120 320M83 0L155 308M122 0L194 305M162 0L210 196"/>
-    <path fill="none" stroke="#94d4ff" stroke-width="17" d="M-10 188C70 162 80 249 160 192S145 90 213 70"/>
-    <g fill="none" stroke-width="6" stroke="#fff"><path d="M-20 152L220 95M67 -5L151 350M-10 252L210 202"/></g>
-    <path fill="none" stroke-width="3" stroke="#f9c473" d="M-20 152L220 95M67 -5L151 350M-10 252L210 202"/>
-    <g font-size="8" fill="#48617b"><text x="15" y="96">绿洲公园</text><text x="112" y="88">艺术中心</text><text x="34" y="165">中央广场</text><text x="126" y="168">滨河绿地</text><text x="70" y="221">星河路</text></g>
-    <g fill="#3282ea" stroke="white" stroke-width="2"><circle cx="104" cy="145" r="7"/><circle cx="123" cy="76" r="4"/><circle cx="38" cy="149" r="4"/></g>
-    <circle cx="104" cy="145" r="23" fill="#348bf5" opacity=".16"/><path fill="#2164da" d="M104 129l-6 11 6-3 6 3z"/>
-  </svg>`;
-  const artTitles=['山海之间','日落时分','夜色漫游','森林来信','夏日微风','紫色晨曦'];
   const mediaLabels={video_output:'视频缓冲到达',video_render:'视频送显请求',audio_write:'音频写入',
     audio_start:'音频启动请求',audio_stop:'音频暂停或停止',player_start:'播放请求',player_stop:'播放停止或暂停',
     preview_output:'预览渲染',preview_start:'预览回调开始',preview_end:'预览回调结束',preview_candidate:'相机预览候选',
@@ -1349,163 +1307,6 @@ globalThis.PerfSageReplay=(()=>{
     if(embedded&&web)return {...base,kind:kind||base?.kind||'list',source,audio,embeddedWeb:web};
     if(!source&&!audio)return base;
     return {...base,kind:kind||base?.kind||'list',source,audio};
-  }
-  // Each update is sampled on a recorded output, including reverse seeks.
-  const voyage=`<svg viewBox="0 0 164 340" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-    <path fill="#7896c2" d="M0 0h164v340H0z"/>
-    <path fill="#efad92" d="M0 152Q76 93 164 134V340H0z"/>
-    <circle cx="107" cy="136" r="32" fill="#ffe5aa"/>
-    <g class="ra-drift" fill="#ffefdc" opacity=".8"><path d="M8 76q4-9 12-6 6-12 15-1 11-3 14 7zm97 19q6-9 11-6 5-10 12 0 9-3 12 6z"/></g>
-    <path fill="#986f92" d="M0 144l23-15 26 19 19-8 33 18 36-18 27 13v50H0z"/>
-    <path fill="#584e80" d="M0 146q56 15 98 38l66-28v41H0z"/>
-    <path fill="#45829d" d="M0 182h164v158H0z"/>
-    <path fill="#ffcd9f" opacity=".8" d="M93 183h23l-6 4 12 5-22 2 14 6-36 4 30-10-12-4 8-3z"/>
-    <g class="ra-boat"><path d="M-16 0h36l-6 6H-10z" fill="#182f50"/><path fill="#fff5e2" d="M0-42V-3H-14zM3-33L16-3H3z"/><path stroke="white" opacity=".65" d="M-34 7H9M-10 10H3"/></g>
-    <path fill="#233850" d="M0 219l48 31 58 25 58-23v88H0z"/>
-    <path fill="#132639" d="M0 256l43 8 67 33 54-22v65H0z"/>
-  </svg>`;
-  function drawPage(art,state,position,panX,panY,profile,clip){
-    art.hidden=!state;
-    if(!state)return;
-    const {kind,search,tabs,pictures}=state;
-    if(kind==='neutral'){
-      // No inferred title, photo or application-specific placeholder.
-      const name=state.component||state.componentHint;
-      const first=state.range?.first??Math.floor(position);
-      const count=state.range?Math.min(9,state.range.last-first+1):8;
-      const key=JSON.stringify([kind,name,first,count]);
-      if(art.dataset.key!==key){
-        art.dataset.key=key;
-        art.dataset.skin=kind;
-        art.dataset.app='';
-        art.innerHTML='<div class="ra-unknown"><b>未知页面</b><div></div></div><div class="ra-clip"><div class="ra-items">'+
-          '<div class="ra-placeholder"></div>'.repeat(count)+'</div></div>';
-        art.querySelector('.ra-unknown div').textContent=name;
-        for(const [i,item] of art.querySelectorAll('.ra-placeholder').entries())
-          item.textContent=state.range?'#'+(first+i):'';
-      }
-      art.querySelector('.ra-items').style.transform='translateY('+(Math.floor(position)-position)*46+'px)';
-      return;
-    }
-    const gallery=kind==='gallery',map=kind==='map',video=kind==='video';
-    const camera=kind==='camera',web=kind==='web';
-    const offset=map||video||camera||web?0:Math.floor(position);
-    const panel=artwork.panelFor(profile,state.component);
-    const feed=video&&profile?.type==='short'&&(!state.live||!!state.script);
-    const current=feed?Math.floor(clip):0;
-    const key=[kind,search,tabs,offset,pictures,!!state.audio,profile?.name,panel,current,state.live,state.mini?.view,state.mini?.category,state.mini?.title,state.mini?.label,state.script?.view,state.script?.index,state.script?.query,state.script?.cover].join('/');
-    if(art.dataset.key!==key){
-      art.dataset.key=key;
-      art.dataset.skin=kind;
-      art.dataset.app=profile?.name||'';
-      art.style.setProperty('--identity',profile?.color||'#3775ed');
-      const title=profile?.name||{map:'附近',music:'我的音乐',gallery:'相册',chat:'消息',feed:'推荐',list:'首页',video:'精选',camera:'取景',web:'网页'}[kind];
-      const heading='<div class="ra-top">9:41 <span>▴ ◒ ▰</span></div>'+
-        (!map?'<div class="ra-title">'+title+'<span>＋　···</span></div>':'');
-      let body='';
-      if(state.script&&kind==='list'){
-        let rows='';
-        const {view}=state.script;
-        const result=view==='搜索结果',author=view==='作者主页';
-        for(let i=0;i<9;i++){
-          const k=((offset+i)%12+12)%12;
-          const label=author||view==='推荐'?'作品 '+(k+1):view==='热点'?'热门视频 '+(k+1):
-            result?(profile.type==='short'&&!k?'直播中':'搜索结果 '+(k+1)):'热门搜索 '+(k+1);
-          rows+='<div class="ra-row">'+landscape(k)+'<div>'+label+'<small>—　—　—</small></div>›</div>';
-        }
-        const top=author?'<div class="ra-album">'+landscape(3)+'<div>作者主页<small>作品　·　动态</small></div>＋</div>':
-          view==='热点'?'<div class="ra-band">热点榜　　今日热门</div>':
-          view==='推荐'?'<div class="ra-band">推荐</div>':'<div class="ra-search">⌕　<b class="ra-query"></b></div>';
-        body=top+'<div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
-      }else if(state.script&&kind==='music'){
-        const {view,index}=state.script;
-        if(index!=null){
-          const k=index%artTitles.length;
-          body='<section class="ra-cover">'+landscape(k)+'</section><section class="ra-band">'+
-            (index+1)+'　'+artTitles[k]+'<br>'+view+' · 示意</section><div class="ra-field">◁　　'+
-            (view==='暂停'?'▷':'Ⅱ')+'　　▷</div>';
-        }else{
-          let rows='';
-          for(let i=0;i<9;i++){
-            const k=((i+offset)%artTitles.length+artTitles.length)%artTitles.length;
-            rows+='<div class="ra-row">'+landscape(k)+'<div>'+artTitles[k]+'<small>曲目示意</small></div>▷</div>';
-          }
-          body='<section class="ra-band">'+view+'　　▷</section><div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
-        }
-      }else if(map){
-        body='<div class="ra-city">'+cityArt+'</div><div class="ra-locate">◎</div>'+
-          '<div class="ra-place">'+(profile?.name||'探索附近')+'<span>路线</span><div>美食　　 酒店　　 加油　　 更多</div></div>';
-      }else if(video||camera){
-        if(video){
-          const poster=i=>{
-            const k=((i+(state.script?.cover||0))%6+6)%6;
-            const title=['海上日落','山间清晨','城市暮色','湖畔漫步','山谷来风','夜色与星光'][k];
-            const picture=k?landscape(k).replace('<svg ','<svg preserveAspectRatio="xMidYMid slice" '):voyage;
-            return '<div class="ra-poster">'+picture+'<div class="ra-video">♡<br>⋯<br>↗</div>'+
-              '<div class="ra-sub">'+(state.live?'直播间示意':state.script?.view==='推荐'?'推荐 · '+title:title)+'<br><small>'+
-              (state.live?'关注　　说点什么…':'推荐　 ·　 内容示意')+'</small></div></div>';
-          };
-          body=poster(current)+(feed?poster(current+1):'');
-          if(state.script?.view==='评论')body+='<section class="ra-comments">评论 · 示意'+
-            '<div class="ra-row">'+landscape(3)+'<div>最新评论<small>—　—　—</small></div></div>'+
-            '<div class="ra-row">'+landscape(1)+'<div>热门回复<small>—　—　—</small></div></div>说点什么…</section>';
-        }else body='<div class="ra-poster">'+landscape(0)+'</div><div class="ra-grid"></div><div class="ra-shutter">◉</div>';
-      }else if(web){
-        body='<div class="ra-address">‹　　　阅读　　　　↻</div><div class="ra-clip"><div class="ra-reader">'+
-          ['湖畔的清晨','傍晚的街道','夜色与星光','花开的时候'].map((title,i)=>
-            '<div>'+title+'</div>'+landscape(i)+'<p></p><p></p><p></p>').join('')+'</div></div>';
-      }else if(profile&&['list','feed'].includes(kind)){
-        body=artwork.illustration(profile,landscape,offset,panel,state.mini);
-      }else{
-        const music=kind==='music',chat=kind==='chat';
-        const banner=music?'<div class="ra-album">'+landscape(2)+'<div>每日精选<br><small>轻听 · 舒缓</small></div>▷</div>':
-          gallery?'<div class="ra-month">最近项目</div>':chat?'':'<div class="ra-month">为你推荐</div>';
-        let rows='';
-        for(let i=0;i<(gallery?21:8);i++){
-          const index=((offset*(gallery?3:1)+i)%12+12)%12;
-          const image=landscape(index);
-          if(gallery){
-            rows+='<div class="ra-photo'+(i>=pictures&&state.progressive?' pending':'')+'">'+image+'</div>';
-            continue;
-          }
-          const text=chat?['小组讨论','周末计划','收藏','旅行手记','工作消息','通知'][index%6]:
-            music?artTitles[index%6]:['城市漫步','旅途随记','生活灵感','一周精选','今日动态','最新消息'][index%6];
-          rows+='<div class="ra-row">'+image+'<div>'+text+'<small>'+
-            (music?'Studio '+(index+1):chat?'查看消息':'更新于今天')+'</small></div><span>'+(music?'⋮':chat?'·':'›')+'</span></div>';
-        }
-        body=banner+'<div class="ra-clip"><div class="ra-items">'+rows+'</div></div>';
-      }
-      const bottom=!state.script&&!video&&!camera&&!web&&(tabs||map||kind==='music')?'<div class="ra-nav">'+
-        (map?'首页　　 附近　　 我的':(kind==='music')?'♫　 随心听　　　　 ▷':'首页　　 发现　　 我的')+'</div>':'';
-      const searchBar=search&&!video&&!camera&&!web&&!body.includes('class="ra-search"')?
-        '<div class="ra-search">⌕　搜索</div>':'';
-      art.innerHTML=heading+searchBar+body+bottom+(state.audio?'<div class="ra-audio">♫　音频写入 <i></i><i></i><i></i><i></i></div>':'');
-      if(state.script?.view.startsWith('搜索'))art.querySelector('.ra-query').textContent=state.script.query||'搜索';
-      if(state.mini){
-        art.querySelector('.ra-mini-title').textContent=state.mini.title||profile.name;
-        art.querySelector('.ra-mini-view').textContent=state.mini.label||state.mini.view;
-      }
-    }
-    const frame=state.source?.i??state.heldFrame??0;
-    if(video){
-      const p=frame/120;
-      for(const [i,poster] of art.querySelectorAll('.ra-poster').entries()){
-        poster.style.transform='translateY('+((i-(feed?clip-current:0))*100)+'%)';
-        const boat=poster.querySelector('.ra-boat');
-        if(boat){
-          boat.setAttribute('transform','translate('+(80-55*Math.cos(p*3))+' '+(219+2*Math.sin(p*24))+')');
-          poster.querySelector('.ra-drift').setAttribute('transform','translate('+(15*Math.sin(p*2))+' 0)');
-        }else poster.firstElementChild.style.transform='scale('+(1+Math.abs(Math.sin(p))*.06)+')';
-      }
-    }
-    if(camera)art.querySelector('.ra-poster svg').style.transform='scale(1.14) translate('+
-      (4*Math.sin(frame/45))+'%,'+(1.3*Math.sin(frame/18))+'%)';
-    if(web)art.querySelector('.ra-reader').style.transform='translateY('+Math.min(0,panY-46*position)+'px)';
-    if(state.audio)art.querySelectorAll('.ra-audio i').forEach((bar,i)=>bar.style.height=(3+(i*7+state.audio.i*3)%11)+'px');
-    if(map)art.querySelector('.ra-city svg>circle').setAttribute('r',18+frame%12);
-    const items=art.querySelector('.ra-items');
-    if(items)items.style.transform='translate('+panX+'px,'+(panY+(offset-position)*(gallery?55:46))+'px)';
-    if(map)art.querySelector('.ra-city').style.transform='translate('+panX+'px,'+panY+'px)';
   }
   // A route leaf or an operation object can select an illustration inside an
   // established container. Neither creates a Trace event or identifies a control.
@@ -2883,7 +2684,7 @@ globalThis.PerfSageReplay=(()=>{
   }
   function paintPhone(screen,track,t,event,phone){
     const visual=track.visual;
-    const page=screen.querySelector('.replay-page'),cells=screen.querySelector('.replay-cells');
+    const page=screen.querySelector('.replay-page');
     const dt=event?t-event[0]:Infinity;
     const motion=event?.[2]?.match(/^DispatchTouchEvent:(up|down|left|right)/)?.[1];
     const dx=motion==='left'?-1:motion==='right'?1:0,dy=motion==='up'?-1:motion==='down'?1:0;
@@ -2945,13 +2746,12 @@ globalThis.PerfSageReplay=(()=>{
       arrow.style.display=t>=contact.b&&trail.angle!=null?'block':'none';
       if(trail.angle!=null)arrow.setAttribute('transform','translate('+trail.tip+') rotate('+trail.angle+')');
     }
-    const art=page.querySelector('.replay-art');
+    const identity=page.querySelector('.replay-page-identity');
     // Launcher control updates belong to the desktop behind a closing
     // unowned window. They must not replace its contents mid-transition.
     const placeholder=visual?.closingWindow&&!visual.primary&&!visual.profile&&t<=visual.closingWindow[2].at(-1)[0]+100000&&
       !observedPage?.source&&!observedPage?.audio;
-    // The launch window is on the system clock. Do not replace it with a
-    // generic grid while the first application frame is still outstanding.
+    // Existing layout hints control motion only, never the page title.
     const script=phone.script;
     let state;
     if(placeholder)state={kind:'list'};
@@ -2962,20 +2762,42 @@ globalThis.PerfSageReplay=(()=>{
       state={...observedPage,kind:'list',mini:phone.mini,search:false,tabs:false};
     }else state=illustratedPage(visual?.profile,observedPage,phone.layouts);
     const captionLine=screen.closest('.replay-lane').querySelector('.replay-page-source');
-    const pageName=state?.component?.split('.').at(-1);
+    // Only a route on the displayed track can name the page. Keep operation
+    // hints, control updates and the other version's layout out of this label.
+    const component=placeholder?'':observedPage?.component||'';
+    const pageName=component.split(/[./]/).at(-1);
+    const basis=!pageName?'':observedPage.reference?'上步页面参考':observedPage.inherited?'延续上段':
+      visual.platform==='guest'?'客体 Activity · 业务页未确认':
+      visual.platform==='android'?'Activity · 业务页未确认':/View$/.test(pageName)?'导航组件名':'最近路由';
+    const label=identity.querySelector('.replay-page-name');
+    const text=pageName||'页面未确认';
+    if(label.textContent!==text)label.textContent=text;
+    if(label.title!==component)label.title=component;
+    const source=identity.querySelector('.replay-page-basis');
+    if(source.textContent!==basis)source.textContent=basis;
     const evidence=state?.feature!==state?.component&&state?.feature||state?.evidence;
     const output=state?.source||state?.audio||state?.embeddedWeb;
-    captionLine.textContent=state?[state.inherited?'延续上段':null,state.sharedLayout?'同路由共用素材':null,state.modal?'模态页':null,state.field!=null?'输入框焦点':null,output?mediaLabels[output.kind]+' × '+output.i:null,state.embeddedWeb?'同期 WebView':null,pageName,output||evidence===state.component?null:evidence,state.script?state.script.view+' · 操作名示意':state.mini?(state.mini.label||state.mini.view)+' · '+(phone.miniStep[2]||'延续')+'示意':state.live?'直播间示意':state.poster?'短视频封面示意':artNames[state.kind]+'示意',state.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · '):'';
+    const left=phone.desktop||recent||phone.background;
+    const app=identity.querySelector('.replay-app-name').textContent;
+    // Navigation may precede the first completed frame. Show the event in
+    // the caption without advancing the app content clock during a stall.
+    const pending=phone.splash&&!phone.unbound&&!placeholder&&pageAt(visual,t)?.component;
+    const route=pending?pending.split(/[./]/).at(-1):pageName;
     const clue=visual?.clues[lastAt(visual.clues,t)-1]?.[1];
-    if(clue&&!clue.confirmed)captionLine.textContent=[pointTitles[clue.event],clue.name,captionLine.textContent].filter(Boolean).join(' · ');
-    if(visual?.discontinuous)captionLine.textContent='上下文未知 · '+(state?.reference?'上步页面参考 · ':'')+captionLine.textContent;
+    const context=left?'离开前页面':pending?'启动期间记录':basis;
+    captionLine.textContent=[app,route&&context,route,
+      state?.modal?'模态页':null,state?.field!=null?'输入框焦点':null,
+      output?mediaLabels[output.kind]+' × '+output.i:null,state?.embeddedWeb?'同期 WebView':null,
+      state?.heldFrame?'无新画面点位，保留上一帧':null].filter(Boolean).join(' · ');
+    if(clue&&!clue.confirmed&&clue.name!==route)
+      captionLine.textContent=[captionLine.textContent,pointTitles[clue.event],clue.name].filter(Boolean).join(' · ');
+    if(visual?.discontinuous)captionLine.textContent='上下文未知 · '+captionLine.textContent;
     if(visual?.scrollHint)captionLine.textContent+=' · 滑动按操作名示意';
     if(t<visual?.desktopUntil)captionLine.textContent='桌面阶段示意 · 等待应用绘制';
     if(t>=visual?.homeHint)captionLine.textContent='返回桌面 · 操作名示意';
     captionLine.title=state?[state.component,evidence,output?'线程 '+output.tid:null,(output?.line??state.line)!=null?'Trace 行 '+(output?.line??state.line):null,
       output?.request?'同期相机服务请求行 '+output.request+'，未确认会话归属':null].filter(Boolean).join(' · '):'';
     if(clue?.line!=null)captionLine.title+=' · '+pointTitles[clue.event]+' Trace 行 '+clue.line;
-    art.hidden=!state;
     const pause=screen.querySelector('.replay-pause');
     pause.hidden=!gap;
     if(gap)pause.textContent=(gap.display?'显示信号间隔':'模拟停顿')+' '+((t-gap.from)/1000).toFixed(0)+' ms';
@@ -2992,8 +2814,8 @@ globalThis.PerfSageReplay=(()=>{
     page.classList.toggle('in-tasks',!!recent);
     page.hidden=!phone.page;
     splash.hidden=!phone.splash;
-    if(!visual){page.dataset.layout='';for(const el of page.querySelectorAll('.replay-search,.replay-tabs'))el.hidden=true;}
-    const caption=screen.querySelector('.replay-splash span');
+    const caption=splash.querySelector('span');
+    if(phone.splash)splash.querySelector('.replay-launch-route').textContent=pending?route:'';
     caption.textContent=unknownTask?(visual.systemLaunch.view==='icon'?'图标启动 · 缺少应用绘制帧':'从最近任务打开 · 应用未确认'):
       waiting?'等待首个画面点位':
       visual?.removed<=t||t>=visual?.opened?'等待应用内容信号':'启动窗口';
@@ -3084,39 +2906,27 @@ globalThis.PerfSageReplay=(()=>{
           if(!visual.transforms.length)zoom=1-.38*enter;
         }
       }
-      const pictures=state?.pictures||0;
       const range=state?.range;
       const since=state?.since??-Infinity;
       const list=visual.lists[lastAt(visual.lists,content)-1];
       const burst=visual.travel.findLast(b=>b.start<=motionAt&&b.start>=since);
       const offsetIndex=lastAt(visual.motion.offsets,content)-1;
       const measured=visual.motion.offsets[offsetIndex]?.[0]>=since?visual.motion.offsets[offsetIndex]:null;
-      const kind=state?.kind==='map'?'map':range||list?.[0]>=since||burst||measured?'list':pictures?'gallery':
-        visual.compose<=content?'compose':'content';
-      page.dataset.layout=kind;
-      const header=page.querySelector('.replay-hero');
-      const component=life?.[5]?.component?.split('.').at(-1);
-      header.textContent=component||({map:'地图视图',list:'列表视图',gallery:'图片视图',compose:'Compose 页面',content:'应用页面'})[kind];
-      const search=page.querySelector('.replay-search'),tabs=page.querySelector('.replay-tabs');
-      search.hidden=!state?.search;
-      tabs.hidden=!state?.tabs;
+      const listMotion=state?.kind!=='map'&&(range||list?.[0]>=since||burst||measured);
       const overlay=visual.overlays[lastAt(visual.overlays,at)-1];
       // A widget update alone is insufficient to assert a dialog was shown.
       if(state?.modal){
-        card.hidden=false;card.textContent='模态页 · 内容示意';
+        card.hidden=false;card.textContent='模态页';
       }else if(overlay&&overlay[1]==='performResume'&&life===overlay&&content>=overlay[0]){
         card.hidden=false;card.textContent=overlay[5].component.split('.').at(-1);
       }
-      const signal=visual.signals[lastAt(visual.signals,at)-1];
-      const shown=range?'活动项 '+range.first+' – '+range.last:signal?
-        (signal[6]==='context'?'上下文 · ':layers[signal[4]]+' · ')+eventName(signal).slice(0,12):'等待事件';
-      screen.querySelector('.replay-activity').textContent=shown;
-      const slots=cells.children;
       const pose=!state?.modal&&twoFingerPose(visual,motionAt);
       const drags=state?.modal?[]:visual.drags.filter(c=>c.type==='content'&&c.a>=since&&c.a<=motionAt&&!(pose&&motionAt<=c.b));
-      const simulate=kind==='list'&&!range&&(!!burst||drags.length>0||visual.motion.listTurns||!!measured);
-      cells.classList.toggle('scrolling',simulate);
+      const simulate=listMotion&&!range&&(!!burst||drags.length>0||visual.motion.listTurns||!!measured);
       const offset=pageOffset(visual,state,measured?content:motionAt);
+      // The feed offset already includes the finger displacement, even
+      // before the first scroll callback. Do not pan it a second time.
+      const feed=state?.kind==='video'&&visual.profile?.type==='short'&&(!state.live||!!state.script);
       const anchor=range&&measured&&visual.motion.offsets[lastAt(visual.motion.offsets,state.rangeAt)-1];
       const position=range?(measured&&measured[0]>=state.rangeAt?measured[1]-(anchor?.[1]||0):0):offset.rows;
       let panX=0,panY=0;
@@ -3124,80 +2934,48 @@ globalThis.PerfSageReplay=(()=>{
         const [x,y]=fingerPosition(drag,motionAt);
         const dx=(x-drag.coords[0][1])/visual.bounds.width;
         const dy=(y-drag.coords[0][2])/visual.bounds.height;
-        if((!simulate&&!measured)||Math.abs(dy)<Math.abs(dx)){
+        if((!feed&&!simulate&&!measured)||Math.abs(dy)<Math.abs(dx)){
           const settle=Math.max(0,1-Math.max(0,motionAt-drag.b)/260000);
           panX+=dx*164*settle;panY+=dy*340*settle;
         }
       }
-      const artPosition=position+(range?(state.kind==='gallery'?range.first/3:range.first):0);
-      drawPage(art,splash.hidden?state:null,artPosition,panX,panY,placeholder?null:visual.profile,offset.clip);
-      // Position schematic items by first observation, never by node id.
-      // These slots carry no claim about real order or absolute coordinates.
-      // An unrelated parent's bounds never transform the application window.
-      const visible=art.querySelector('.ra-items');
-      if(visible&&!art.hidden){
-        const limit=range?range.last-range.first+1:Infinity;
-        for(let i=0;i<visible.children.length;i++)visible.children[i].hidden=i>=limit;
-      }
-      const tiles=art.hidden?slots:art.querySelectorAll('.ra-photo,.ra-row,.ra-placeholder');
-      if(tiles.length){
-        const {geometry}=visual;
-        const order=state?.kind==='gallery'?geometry.items:geometry.cards;
-        const end=lastAt(order,content);
-        const begin=Math.max(lastAt(order,since-1),end-tiles.length);
-        for(let i=0;i<tiles.length;i++){
-          const tile=tiles[i];
-          const node=i+begin<end&&nodeAt(geometry,order[i+begin][1],content);
-          tile.style.transform=node?'translate('+node.x*164/(visual.bounds?.width||164)+'px,'+
-            node.y*340/(visual.bounds?.height||340)+'px) scale('+node.sx+','+node.sy+')':'';
-          tile.title=node?'应用节点 '+node.node+' · 按观测顺序示意':'';
-        }
-      }
-      art.classList.toggle('has-input-focus',state?.field!=null);
-      const surface=page.querySelector('.replay-surface');
-      const target=art.hidden?surface:art;
-      art.style.transform=surface.style.transform='';
-      target.style.transformOrigin=pose?.origin||'';
-      target.style.transform=pose?.transform||'';
+      identity.style.transformOrigin=pose?.origin||'';
+      identity.style.transform=pose?.transform||'';
       if(!pose&&state?.mini){
         const remaining=Math.max(0,1-(content-phone.miniStep[0])/200000)**3;
-        if(remaining)art.style.transform=state.mini.view==='最近小程序'?
+        if(remaining)identity.style.transform=state.mini.view==='最近小程序'?
           'translateY('+(-24*remaining)+'%)':'translateX('+((phone.miniStep[3]?-1:1)*24*remaining)+'%)';
       }
-      if(!pose&&(panX||panY))surface.style.transform='translate('+panX+'px,'+panY+'px)';
+      if(!pose&&(panX||panY))identity.style.transform+=' translate('+panX+'px,'+panY+'px)';
       const spring=visual.actions.findLast(a=>a.scene==='ACE_SPRING'&&a.at<=motionAt&&motionAt<a.until);
       if(spring&&!pose){
         const drag=drags.findLast(c=>c.layer===spring.layer&&Math.abs(c.b-spring.at)<200000);
         if(drag){
           const [x,y]=fingerPosition(drag,drag.b),u=(motionAt-spring.at)/(spring.until-spring.at);
           const k=13*Math.sin(2*Math.PI*u)*(1-u)**2;
-          art.style.transform='translate('+k*Math.sign(x-drag.coords[0][1])+'px,'+k*Math.sign(y-drag.coords[0][2])+'px)';
+          identity.style.transform='translate('+k*Math.sign(x-drag.coords[0][1])+'px,'+k*Math.sign(y-drag.coords[0][2])+'px)';
         }
       }
-      const row=Math.floor(position);
-      const labels=state?.evidence?[state.evidence]:[];
-      for(let j=0;j<slots.length;j++){
-        const cell=slots[j];
-        cell.hidden=!!range&&j>range.last-range.first;
-        const index=row+j;
-        const label=range?'#'+(range.first+j)+'  '+(labels[j]||'列表项'):labels[index]||'';
-        if(cell.textContent!==label)cell.textContent=label;
-        cell.classList.toggle('pictured',pictures>index&&index>=0);
-        if(simulate&&cell.dataset.index!==String(index)){
-          cell.dataset.index=index;
-          cell.style.setProperty('--tile-hue',String((index*71+211)%360));
-          cell.style.setProperty('--line-width',(48+(index*17%30))+'%');
-        }
-      }
+      // Slide the same white page through a full-height feed turn. A swipe
+      // changes the content offset but cannot name a new destination.
+      const fraction=feed?offset.clip-Math.floor(offset.clip):0;
+      identity.classList.toggle('turning',!!fraction);
+      identity.style.translate=fraction?'0 '+(-100*fraction)+'%':'';
+      const indicator=page.querySelector('.replay-scroll-motion');
+      let shiftY=-position*46;
       // The active range is an index, not a pixel measurement.
       if(range){
         const i=lastAt(visual.ranges,content)-1,prev=visual.ranges[i-1];
         const jump=visual.ranges[i]?.[5]===range&&prev&&range.parent_id===prev[5].parent_id?range.first-prev[5].first:0;
-        cells.style.transform='translateY('+(-position*46+Math.sign(jump)*36*Math.max(0,1-(content-(visual.ranges[i]?.[0]??content))/180000))+'px)';
-      }else cells.style.transform=simulate?'translateY('+((row-position)*46)+'px)':'';
+        shiftY+=Math.sign(jump)*36*Math.max(0,1-(content-(visual.ranges[i]?.[0]??content))/180000);
+      }
+      indicator.hidden=!!feed||!shiftY;
+      indicator.style.backgroundPositionY=shiftY+'px';
     }else{
-      cells.classList.remove('scrolling');
-      cells.style.transform='translate('+dx*delta*20+'px,'+dy*delta*42+'px)';
+      identity.classList.remove('turning');
+      identity.style.translate='';
+      page.querySelector('.replay-scroll-motion').hidden=true;
+      identity.style.transform='translate('+dx*delta*20+'px,'+dy*delta*42+'px)';
     }
     page.style.transform=shift+' scale('+(zoom*(1-.22*leave))+')';
     if(visual?.display)paintSurfaces(screen,visual,t,phone,page,deck,home);
@@ -3258,7 +3036,7 @@ globalThis.PerfSageReplay=(()=>{
       cue.title=layers[hint.layer]+' · '+(hint.basis==='dispatch'?'输入派发起点':hint.basis==='delivery'?'输入接收起点':hint.basis)+' · Trace 行 '+hint.line;
     }
     const keyboard=phone.panel?.view==='keys';
-    cue.style.bottom=keyboard||visual?.bounds&&active.some(c=>c.coords[0][2]>.72*visual.bounds.height)?'75%':'';
+    cue.style.bottom=keyboard||visual?.bounds&&active.some(c=>c.coords[0][2]>.72*visual.bounds.height)?'63%':'';
     const taskStatus=recent&&cue.textContent==='已进入多任务';
     cue.hidden=!cue.textContent||taskStatus;
     return cue.textContent;
@@ -3316,9 +3094,16 @@ globalThis.PerfSageReplay=(()=>{
           <div class="replay-tasks" hidden><b>最近任务</b><span>界面示意</span>
             <div class="task-neighbor"></div><div class="task-next"></div><i>×</i></div>
           <div class="replay-surfaces"></div>
-          <div class="replay-page"><div class="replay-overlay" hidden></div><div class="replay-splash" hidden><strong></strong><span>启动中</span></div><b></b><div class="replay-search" hidden>⌕　搜索</div><div class="replay-surface"><div class="replay-hero"></div><div class="replay-tabs" hidden>●　　　 ○　　　 ○</div>
-          <div class="replay-cadence"><span></span><div><i></i></div></div><div class="replay-activity"></div><div class="replay-viewport"><div class="replay-cells">${'<i></i>'.repeat(6)}</div></div></div><div class="replay-art" hidden></div></div><div class="replay-pause" hidden></div><div class="replay-alert" hidden></div><div class="replay-action" hidden></div></div><div class="replay-contacts"></div><div class="replay-inferred" hidden></div></div>
-          <small>模拟页面 · 按已记录的回调更新</small></div>
+          <div class="replay-page">
+            <div class="replay-viewport">
+              <div class="replay-page-identity"><div class="replay-app-name"></div><div class="replay-page-name"></div><div class="replay-page-basis"></div></div>
+            </div>
+            <div class="replay-scroll-motion" hidden></div>
+            <div class="replay-cadence"><span></span><div><i></i></div></div>
+            <div class="replay-overlay" hidden></div>
+            <div class="replay-splash" hidden><strong></strong><div class="replay-launch-name"></div><div class="replay-launch-route"></div><span>启动中</span></div>
+          </div><div class="replay-pause" hidden></div><div class="replay-alert" hidden></div><div class="replay-action" hidden></div></div><div class="replay-contacts"></div><div class="replay-inferred" hidden></div></div>
+          <small></small></div>
         <div class="replay-info"><strong class="replay-time"></strong><small></small><div class="replay-route" hidden></div><h3></h3><p></p>
           <div class="replay-page-source"></div><div class="replay-geometry"></div>
           <div class="replay-nodes" hidden aria-label="节点变换示意，位置未确认">${'<div><i></i><span></span></div>'.repeat(3)}</div>
@@ -3486,21 +3271,22 @@ globalThis.PerfSageReplay=(()=>{
       const visual=track.visual;
       root.shownTrack=track;
       const fidelity=$('.replay-fidelity');
-      fidelity.textContent=track.fidelity?.label||'';
+      const evidenceKind=visual?.platform==='harmony'?'本步路由':visual?.platform==='guest'?'本步客体 Activity':'本步 Activity';
+      fidelity.textContent=track.fidelity?.label.replace('页面 ',evidenceKind+' ')||'';
       fidelity.title='节点按可建立状态的尺寸、位移、缩放事件统计，含独立上下文示意。手势按原始触摸段关联，推断不计入。帧覆盖按本步应用界面事件之后有已完成回调的比例统计，不能证明实际显示。— 表示无样本。';
       const plane=$('.replay-surfaces');
       $('.replay-geometry').hidden=!visual?.primary;
-      $('.replay-page-source').hidden=!visual?.clues.length&&!visual?.discontinuous&&!visual?.pages.length&&!visual?.media.length&&!visual?.foreground.length;
+      $('.replay-page-source').hidden=!visual;
       plane.replaceChildren();
       for(const [role] of visual?.surfaces||[]){
         const tile=document.createElement('div');tile.hidden=true;tile.dataset.role=role;plane.append(tile);
       }
       $('.replay-device small').textContent=!visual&&op?.series?'仅保存帧、阶段与时间轴事件':ref?.otherThread?'仅当前帧 · 与操作主线程不同':track.local?'仅当前帧 · 缺少完整操作时序':
         op?.ambiguousHost?'小程序宿主不确定 · 仅展示所选轨道':visual?.systemOnly?'系统事件 · 无应用绘制帧 · 界面示意':
-        visual?.primary?.[0]==='window'?'宿主 RS 候选窗口 · 客体内容模拟':
-        visual?.primary?'RS 矩形实测 · 窗口归属推测 · 模拟内容':
-        visual?.bounds&&visual.contacts.length?'实测触点 · 尺寸推算 · 模拟页面':
-        visual?.contacts.length?'缺少窗口尺寸 · 仅标触摸时刻':'模拟页面 · 无可定位触点';
+        visual?.primary?.[0]==='window'?'宿主 RS 候选窗口 · 客体页面':
+        visual?.primary?'RS 矩形实测 · 窗口归属推测':
+        visual?.bounds&&visual.contacts.length?'实测触点 · 尺寸推算':
+        visual?.contacts.length?'缺少窗口尺寸 · 仅标触摸时刻':'无可定位触点';
       const profile=visual?visual.profile:artwork.forOperation(op?.raw,op?.app||scene);
       const icon=artwork.desktop($('.replay-home'),visual,profile);
       const title=visual?.systemLaunch?(visual.systemLaunch.view==='icon'?'应用':'任务'):
@@ -3525,9 +3311,10 @@ globalThis.PerfSageReplay=(()=>{
           <path d="M-7 -5 L0 0 -7 5" stroke="#225eef" stroke-width="3"/>
         </svg>`);
       });
-      $('.replay-activity').textContent='';
-      for(const cell of $('.replay-cells').children){cell.textContent='';cell.className='';}
-      $('.replay-page b').textContent=title;
+      const app=track.raw?.application_identity?track.raw.application_identity.name:track.raw?.app_name||op?.app;
+      const name=visual?.systemOnly?'系统场景':op?.ambiguousHost?'应用未确认':
+        visual?.profile?.name||track.replayApp?.name||app||'应用未确认';
+      $('.replay-app-name').textContent=$('.replay-launch-name').textContent=name;
     }
     function renderLane({root,op,track,ref,focus,toShared},span){
       const $=s=>root.querySelector(s),canvas=$('canvas'),ctx=canvas.getContext('2d');
@@ -3541,7 +3328,6 @@ globalThis.PerfSageReplay=(()=>{
       renderDevice(root,op,track,ref);
       $('.replay-detail').hidden=!track.marks.some(m=>frameDetail(m.card?.target))&&!(focus!=null&&frameDetail(item.target));
       const {marks,events,frames,stages,end}=track;
-      $('.replay-hero').textContent=op?.name||'未记录操作';
       if(track.appRoute){
         const route=$('.replay-route');
         route.hidden=false;
