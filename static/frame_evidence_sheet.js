@@ -257,11 +257,12 @@ globalThis.PerfSageEvidenceSheet=(()=>{
   }
 
   // The regular frame thumbnail may show the reported frame delta only.
-  function markDifferences(container,windows,pair,scale){
+  function markDifferences(container,windows,pair){
     if(!pair.delta||!windows.every(w=>w?.tracks?.length))return;
     const [a,b]=windows.map(w=>w.duration_ms);
     if(Math.abs(a-b-pair.delta)>=.001)return;
     const i=pair.delta>0?0:1;
+    const scale=Math.max(.01,windows[i].duration_ms);
     const chart=container.querySelectorAll('.frame-trace-evidence svg')[i];
     if(!chart)return;
     const rect=document.createElementNS(chart.namespaceURI,'rect');

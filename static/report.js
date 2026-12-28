@@ -4384,10 +4384,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
       const sheet=globalThis.PerfSageEvidenceSheet;
       const pair=sheet?.pairing({item,frames:[frames.target,frames.baseline],side,
         candidate:!!detail&&!option.original,comparison:framePairAttribution(item)});
-      const windows=[projected.target,projected.baseline];
-      const scale=pair?.confirmed&&windows.every(w=>w?.tracks?.length)?Math.max(...windows.map(w=>w.duration_ms)):null;
-      trace.innerHTML=api.renderEvidence(projected,side,scale);
-      if(scale)sheet.markDifferences(trace,windows,pair,scale);
+      trace.innerHTML=api.renderEvidence(projected,side);
+      if(pair?.confirmed)sheet.markDifferences(trace,[projected.target,projected.baseline],pair);
       if(detail&&!window.baseline){
         const gap=document.createElement('p');
         gap.className='muted';

@@ -63,6 +63,24 @@ async function main(){
       await page.locator('[data-page-target="frame"]').click();
     };
 
+    const traceWindow=(start_ns,duration_ms)=>({start_ns,duration_ms,tracks:[
+      {thread_key:'1',kind:'state',events:[{id:'run',name:'Running',start_ms:0,end_ms:duration_ms}]}
+    ]});
+    const paired=row('target-long','Alpha','首页','启动','CPU',{matched:true},'normal');
+    paired.target.frame_attribution_difference={status:'measured',duration_us:20000};
+    paired.trace_evidence={target:traceWindow(1230000000,40),baseline:traceWindow(5670000000,20)};
+    await load(true,[paired]);
+    await page.locator('[data-frame-thumbnail]').click();
+    const charts=page.locator('.frame-trace-side svg');
+    await charts.last().waitFor();
+    assert.deepEqual(await charts.evaluateAll(svgs=>svgs.map(svg=>{
+      const ticks=svg.querySelectorAll('text[y="18"]');
+      const run=svg.querySelector('[data-frame-trace-event="run"] rect');
+      return [ticks[0].textContent,ticks[ticks.length-1].textContent,run.getAttribute('width')];
+    })),[['1230.00 ms','1270.00 ms','920'],['5670.00 ms','5690.00 ms','920']]);
+    assert.match(await page.locator('.frame-trace-evidence').innerText(),/目标帧多用 20\.000 ms/);
+    assert.equal(await charts.first().locator('rect[y="21"]').getAttribute('width'),'460');
+
     const reversed=row('baseline-long','Alpha','首页','启动','Baseline CPU',{matched:true},'normal');
     reversed.comparison_direction='baseline_to_target';
     reversed.target.frame_attribution_difference={status:'measured',duration_us:20000};
