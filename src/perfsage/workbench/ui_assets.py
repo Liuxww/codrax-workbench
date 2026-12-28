@@ -19,7 +19,10 @@ def workbench_version(root, *, building=False):
     timestamp = None
     dirty = False
     receipt = root / 'release.json'
-    if (root / '.git').exists():
+    if archived := re.fullmatch(r'([0-9a-f]{40}) (\d+)', '$Format:%H %ct$'):
+        # A ZIP overlay leaves the previous checkout's .git in place.
+        revision, timestamp = archived.groups()
+    elif (root / '.git').exists():
         git = ['git', '--no-optional-locks', '-C', str(root)]
         try:
             commit = subprocess.check_output([*git, 'log', '-1', '--format=%H %ct'],
@@ -32,9 +35,6 @@ def workbench_version(root, *, building=False):
             pass
         else:
             revision, timestamp = commit.decode('ascii').split()
-    elif archived := re.fullmatch(r'([0-9a-f]{40}) (\d+)', '$Format:%H %ct$'):
-        # git archive expands the placeholder before the checkout is lost.
-        revision, timestamp = archived.groups()
     elif receipt.is_file():
         data = json.loads(receipt.read_text(encoding='utf-8'))
         if data.get('schema') == 'perfsage-linux-http-bundle/1' and 'workbench_build' in data:

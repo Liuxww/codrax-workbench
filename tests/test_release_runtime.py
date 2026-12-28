@@ -38,7 +38,8 @@ def test_workbench_build_follows_git_and_stays_with_sealed_release(tmp_path):
     assert workbench_version(new)!=expected
 
 
-def test_extracted_source_zip_seals_archive_commit(tmp_path,monkeypatch):
+@pytest.mark.parametrize('previous_git', ['absent', 'unreadable', 'older'])
+def test_extracted_source_zip_seals_archive_commit(tmp_path,monkeypatch,previous_git):
     import runpy
     import zipfile
     from datetime import datetime, timezone
@@ -57,14 +58,20 @@ def test_extracted_source_zip_seals_archive_commit(tmp_path,monkeypatch):
     git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','archive')
     revision=git('rev-parse','HEAD')
     archive=tmp_path/'source.zip'
-    git('archive','--format=zip','-o',str(archive),'HEAD')
     project,*_=installation(tmp_path)
+    git('archive','--format=zip','--prefix='+project.name+'/','-o',str(archive),'HEAD')
+    if previous_git=='unreadable':
+        (project/'.git').mkdir()
+    elif previous_git=='older':
+        subprocess.run(['git','init','-q',str(project)],check=True)
+        subprocess.run(['git','-C',str(project),'-c','user.name=Test','-c','user.email=test@example.invalid',
+                        'commit','--allow-empty','-qm','old checkout'],check=True)
     with zipfile.ZipFile(archive) as source:
-        source.extractall(project)
-    assert not (project/'.git').exists()
+        assert source.comment.decode()==revision
+        source.extractall(tmp_path)
     read_version=runpy.run_path(str(project/ui))['workbench_version']
     assert read_version(project)['workbench_revision']==revision
-    # Run the updater from the extracted source, as on a server without Git.
+    # Run the updater from the extracted source, as on the server.
     monkeypatch.setattr(release,'__file__',str(project/'deploy/workbench-linux/release_runtime.py'))
     stage=tmp_path/'from-zip'
     stage.mkdir()

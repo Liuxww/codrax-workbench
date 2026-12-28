@@ -135,9 +135,17 @@ tail -f runtime/logs/service.log
 更新代码，请仅在受信任的管理员可写入源码和部署脚本的目录启用。依赖仍使用现有 pip 配置，
 离线环境请配置下文的 wheelhouse。
 
-如需在侧栏显示提交号，可从 Git 工作树构建 Linux 发布包，或用 `git archive --format=zip -o ../workbench.zip HEAD`
-导出包含版本标记的源码。解压后无需安装 Git。侧栏显示源提交号和本次构建的 UTC 日期，
+GitHub 的 Download ZIP 和 `git archive --format=zip -o ../workbench.zip HEAD` 导出的源码
+在 `src/perfsage/workbench/ui_assets.py` 中带有提交标记。覆盖解压时优先使用包内标记，
+不依赖服务器上的 Git 或旧目录的 `.git`。侧栏显示源提交号和本次构建的 UTC 日期，
 无法识别解压后手动修改的文件。旧源码包如果没有提交标记或发布回执，仍会显示“Git 未知”。
+
+更新前可在项目根目录只读核对源码的提交号。更新成功后，侧栏应显示该提交号的前 8 位。
+若仍显示旧版本，请用 `python3 update.py --auto-logs` 检查新版本是否已通过验收并切换。
+
+```bash
+python3 -c 'import pathlib,runpy; print(runpy.run_path("src/perfsage/workbench/ui_assets.py")["workbench_version"](pathlib.Path.cwd(), building=True)["workbench_revision"])'
+```
 
 首次启用请确认没有运行或排队任务，在项目根目录执行
 
