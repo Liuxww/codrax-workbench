@@ -316,8 +316,11 @@ frame_information.frame_attribution_ref 指向 [列表名, 下标或候选键, t
 原始 `breakdown_us` 和 `entry_blockers` 仍保留未解析、未展开、截断及下层 D 的
 分类。该行替换这些份额，不叠加线程执行、已转交的等待或主动休眠。无阻塞线程、
 路径冲突和依赖环不能据此输出。沿用 5% 门槛，缩略图只标等待方对应的 Sleep。
-已匹配帧仅比较两侧可唯一对应的实测记录。分析身份增加
-`frame_sleep_attribution=measured-blocker-relation/1`，需配套更新原生库和报告并重新分析。
+已匹配帧的 `blocker_relation_only` 按两侧可唯一对应的实测份额相减。仅一侧有记录时，
+对侧须有完整的调度和 Sleep 证据，且同一等待角色、进程和阻塞线程没有其他机制的记录，
+才按零计算该关系的差额。缺少唤醒、线程归属不明或同一关系只改变了原因分类时不补零。
+`blocker_wakeup_unobserved` 仍需双侧同项。分析身份为
+`frame_sleep_attribution=measured-blocker-relation/2`，需配套更新原生库和报告并重新分析。
 
 entry_blockers 和 wait_rows 中，线程展示名与原名不同时输出 display_thread_name 和
 display_waiter，复用原生线程规范化及结论标题清理规则。锁与持锁线程的 title 同样清理。

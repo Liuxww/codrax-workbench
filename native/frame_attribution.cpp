@@ -2676,14 +2676,16 @@ Value attribution_difference(const Value& target,const Value& baseline) {
         std::map<Key,std::pair<const Value*,const Value*>> pairs;
         std::set<Key> ambiguous;
         std::set<Key> unknown_process;
+        const auto worker_identity=[](const Value& item) {
+            return get(item,"worker_business").null()?grouping::blocker_thread(item.at("thread_name").text()):item.at("worker_key").text();
+        };
         if(get(get(target,"wait_rows"),group).null()||get(get(baseline,"wait_rows"),group).null())continue;
         for(const auto* frame:{&target,&baseline}){
             const auto& saved=get(get(*frame,"wait_rows"),group);
             for(const auto& item:rows(saved)) {
                 const auto worker=get(item,"thread_name").text(),process=get(item,"process_name").text();
                 if(worker.empty())continue;
-                const auto identity=get(item,"worker_business").null()?grouping::blocker_thread(worker):item.at("worker_key").text();
-                const Key key{item.at("role").text(),process,identity,item.at("part").text()};
+                const Key key{item.at("role").text(),process,worker_identity(item),item.at("part").text()};
                 if(process.empty()){unknown_process.insert(key);continue;}
                 auto& pair=pairs[key];
                 auto& slot=frame==&target?pair.first:pair.second;
@@ -2696,8 +2698,25 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             // A peer with unknown ownership cannot establish a zero on either side.
             if(ambiguous.count(key)||unknown_process.count({std::get<0>(key),"",std::get<2>(key),std::get<3>(key)}))continue;
             const auto [x,y]=pair;
-            // A missing wake on one side is not a new wait on the other.
-            if((std::get<3>(key)=="blocker_wakeup_unobserved"||std::get<3>(key)=="blocker_relation_only")&&(!x||!y))continue;
+            if(!x||!y) {
+                const auto& [role,process,worker,part]=key;
+                if(part=="blocker_wakeup_unobserved")continue;
+                if(part=="blocker_relation_only") {
+                    // A worker observed under another mechanism is not an absent relationship.
+                    const auto& peer=x?baseline:target;
+                    if(incomplete_wait(peer,group)||get(peer.at("totals_us"),"unresolved").integer())continue;
+                    bool absent=true;
+                    for(const auto& item:rows(peer.at("wait_rows").at(group))) {
+                        const auto owner=get(item,"process_name").text();
+                        if(item.at("role").text()!=role||(!owner.empty()&&owner!=process))continue;
+                        if(get(item,"thread_name").text().empty()||worker_identity(item)==worker) {
+                            absent=false;
+                            break;
+                        }
+                    }
+                    if(!absent)continue;
+                }
+            }
             const I a=x?x->at("impact_us").integer():0,b=y?y->at("impact_us").integer():0;
             // Zero deltas still count on both sides of an operation comparison.
             auto row=x?*x:*y;

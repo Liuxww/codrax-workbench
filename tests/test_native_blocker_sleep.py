@@ -143,3 +143,56 @@ def test_report_keeps_measured_blocker_when_only_its_last_run_is_visible(tmp_pat
     assert head["impact_us"] == 1_501_000
     assert "无法确认阻塞线程自身的耗时原因" in head["evidence"]
     assert "主动休眠" not in head["label"]
+
+
+@pytest.mark.parametrize("platform", ["aosp", "guest", "harmony"])
+@pytest.mark.parametrize("peer,expected", [
+    ("absent", 15000), ("hidden", 14000), ("short", 10000), ("equal", 0),
+    ("missing_wake", None), ("same_worker_running", None), ("other_worker", 15000),
+])
+def test_measured_sleep_relation_needs_evidence_for_zero(tmp_path, platform, peer, expected):
+    from test_native_frame_difference import trace as frame_trace, _native
+    from test_native_parallel_1_sources_scopes import _config
+
+    target, baseline = tmp_path / "target.ftrace", tmp_path / "baseline.ftrace"
+    for path, duration, layout, other, wait in (
+        (target, .055, .021, .011, .015),
+        (baseline, .044, .005, .004, {"equal": .015, "hidden": .001}.get(peer, .005)),
+    ):
+        switches = [(1.024, 100, 300, "S", 120), (1.024 + wait, 300, 268, "R", 120),
+                    (1.0245 + wait, 268, 100, "R", 120)]
+        if path == baseline and peer == "absent":
+            switches = []
+        if path == baseline and peer in ("same_worker_running", "other_worker"):
+            switches = [(1.024, 100, 268, "S", 120), (1.029, 268, 100, "R", 120)]
+        start = 1.041 if path == target else 1.010
+        frame_trace(path, platform=platform, duration=duration, frequency=[(.9, 2000)], switches=switches,
+                    work=[(1.001, 1.001 + layout, "layout"), (start, start + other, "OtherWork")])
+        text = path.read_text(encoding="utf8")
+        if path == baseline and peer == "missing_wake":
+            text = "".join(line for line in text.splitlines(True) if "sched_wakeup" not in line)
+        if path == target or peer != "other_worker":
+            text = text.replace("Worker", "pci ete rx")
+        path.write_text(text, encoding="utf8")
+
+    detection = dict(_config()["jank_detection"], frame_duration_ms=50)
+    result = _native(tmp_path, target, baseline, config_overrides={"frame_platform": platform, "jank_detection": detection})
+    frame = next(f for f in result["findings"] if f["side"] == "target")
+    single = frame["frame_attribution"]
+    relation, = [r for r in single["wait_rows"]["sleep"] if r["part"] == "blocker_relation_only"]
+    assert (relation["thread_name"], relation["impact_us"]) == ("pci ete rx", 15000)
+    delta = frame["frame_attribution_difference"]
+    changes = [r for r in delta["wait_rows"]["sleep"] if r["part"] == "blocker_relation_only"]
+    assert [r["impact_us"] for r in changes] == ([] if expected is None else [expected])
+    assert sum(delta["totals_us"].values()) == delta["duration_us"]
+    if expected is not None:
+        assert (changes[0]["target_us"], changes[0]["baseline_us"]) == (15000, 15000 - expected)
+    card = dict(target=frame, baseline=result["findings"][1], baseline_match={"matched": True})
+    project_heads([card])
+    if peer == "hidden":
+        base = {"target": card["baseline"]}
+        project_heads([base])
+        assert all(key[-1] != "blocker_relation_only" for key in base["ledger_heads"]["single_keys"])
+    keys = card["ledger_heads"]["difference_keys"]
+    assert [i for i, key in enumerate(keys) if key[-1] == "blocker_relation_only"] == (
+        [1] if expected else [])
