@@ -43,10 +43,12 @@ def test_anonymous_demo_links_and_assets(service):
     demos = ('login', 'analysis', 'reports', 'shared', 'version', 'create',
              'reading', 'operation', 'filters', 'evidence', 'issues', 'transfer', 'replay', 'matching',
              'askframe', 'feedback', 'starttask', 'startread', 'single', 'coverage', 'candidates',
-             'chatdemo', 'personal', 'sheet', 'reverse', 'review', 'startcompare',
-             'recheck', 'followup')
-    assert guide.text.count('<video ') == len(demos)
-    for step, name in enumerate(demos, 1):
+             'chatdemo', 'personal', 'sheet', 'reverse')
+    # Keep existing links to the lessons following the retired step 26.
+    lessons = dict(enumerate(demos, 1))
+    lessons.update({27: 'startcompare', 28: 'recheck', 29: 'followup'})
+    assert guide.text.count('<video ') == len(lessons)
+    for step, name in lessons.items():
         section = guide.text.split(f'<h2 id="step-{step}">')[1].split('<h2')[0]
         assert f'href="#step-{step}"' in guide.text
         assert f'poster="guide/{name}.png"' in section
@@ -74,7 +76,7 @@ def test_anonymous_demo_links_and_assets(service):
         elif name.endswith('.png'):
             assert response.headers['content-type'] == 'image/png'
             assert response.content.startswith(b'\x89PNG')
-    for name in ('private.mp4', 'app.js', 'user-guide.html', 'codrax-windows-template.xlsx'):
+    for name in ('review.mp4', 'review.png', 'private.mp4', 'app.js', 'user-guide.html', 'codrax-windows-template.xlsx'):
         assert client.get('/help/guide/' + name).status_code == 404
 
 
@@ -155,7 +157,8 @@ def test_guide_navigation_targets_existing_headings():
     assert 'href="#report-help"' in menus['报告分享与问题反馈']
     assert '应用丢帧数量对比' in dict(sections)['应用与操作统计']
     assert '操作丢帧数量对比' in dict(sections)['应用与操作统计']
-    for name, steps in [('帧分析与取证', (25,)), ('操作回放与帧匹配', (26,)),
+    assert 'step-26' not in html and '回放验收' not in html and '验收操作回放' not in html
+    for name, steps in [('帧分析与取证', (25,)), ('操作回放与帧匹配', (13, 14)),
                         ('应用启动分析', (27,)), ('任务与数据管理', (28, 29))]:
         assert all(f'href="#step-{step}"' in menus[name] for step in steps)
     assert {'reverse-frames', 'recheck', 'followup'} <= ids

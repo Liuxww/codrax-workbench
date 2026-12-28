@@ -1617,10 +1617,8 @@ button,input,select{font:inherit}
 .user-replay .replay-page.in-tasks{box-shadow:0 8px 22px #101f4259}
 .user-replay .replay-touch.holding:before{content:"";position:absolute;inset:-12px;border-radius:50%;background:conic-gradient(#17d7b2 var(--held),#ffffff8a 0);mask:radial-gradient(closest-side,transparent 78%,black 80%)}
 
-/* Offline replay acceptance, shared with the embedded report dialog. */
+/* Offline replay acceptance page. */
 .rq{color:#203551;font:14px/1.55 "Microsoft YaHei",system-ui,sans-serif;background:#f7f9fd;padding:24px;border:1px solid #dce5f4;border-radius:18px;box-sizing:border-box}
-dialog.rq{width:min(1120px,96vw);max-height:91vh;margin:auto;box-shadow:0 20px 80px #18335e33}
-dialog.rq::backdrop{background:#122d525c}
 .rq-head,.rq-tools,.rq-facts,.rq-pager{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 .rq-head{justify-content:space-between}
 .rq h2,.rq h3,.rq p{margin:0}

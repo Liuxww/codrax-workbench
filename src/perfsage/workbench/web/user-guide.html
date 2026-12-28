@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="guide-source-sha256" content="0f80a205d5c31e0192eca4ce29c704ebda3b90f447a94d00a0e4549b77bd6ae5">
+<meta name="guide-source-sha256" content="32f317ea312484c42a9f8bfddff423d1bb4c2c7b260ea5e1e5ed5b4155198813">
 <title>codrax workbench 使用手册</title>
 <link rel="icon" href="/web/codrax.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guide/manual.css">
@@ -50,7 +50,6 @@
 </details>
 <details name="guide-category"><summary>操作回放与帧匹配</summary>
 <a href="#step-13">回放用户操作</a>
-<a href="#step-26">验收操作回放并导出结果</a>
 <a href="#step-14">校验帧匹配结果</a>
 <a href="#step-21">切换基线候选帧并复核</a>
 </details>
@@ -159,7 +158,7 @@
 </tr>
 <tr>
 <td>确认匹配后，怎么查耗时差异？</td>
-<td><a href="#step-10">核对双侧调用</a> → <a href="#step-13">回放用户操作</a> → <a href="#step-26">回放验收</a></td>
+<td><a href="#step-10">核对双侧调用</a> → <a href="#step-13">回放用户操作</a></td>
 </tr>
 <tr>
 <td>怎么把问题交给同事排查？</td>
@@ -764,21 +763,6 @@
 </blockquote>
 <h3 id="section-10">核对回放与原始时间</h3>
 <p>切换到“阶段对齐”后，播放器会改变各段速度，让共同事件同步出现。要量耗时，点“切换到原始时间”，按帧卡上的原始时间核对。</p>
-<h2 id="step-26">验收操作回放并导出结果</h2>
-<div class="lesson">
-<figure class="demo">
-<video controls playsinline preload="none" width="1320" height="864" poster="guide/review.png" src="guide/review.mp4" aria-label="定位检查时刻并记录人工复核结论，含中文讲解和操作提示"><a href="guide/review.mp4">打开演示：验收操作回放并导出结果</a></video>
-<figcaption><span>操作演示</span><div>核对执行 101 的快速滑动，导出两条人工复核记录</div></figcaption>
-</figure>
-<ol>
-<li><strong>查找记录</strong>操作统计中有“回放验收”时，点开后先看“优先抽查”。也可以输入用例、应用名或执行 ID。本例查找执行 101。</li>
-<li><strong>定位检查时刻</strong>核对版本和操作名，在“快速滑动”点“定位”，对照 0.580 秒的触点与丢帧标记。关闭回放，返回验收列表。</li>
-<li><strong>记录并导出</strong>本例将“快速滑动”标为“符合预期”。“返回桌面”缺少轨道，选“无法判断”。点“导出复核结果”保存 JSON。</li>
-</ol>
-</div>
-<blockquote>
-<p>发现标记与回放数据不符时选“确认异常”。验收检查的是播放器和已采集数据是否一致，实际屏幕内容仍需结合录屏核对。</p>
-</blockquote>
 <h2 id="step-14">校验帧匹配结果</h2>
 <div class="lesson">
 <figure class="demo">
