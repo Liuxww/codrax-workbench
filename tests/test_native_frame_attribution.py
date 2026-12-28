@@ -1092,11 +1092,41 @@ def test_blocker_responsibility_and_transfer(tmp_path):
         assert w["exclusive_us"] == sum(b-a for a, b in w["intervals_us"])
 
 
-def test_incompatible_frequency_references_roll_up(tmp_path):
+@pytest.mark.parametrize("platform", ["aosp", "guest", "harmony"])
+@pytest.mark.parametrize("target_hz,baseline_hz,expected", [
+    (2000, 3000, (68000, 51000)),
+    (1500, 1000, (51000, 17000)),
+])
+def test_different_reference_frequencies_compare_equivalent_load(tmp_path, platform, target_hz, baseline_hz, expected):
     from test_native_frame_difference import pair
-    _, frame = pair(tmp_path, dict(duration=.08, frequency=[(.9, 1000), (1.1, 2000)]),
-                    dict(duration=.04, frequency=[(.9, 1000), (1.1, 3000)]), threshold_ms=50)
+
+    def side(duration, end, wait, hz, reference):
+        return dict(platform=platform, duration=duration, frequency=[(.9, hz), (1.12, reference)],
+                    work=[(1.001, end, "measure")],
+                    switches=[(1.070, 100, 200, "D", 120), (1.070 + wait, 200, 100, "S", 120)],
+                    points=[(1.0701, "sched_blocked_reason: pid=100 io_wait=1 caller=io_schedule")])
+
+    result, frame = pair(tmp_path, side(.100, 1.069, .004, target_hz, 2000),
+                         side(.080, 1.052, .001, baseline_hz, 3000))
+    baseline = next(f for f in result["findings"] if f["side"] == "baseline")
+    assert [f["frame_attribution"]["compute_reference"][0]["frequency"] for f in (frame, baseline)] == [2000, 3000]
     delta = frame_information({}, finding=frame)["frame_attribution_difference"]
+    assert delta["comparable_compute"] and "running" not in delta["totals_us"]
+    measure, = [row for row in delta["function_changes"] if row["name"] == "measure"]
+    assert (measure["target_us"], measure["baseline_us"]) == expected
+    assert measure["delta_us"] == expected[0] - expected[1]
+    assert delta["totals_us"]["io"] == 3000
+    assert sum(delta["totals_us"].values()) == delta["duration_us"] == 20000
+
+
+@pytest.mark.parametrize("platform", ["aosp", "guest", "harmony"])
+def test_different_cluster_scales_still_roll_up(tmp_path, platform):
+    from test_native_frame_difference import pair
+    common = dict(platform=platform, frequency=[(.9, 2000)], work=[(1.001, 1.020, "measure")])
+    _, frame = pair(tmp_path, dict(common, duration=.08, points=[
+        (.91, "cpu_frequency: state=1000 cpu_id=1")]), dict(common, duration=.04))
+    delta = frame["frame_attribution_difference"]
+    assert len({row["scale"] for row in frame["frame_attribution"]["compute_reference"]}) == 2
     assert not delta["comparable_compute"]
     assert delta["totals_us"]["running"] == 40000
     assert not delta["function_changes"]

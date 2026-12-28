@@ -2415,17 +2415,18 @@ Array compare_work(const Value& target,const Value& baseline,I threshold,Object&
     return result;
 }
 bool comparable_compute(const Value& target,const Value& baseline) {
-    const auto references=[](const Value& side) {
-        std::set<std::tuple<std::string,I,double>> result;
+    // Each side already normalized its load against its own reference frequency.
+    const auto compute_basis=[](const Value& side) {
+        std::set<std::pair<std::string,double>> result;
         for(const auto& row:rows(get(side,"compute_reference")))
-            result.emplace(row.at("kind").text(),I(numeric(row.at("frequency"))),numeric(row.at("scale")));
+            result.emplace(row.at("kind").text(),numeric(row.at("scale")));
         return result;
     };
     const auto complete=[](const Value& side) {
         const auto& unknown=get(side.at("breakdown_us"),"unresolved");
         return !get(unknown,"running_unscaled").integer();
     };
-    return complete(target)&&complete(baseline)&&references(target)==references(baseline);
+    return complete(target)&&complete(baseline)&&compute_basis(target)==compute_basis(baseline);
 }
 bool incomplete_wait(const Value& side,const char* group) {
     const auto& parts=side.at("breakdown_us").at(group);
