@@ -10,7 +10,8 @@ from test_native_radar_threshold import request
 
 
 def radar_request(tmp_path, durations=(150,), frame_ms=5, trace_start_ms=700,
-                  format='text_ftrace', frame_name=None, neighbour=False, blocked=False):
+                  format='text_ftrace', frame_name=None, neighbour=False, blocked=False,
+                  filter_types=None):
     data = request(tmp_path, 'harmony', durations[0])
     path = Path(data['input_assets'][0]['path'])
     lines = []
@@ -30,7 +31,8 @@ def radar_request(tmp_path, durations=(150,), frame_ms=5, trace_start_ms=700,
         event(980, 'tracing_mark_write: E|100')
     event(1000, 'tracing_mark_write: B|100|'+(frame_name or 'H:ReceiveVsync name:WM_100 now:1000000000 vsyncId:42'))
     for i, duration in enumerate(durations):
-        event(1001+i, f'tracing_mark_write: B|100|H:JANK_FRAME_UNFILTERED: skipppedFrameTime={duration}(ms), filterType=0, timestamp=1001000000(ns)')
+        filter_type = 0 if filter_types is None else filter_types[i]
+        event(1001+i, f'tracing_mark_write: B|100|H:JANK_FRAME_UNFILTERED: skipppedFrameTime={duration}(ms), filterType={filter_type}, timestamp=1001000000(ns)')
         event(1001.1+i, 'tracing_mark_write: E|100')
     event(1000+frame_ms, 'tracing_mark_write: E|100')
     event(1010+frame_ms, 'sched_switch: prev_comm=controlled prev_pid=100 prev_prio=120 prev_state=S ==> next_comm=idle next_pid=0 next_prio=120')
@@ -50,6 +52,37 @@ def radar_request(tmp_path, durations=(150,), frame_ms=5, trace_start_ms=700,
     for source in (data['input_assets'][0], data['manifest']['sources'][0]):
         source.update(sha256=digest, path=str(path), format=format)
     return data
+
+
+@pytest.mark.parametrize('filter_type', [0, 1024, 2048, 4096])
+@pytest.mark.parametrize('duration', [100, 100.001])
+def test_ui_stall_filter_types_keep_strict_time_threshold(tmp_path, filter_type, duration):
+    data = radar_request(tmp_path, (duration,), filter_types=(filter_type,))
+    data['manifest']['config']['frame_platform'] = 'auto'
+    metrics = native_unit.execute(data)['analysis']['metrics']
+    if duration == 100:
+        assert metrics == []
+    else:
+        metric, = metrics
+        assert metric['scope']['filter_type'] == filter_type
+
+
+@pytest.mark.parametrize('format', ['text_ftrace', 'openharmony_sys'])
+def test_ui_stall_counts_one_frame_and_reports_longest_accepted_event(tmp_path, format):
+    from perfsage.vnext.frame_card_records import prepare
+
+    data = radar_request(tmp_path, (125, 160, 145, 200, 220), frame_ms=10, format=format,
+                         filter_types=(0, 2048, 4096, 3072, 1))
+    metric, = native_unit.execute(data)['analysis']['metrics']
+    scope = metric['scope']
+    assert [event['filter_type'] for event in scope['radar_events']] == [0, 2048, 4096]
+    assert (scope['filter_type'], scope['skipped_frame_time_ms']) == (2048, 160)
+    assert scope['analysis_end_ns'] - scope['analysis_start_ns'] == 160_000_000
+    hit, = scope['harmony_radar_hits']
+    assert (hit['kind'], hit['count'], hit['filter_type']) == ('ui_stall', 1, 2048)
+    data.update(output_profile='report', final_frame_results=True, frame_cards_only=True)
+    published, = prepare(native_unit.execute(data), data['manifest'])['analysis']['findings']
+    assert published['frame_card']['target']['harmony_radar_hits'] == [hit]
 
 
 @pytest.mark.parametrize('durations,frame_ms,expected_start', [

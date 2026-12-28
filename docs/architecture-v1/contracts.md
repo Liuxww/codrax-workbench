@@ -967,10 +967,12 @@ P3 要求本帧原始回调结束时间减上一帧原始回调结束时间严�
 
 | 分类 | 点位与判定 | 取帧 |
 | --- | --- | --- |
-| ui_stall | JANK_FRAME_UNFILTERED 的 filterType=0，skipppedFrameTime >100 ms | 原有 ReceiveVsync 父链与向前回看的证据窗口 |
+| ui_stall | JANK_FRAME_UNFILTERED 的 filterType 等于 0、1024、2048 或 4096，skipppedFrameTime >100 ms | 原有 ReceiveVsync 父链与向前回看的证据窗口 |
 | rs_stall | RSJankStats::SetRSJankStats 的 frameTime >100 ms | 同一 render_service 的接收回调或由 RenderFrame 内的 Render vsyncId 唯一关联 |
 | ui_animation | INTERACTION_APP_JANK 的 maxFrameTime >33 ms，确认显式 | 同进程、同报告线程 App 动效区间内最长帧，实际帧长 >33 ms |
 | rs_animation | RSJankStats::ReportEventJankFrame 的 maxFrameTime >33 ms，显式和隐式均可 | 同 RS 进程动效区间内最长帧，实际帧长 >33 ms |
+
+UI 大卡按精确值准入，组合值（如 3072）不命中。同一回调只计一次，各条合格事件的实际值保存在 `scope.radar_events[].filter_type`。帧级 `scope.filter_type`、帧卡 `ui_stall` 命中的 `filter_type` 与跳帧时长取自同一条最长事件，并列取首条。包含 UI 大卡的度量使用 `harmony-radar/ui-stall-skipped-gt100/4`，保留原帧身份。
 
 动效以来源、sceneId、uniqueId 分组，App 通过同线程 EVENT_REPORT_JANK_RS 获得 uniqueId，显隐类型取自 RS 场景描述。App 优先使用同场景异步切片，缺失时使用成对开始和结束标记。RS 使用带场景与 uid 的闭合异步切片。帧起点须位于半开区间，按完整帧长选最大值，并列保留先出现的帧。UI 用目录回调时长，RS 由接收起点到同帧回调与关联渲染周期较晚的终点，缺少唯一渲染关联时只量回调。保留原回调身份，单独记录分析窗口。仅有汇总无法证明某一帧发生了系统上报的最大耗时。
 
@@ -3678,7 +3680,7 @@ C ABI 与事实缓存不变；分析身份区分新投影，历史报告不原�
 
 ## 2026-11-10 鸿蒙雷达延迟取证窗口
 
-本条替代历史 OH 雷达仅查询 ReceiveVsync 实际区间的约定。保持 filterType=0、
+本条替代历史 OH 雷达仅查询 ReceiveVsync 实际区间的约定。按“鸿蒙雷达选帧”的 filterType 范围、
 skipppedFrameTime 严格大于100ms及真实同线程 ReceiveVsync 栈祖先关联；同一调用
 多个合格点位仍计一个问题帧，原始点位全部保留，延迟取最大值而非求和或取第一项。
 C++ 以 ReceiveVsync.end 为分析右边界，左边界为
@@ -3693,8 +3695,7 @@ duration_ns及查询/报告使用完整分析窗口；frame_links仍绑定原始
 不因扩窗关联到邻帧。缺失可选now/vsyncId仍输出null，不补造身份。
 请求范围超出Trace覆盖时保留原范围及既有覆盖缺口，不将未知时间补为正常状态。
 不改变帧计数、雷达准入、显式帧数阈值或其他模式；扩窗后的根因允许随新增证据变化。
-度量record_id保留真实帧身份，definition_revision升级为
-harmony-radar/filter-zero-skipped-gt100/2-delay-window；分析指纹增加
+度量 record_id 保留真实帧身份，definition_revision 见“鸿蒙雷达选帧”。分析指纹包含
 oh_radar_window=skipped-time-or-actual-start-to-receive-end/1，旧报告不原地改写。
 
 ## 2026-11-09 版本输入允许缺少 inode 映射
@@ -4549,7 +4550,7 @@ Windows MSVC STL 构建统一启用 `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR`，
 生产对象和 smoke 对象使用相同设置，兼容 Python 已加载的旧版 MSVCP140。
 继续使用标准库 mutex，不替换锁、不修改分析预算或原生 ABI。
 
-OH 雷达的 `JANK_FRAME_UNFILTERED` 仍须满足既有 filterType=0、严格大于 100ms
+OH 雷达的 `JANK_FRAME_UNFILTERED` 须满足“鸿蒙雷达选帧”的 filterType 条件、严格大于 100ms
 及真实 ReceiveVsync 父链关联。父事件未记录 now/vsyncId 不再导致漏检；已记录的
 同线程、闭合 ReceiveVsync 栈祖先及其调用身份定义观察范围。缺失 VSync 身份和时间戳
 输出 null，不根据数字后缀、邻近事件或 skipppedFrameTime 推导。无祖先及前缀伪装仍拒绝。
@@ -13998,7 +13999,7 @@ frame_duration_features 对鸿蒙有效上报记录 matching_start_ns、matching
 
 原生内核在已有操作身份、线程和平台范围内按基线物理帧分档。检测为丢帧的优先级最高（jank），雷达模式下有效点位已归属且未触发丢帧的正常帧其次（radar_normal），其余已检测的正常帧最后（ordinary）。未知状态不充当普通帧。帧状态仍使用 baseline_jank / baseline_normal。基线档位用于候选排序，选定后统一计入匹配。
 
-安卓和卓易通客体使用 doFrame 关联的有效计数，零和等于计数阈值均属未超阈值。鸿蒙和卓易通宿主按应用与 RenderService 分开。UI 卡顿要求 filterType 为 0，RS 卡顿保留现有回调和渲染周期归属，卡顿超过 100 ms 才命中。动效按原场景、标识及半开窗口选取最长帧，要求上报和实测均超过 33 ms 才命中。有效报告未达到条件时只标记归属帧。重复命中取最高档。无可用帧归属的报告不按时间就近借用。
+安卓和卓易通客体使用 doFrame 关联的有效计数，零和等于计数阈值均属未超阈值。鸿蒙和卓易通宿主按应用与 RenderService 分开。UI 卡顿使用“鸿蒙雷达选帧”规定的 filterType 范围，RS 卡顿保留现有回调和渲染周期归属，卡顿超过 100 ms 才命中。动效按原场景、标识及半开窗口选取最长帧，要求上报和实测均超过 33 ms 才命中。有效报告未达到条件时只标记归属帧。重复命中取最高档。无可用帧归属的报告不按时间就近借用。
 
 同一有序分配内先最大化场景兼容的 P1 数，再最大化兼容的 P2 数，最后最大化总覆盖，以普通帧补齐其余位置。明确场景冲突或分处同一配对事件两侧的候选不享受优先，保留原有参考和同档择优规则。优先级不进入相似度，局部调整限于同档及相同事件边界条件。跨线程保留进程和整组线程约束，有可分配候选时先比线程角色，再比三级结果。候选的 rank 是局部顺序，最终分配还受时序和占用限制。frame_matching.rows、preanalysis_candidates 和报告 baseline_match 可携带 baseline_priority，历史产物缺失时不补推。原始两侧丢帧计数和净差不从配对结果重算。
 

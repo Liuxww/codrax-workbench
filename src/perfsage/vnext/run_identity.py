@@ -55,6 +55,7 @@ def _analysis_fingerprint(manifest,backend):
             cross_frame_explanations='no-phase-reference-layout-recurrence-or-rare-work/1',
             gc_wait_explanations='observed-wait-exclusive-runtime/2',
             oh_radar_association='recorded-receive-ancestor/2',
+            oh_ui_stall='exact-filter-types-0-1024-2048-4096/1',
             oh_radar_window='skipped-time-or-actual-start-to-receive-end/1',
             oh_frame_events='arkui-touch-ability/1',
             frame_population='application-only-no-independent-rs/1',

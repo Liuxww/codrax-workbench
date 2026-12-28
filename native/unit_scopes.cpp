@@ -3716,10 +3716,11 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 }
                 const I reported_ns=perfsage::microsecond_ns(static_cast<I>(skipped_ns));
                 skipped=double(reported_ns)/1e6;
-                const bool qualifies=filter_type==0&&reported_ns>100000000;
+                const bool accepted_filter=filter_type==0||filter_type==1024||filter_type==2048||filter_type==4096;
+                const bool qualifies=accepted_filter&&reported_ns>100000000;
                 if(!qualifies) {
                     ++std::get<I>(counters["harmony_below_threshold"].data);
-                    if(filter_type!=0)continue;
+                    if(!accepted_filter)continue;
                 }
                 I parent=function.parent;std::optional<std::size_t> receive;
                 std::set<I> visited;
@@ -3767,6 +3768,7 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 const I vsync=capture(receive_id,frame.name()).value_or(-1);
                 auto& bucket=radar[{source,thread.first,*receive}];bucket.vsync=vsync;bucket.now=now;
                 Object event{{"name",function.name()},{"start_ns",function.start()},{"end_ns",function.end()},
+                    {"filter_type",filter_type},
                     {"skipped_frame_time_ms",static_cast<double>(skipped)},
                     {"skipped_frame_time_ns",reported_ns},
                     {"page_name",page&&!trim_space(*page).empty()?Value(trim_space(*page)):Value()},
@@ -3911,8 +3913,8 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
             const auto source_id=text(sources.entries.at(source).descriptor.at("source_id"));
             const auto record_id=perfsage::unit::stable_identity("harmony-radar",
                 Array{Value(source_id),frame_identity});
-            const std::string radar_revision=bucket.second.hits.empty()?
-                "harmony-radar/filter-zero-skipped-gt100/2-delay-window":"harmony-radar/ui-rs-stall-animation/3";
+            const std::string radar_revision=ui_stall?
+                "harmony-radar/ui-stall-skipped-gt100/4":"harmony-radar/ui-rs-stall-animation/3";
             set_metric_identity(metric,record_id,radar_revision);
             auto& scope=std::get<Object>(std::get<Object>(metric.data).at("scope").data);
             scope["detector"]="jank_event_sync";scope["platform"]="openharmony";
@@ -3941,14 +3943,15 @@ void auto_marker_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameDir
                 scope["application_identity_source"]="harmony_animation_bundle";
             }
             if(ui_stall) {
-                scope["filter_type"]=0;scope["skipped_frame_time_ms"]=longest->at("skipped_frame_time_ms");
+                scope["filter_type"]=longest->at("filter_type");
+                scope["skipped_frame_time_ms"]=longest->at("skipped_frame_time_ms");
                 scope["window_name"]=bucket.second.events.front().at("window_name");
                 scope["page_name"]=bucket.second.events.front().at("page_name");
                 scope["frame_association"]="receive_vsync_ancestor";
                 scope["analysis_window_basis"]="skipped_time_or_actual_start_to_receive_end";
                 scope["radar_events"]=bucket.second.events;
                 hits.emplace_back(Object{{"kind","ui_stall"},{"count",1},{"reported_ms",longest->at("skipped_frame_time_ms")},
-                    {"marker_ns",longest->at("start_ns")}});
+                    {"filter_type",longest->at("filter_type")},{"marker_ns",longest->at("start_ns")}});
                 severity=delay;
             }
             scope["harmony_radar_hits"]=std::move(hits);
