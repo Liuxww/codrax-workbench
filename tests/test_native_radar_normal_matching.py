@@ -400,14 +400,18 @@ def test_harmony_similarity_and_reference_use_own_radar_start(tmp_path,windowed,
         assert anchor['relation']==('preceding' if side=='baseline' and not reported else 'in_frame')
 
 
-def test_unmarked_harmony_reference_does_not_inherit_target_delay(tmp_path):
+@pytest.mark.parametrize('at',[1.25,1.5])
+def test_unmarked_harmony_reference_does_not_inherit_target_delay(tmp_path,at):
     result=execute(tmp_path,
         [frame(41,1.1,.01,('H:JANK_FRAME_UNFILTERED: skipppedFrameTime=150(ms), filterType=0',),
-               platform='harmony')],[frame(901,1.5,.01,platform='harmony')],
+               platform='harmony')],[frame(901,at,.01,platform='harmony')],
         mode='jank_event_sync',selected_platform='harmony')
     _,row,ref=match_for(result,41)
+    if at==1.5:
+        assert ref is None and row['sub_reason']=='event_position_mismatch'
+        return
     assert row['baseline_priority']=='ordinary'
-    assert ref['start_ns']==ref['scope']['analysis_start_ns']==1_500_000_000
+    assert ref['start_ns']==ref['scope']['analysis_start_ns']==1_250_000_000
     assert 'severity_window_ns' not in ref['scope'] and 'harmony_radar_hits' not in ref['scope']
 
 

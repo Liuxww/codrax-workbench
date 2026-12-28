@@ -128,14 +128,16 @@ def match_for(result,identity):
 
 
 @pytest.mark.parametrize('windowed',[False,True])
-@pytest.mark.parametrize('stamp,expected,priority',[(1.2,902,'jank'),(1.3,901,'ordinary')])
-def test_resume_distance_limits_jank_priority_on_production_path(tmp_path,windowed,stamp,expected,priority):
+@pytest.mark.parametrize('stamp',[1.2,1.3])
+def test_weak_resume_match_uses_first_callback_before_jank_priority(tmp_path,windowed,stamp):
     result=execute(tmp_path,[frame(39,1.,.001,('ActivityResume',)),frame(41,1.01,.15,('TargetOnly',))],
         [frame(899,1.,.001,('ActivityResume',)),frame(901,1.01,.005,('FirstOnly',)),frame(902,stamp,.2,('LongestOnly',))],windowed=windowed)
     matching,row,reference=match_for(result,41)
-    assert reference['frame_identity']==expected
-    assert row['baseline_priority']==priority
-    assert row['status']==('baseline_jank' if priority=='jank' else 'baseline_normal')
+    assert reference['frame_identity']==901
+    assert row['baseline_priority']=='ordinary'
+    assert row['status']=='baseline_normal'
+    assert row['selection_evidence']['reference_position_residual_us']==0
+    assert row['quality']=='low'
     assert matching['algorithm']=='exact_operation_frame_correspondence/9-harmony-radar-window'
     assert matching['matching_audit']['population']['matching_feature_scope']['anomaly_discovery_preserved']
     assert any(item.get('side')=='baseline' and item.get('metric_kind')=='jank' for item in result['analysis']['findings'])
@@ -382,16 +384,15 @@ def test_wrong_thread_is_not_used_and_its_own_anomaly_remains(tmp_path):
     assert scope['candidate_frames']<scope['directory_frames']
 
 
-@pytest.mark.parametrize('start,duration,expected,priority',[
-    (1.52,.01,901,'ordinary'),(1.8,.04,902,'long_ordinary'),(1.8,.2,901,'ordinary')])
-def test_uncalibrated_reference_uses_priority_then_position(tmp_path,start,duration,expected,priority):
+@pytest.mark.parametrize('start,duration',[(1.52,.01),(1.8,.04),(1.8,.2)])
+def test_uncalibrated_reference_uses_position_before_priority(tmp_path,start,duration):
     result=execute(tmp_path,[frame(41,1.5,.15,('TargetOnly',))],
         [frame(901,1.5,.01,('UnrelatedShort',)),frame(902,start,duration,('UnrelatedLong',))])
     _,row,reference=match_for(result,41)
-    assert reference['frame_identity']==expected
+    assert reference['frame_identity']==901
     assert row['quality']=='low'
-    if expected==901:assert row['match_basis']=='same_operation_position'
-    assert row['baseline_priority']==priority
+    assert row['match_basis']=='same_operation_position'
+    assert row['baseline_priority']=='ordinary'
     assert reference['correspondence_use']=='matched'
 
 
@@ -479,12 +480,12 @@ def test_same_two_drawing_bursts_survive_tail_reweighting(tmp_path,platform):
 
 
 @pytest.mark.parametrize('platform',['guest','aosp','harmony'])
-@pytest.mark.parametrize('valley',[True,False])
-def test_continuous_short_phase_and_local_conflict(tmp_path,platform,valley):
+@pytest.mark.parametrize('valley,normal_duration',[(True,.001),(True,.002),(False,.001)])
+def test_continuous_short_phase_and_local_conflict(tmp_path,platform,valley,normal_duration):
     lane='harmony' if platform=='harmony' else 'aosp'
     def series(first,low):
         return [frame(first+i,.8+i*.1,.065 if first==100 and i in (5,34) else
-                      .001 if low and 20<=i<50 else .012,('Paint',),platform=lane)
+                      normal_duration if low and 20<=i<50 else .012,('Paint',),platform=lane)
                 for i in range(71)]
     result=execute(tmp_path,series(100,True),series(300,valley),
                    selected_platform=platform,application_name='com.example.app',
@@ -493,6 +494,10 @@ def test_continuous_short_phase_and_local_conflict(tmp_path,platform,valley):
     assert [s[2] for s in doc['drawing_stages'][0]['target']]==[1,-1,1]
     assert match_for(result,105)[2]
     if valley:
+        if normal_duration==.001:
+            # Identical cadence alone cannot support a 65:1 duration gap.
+            assert ref is None and row['sub_reason']=='event_position_mismatch'
+            return
         assert ref and 320<=ref['frame_identity']<350
         return
     assert ref is None and not row.get('preanalysis_candidates')

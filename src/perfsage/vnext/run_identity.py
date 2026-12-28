@@ -29,7 +29,7 @@ def _analysis_fingerprint(manifest,backend):
         implementation=dict(engine=ENGINE_VERSION,
             root_event_marks="native-call-refs-and-saved-supply-bands/4",
             clock_alignment=CLOCK_ALIGNMENT_VERSION,
-            frame_comparison_scope='exact-operation-thread-event-routing/46-ui-event-local-tolerance',
+            frame_comparison_scope='exact-operation-thread-event-routing/47-paired-event-capture-position',
             frame_overview=frame_overview_version,
             frame_difference_admission='matched-or-new-frame/4',
             frame_delta_attribution='frame-delta-attribution/2',

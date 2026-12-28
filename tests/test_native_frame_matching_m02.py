@@ -107,7 +107,7 @@ def one_pair(tmp_path, target=None, baseline=None, **options):
         ('baseline', 'baseline', baseline or [(901, 1., .01, ('BusinessPaint',))])], **options)
 
 
-def operation_candidates(count, *, exact_tie=False):
+def operation_candidates(count, *, exact_tie=False, control_duration=.001):
     """Distinctive marker plus real normal controls, without changing policies.
 
     A marker in every one of >=8 frames has zero existing IDF weight. Separate
@@ -119,7 +119,7 @@ def operation_candidates(count, *, exact_tie=False):
     populations = [('target', 'target', target)]
     for index in range(count):
         duration = .01 if exact_tie else .01 + index * .0001
-        baseline = [(800, 1., .001, ('OtherBusiness',)),
+        baseline = [(800, 1., control_duration, ('OtherBusiness',)),
                     (901, 1.01, duration, ('BusinessPaint',))]
         populations.append(('baseline-%d' % index, 'baseline', baseline))
     return populations
@@ -222,6 +222,7 @@ def test_main_thread_near_candidates_lower_quality_without_adding_pairs(tmp_path
     assert document['counts']['baseline_normal'] == 1
     assert row['quality'] == 'low' and row['ambiguous'] is True
     assert row['near_candidate_count'] == 2
+    assert [c['frame_id'] for c in row['preanalysis_candidates']] == [901]
     assert row['equivalent_baseline_frame_keys'] == []
     assert len(row['near_candidate_frame_keys']) == 2
     assert row['near_candidates_omitted'] == 0 and row['near_candidates_truncated'] is False
@@ -236,7 +237,9 @@ def test_alternative_lists_are_bounded_and_omissions_are_explicit(tmp_path):
     from perfsage.vnext.summary_framewise import FramewisePlan
     from perfsage.vnext.version_summary import _frame
 
-    _, _, document = run_raw(tmp_path, operation_candidates(9), operations=True)
+    # A 1 ms control would be outside the duration limit for this 80 ms target.
+    populations = operation_candidates(9, control_duration=.003)
+    _, _, document = run_raw(tmp_path, populations, operations=True)
     row, = document['rows']
     assert row['status'] == 'baseline_normal' and document['counts']['baseline_normal'] == 1
     assert row['equivalent_baseline_frame_keys'] == []
@@ -253,7 +256,7 @@ def test_alternative_lists_are_bounded_and_omissions_are_explicit(tmp_path):
     assert len({(item['source_id'], item['thread_id'], item['start_ns'], item['end_ns']) for item in ranked}) == len(ranked)
     assert all(item['side'] == 'baseline' and item['execution_id'] == 'A' and item['thread_id'] == 100 and
                item['start_ns'] < item['end_ns'] for item in ranked)
-    outcome, manifest, request = run_raw(tmp_path, operation_candidates(9), operations=True, frame_cards=True)
+    outcome, manifest, request = run_raw(tmp_path, populations, operations=True, frame_cards=True)
     prepared = prepare(outcome, manifest)
     completed_frames.save(tmp_path, request, prepared, nullcontext, lambda: False)
     saved, _ = completed_frames.load(tmp_path, request)

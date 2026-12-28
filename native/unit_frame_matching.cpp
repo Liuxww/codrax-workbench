@@ -396,7 +396,7 @@ FrameDocument embedding_document(const std::vector<Prepared>& frames,
     return result;
 }
 V normalized_trace_context(V,bool);
-constexpr double strong_frame_similarity=.60,near_behavior_margin=.03;
+constexpr double weak_frame_similarity=.25,strong_frame_similarity=.60,near_behavior_margin=.03;
 struct Similarity {
     bool aligned_operation=false,service_drift=false;
     bool valid=false,window_phase_supported=false,crosses_paired_event=false,early_ordinal_match=false;Components components;double score=0.;A reasons;
@@ -977,6 +977,7 @@ std::optional<DrawingProgress> drawing_progress(const V& a,const V& b) {
         std::min(value(*x,"duration_us"),value(*y,"duration_us"))};
 }
 struct EventPositionCost {
+    double baseline_shift_us=0.;
     double cost=0.,time_weight=0.,residual=0.;std::optional<double> progress,left,right,anchor_distance;
 };
 std::optional<EventPositionCost> event_position_cost(const V& a,const V& b,double sigma,double tau,bool trusted_only=false) {
@@ -1014,6 +1015,12 @@ std::optional<EventPositionCost> event_position_cost(const V& a,const V& b,doubl
         (left?*result.left:*result.right);
     const double span=std::min(value(*x,"elapsed_us")+value(*x,"remaining_us"),value(*y,"elapsed_us")+value(*y,"remaining_us"));
     result.residual=result.progress?result.time_weight*raw_time+(1.-result.time_weight)* *result.progress*span:raw_time;
+    // Project onto the baseline clock, independently of its capture origin.
+    if(result.progress&&std::min(*result.left,*result.right)>event_jitter_us)
+        result.baseline_shift_us=value(*x,"elapsed_us")*(value(*y,"elapsed_us")+value(*y,"remaining_us"))/
+            (value(*x,"elapsed_us")+value(*x,"remaining_us"))-value(*y,"elapsed_us");
+    else result.baseline_shift_us=left&&(!right||*result.left<=*result.right)?value(*x,"elapsed_us")-value(*y,"elapsed_us"):
+        value(*y,"remaining_us")-value(*x,"remaining_us");
     return result;
 }
 std::optional<double> operation_progress_residual(const V& a,const V& b) {
@@ -1243,7 +1250,8 @@ static const char* priority_name(BaselinePriority priority) {
 // Contradictory scenes retain the existing reference fallback, without a bonus.
 // Unified cards share the ordered assignment. A strong pair of janks
 // outranks coverage gained by matching either endpoint to a normal callback.
-using AssignmentScore=std::array<double,18>;
+using AssignmentScore=std::array<double,19>;
+constexpr std::size_t aligned_duration_rank=14;
 static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,BaselinePriority priority,
         bool radar_mode,bool longest,bool event_priority,bool timed,bool unified=false) {
     const auto feature=[&](const char* name,double fallback=0.){const auto it=fact.components.find(name);return it==fact.components.end()?fallback:it->second;};
@@ -1251,14 +1259,16 @@ static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,B
     const bool compatible=conflict==0.&&!fact.crosses_paired_event;
     // Positive shared behavior can survive a relayout/redraw disagreement.
     // A paired event between the callbacks still separates the scenes.
-    const bool prefer_status=!feature("weak_drawing_alignment")&&!feature("weak_service_timing");
+    const bool prefer_status=!feature("weak_drawing_alignment")&&!feature("weak_service_timing")&&
+        !feature("weak_position_reference")&&
+        (!fact.components.count("reference_candidate_residual_us")||feature("reference_location_only"));
     const double p1=prefer_status&&priority==BaselinePriority::jank&&!fact.crosses_paired_event&&!feature("ordinal_reference")&&
         (compatible||feature("full_window_similarity")>0.);
     const double p2=prefer_status&&compatible&&priority==BaselinePriority::radar_normal;
     const double p3=prefer_status&&compatible&&priority==BaselinePriority::long_ordinary;
     const bool strong=unified&&p1&&compatible&&fact.score>=strong_frame_similarity&&
         (!fact.aligned_operation||fact.behavior_rank>0.);
-    const double strength=strong?fact.score:0.;
+    const double strength=strong?(fact.aligned_operation?fact.behavior_rank:fact.score):0.;
     if(unified&&!fact.aligned_operation) {
         const bool high=compatible&&fact.score>=strong_frame_similarity;
         const double ordinal=feature("callback_ordinal_gap",-1.);
@@ -1274,13 +1284,14 @@ static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,B
         if(fact.aligned_operation) {
             // Preserve the operation's jank, radar and one-to-one capacity.
             // Within it, behavior precedes ordinal and clock evidence.
-            const double distance=feature("animation_error_us",feature("reference_position_residual_us",
-                feature("operation_progress_residual_us",-1.)));
+            const double distance=feature("animation_error_us",feature("local_position_residual_us",
+                feature("reference_position_residual_us",feature("operation_progress_residual_us",-1.))));
             const double proximity=distance<0.?0.:1./(1.+distance/key_event_tolerance_us);
             return {double(strong),strength,p1,p2,1.,p3,-conflict,double(fact.behavior_rank>0.),
                 double(fact.early_ordinal_match),fact.behavior_rank,double(fact.window_phase_supported),
                 -feature("position_outside_window"),feature("reference_location_only"),
-                proximity,tier,score,feature("drawing_proximity"),double(radar_mode||longest?duration:0)};
+                proximity,feature("duration_similarity"),
+                tier,score,feature("drawing_proximity"),double(radar_mode||longest?duration:0)};
         }
         return {double(strong),strength,p1,p2,1.,p3,-conflict,tier,score,-feature("event_position_cost",1.),double(duration)};
     }
@@ -1316,7 +1327,7 @@ static std::vector<std::pair<std::size_t,std::size_t>> select_frame_pairs(
     return pairs;
 }
 
-static V match_frame_population_impl(const A& target,const A& baseline,const V& selected,const V& history,const ControlView& control,AuditBudget& audit_budget,bool prefer_longer=false,bool event_priority=false,bool align_operations=false,bool radar_priority=false,const std::set<std::string>* occupied=nullptr,AssignmentScore* assignment_score=nullptr,bool unified=false) {
+static V match_frame_population_impl(const A& target,const A& baseline,const V& selected,const V& history,const ControlView& control,AuditBudget& audit_budget,bool prefer_longer=false,bool event_priority=false,bool align_operations=false,bool radar_priority=false,const std::set<std::string>* occupied=nullptr,AssignmentScore* assignment_score=nullptr,bool unified=false,bool split_baseline=false) {
     std::vector<Prepared> all;
     all.reserve(target.size()+baseline.size());
     for(const auto& row:target)all.emplace_back(row);
@@ -1344,9 +1355,11 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
     auto model=fit(a,b,weights,packed_weights,sigma,control);std::set<std::string> selected_keys;if(const auto* items=array(&selected))for(const auto& r:*items)selected_keys.insert(string(&r));std::set<std::size_t> indices;for(std::size_t i=0;i<a.size();++i)if(selected_keys.count(key(a[i].frame)))indices.insert(i);const auto proposed=positions(a,b,partition,indices,model.coefficients,sigma,tau/8);
     const bool operation=!a.empty()&&!b.empty()&&std::all_of(a.begin(),a.end(),[](const auto& r){return truthy(get(r.frame,"_exact_operation_population"));})&&std::all_of(b.begin(),b.end(),[](const auto& r){return truthy(get(r.frame,"_exact_operation_population"));});const bool aligned_operation=align_operations&&operation;Anchors operation_anchors=roots;for(const auto& boundary:partition.boundaries)operation_anchors[boundary.name]={boundary.target,boundary.baseline};
     if(operation&&!aligned_operation){const auto input_catalog=[](const auto& rows){std::map<std::string,std::set<double>> out;for(const auto& r:rows)if(const auto* input=get(r.frame,"_interaction_v2"))out[tuple_key(get(*input,"anchor"))].insert(std::nearbyint(value(r.frame,"_operation_offset_us")-value(*input,"offset_us")));return out;};const auto x=input_catalog(a),y=input_catalog(b);for(const auto& p:x){const auto it=y.find(p.first);if(p.second.size()==1&&it!=y.end()&&it->second.size()==1)operation_anchors["input:"+python_tuple(parse_json(p.first))]={*p.second.begin(),*it->second.begin()};}for(auto& r:a)r.shared_anchors=!operation_anchors.empty();for(auto& r:b)r.shared_anchors=!operation_anchors.empty();}
-    // Similarity is a preference, never a confidence admission gate. The
-    // existing .45 boundary only selects duration fallback when all scores are
-    // weak; even a zero-score candidate remains matchable.
+    // Use the detected callback in duration mode. Other detectors keep
+    // their matching window, with zero for an unavailable measurement.
+    const auto length=[](const V& frame) {
+        return value(frame,"_detected_duration_ms",value(frame,"function_cost"));
+    };
     constexpr double duration_fallback_below=.45;
     std::vector<I> durations(b.size());
     std::vector<BaselinePriority> priorities(b.size());
@@ -1474,11 +1487,6 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                         };
                         if(priorities[j]!=BaselinePriority::jank&&
                            !(first(a[i].frame,*tx)&&first(b[j].frame,*bx)))continue;
-                        // Duration-mode detection measures callbacks directly.
-                        // Radar and other modes retain their own matching windows.
-                        const auto length=[](const V& frame) {
-                            return value(frame,"_detected_duration_ms",value(frame,"function_cost"));
-                        };
                         const double x=length(a[i].frame),y=length(b[j].frame);
                         if(std::min(x,y)<=0.)continue;
                         duration_ratio=std::min(x,y)/std::max(x,y);
@@ -1526,7 +1534,6 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 v.components["progress_excess_us"]=progress_excess;
                 v.components["duration_similarity"]=duration_ratio;
             }
-            reached=6;
             v.components["identity_score"]=v.score;
             v.components["selection_tier"]=key_event_priority(a[i].frame,b[j].frame);
             v.components["duration_fallback"]=0.;
@@ -1534,23 +1541,52 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         for(std::size_t j=0;j<b.size();++j)if(const auto distance=event_relative_distance(a[i].frame,b[j].frame))
             row[j].components["event_relative_distance_us"]=*distance;
         for(std::size_t j=0;j<b.size();++j)if(row[j].valid) {
-            const auto position=event_position_cost(a[i].frame,b[j].frame,sigma,tau);
-            // Only break ties far from calibrated events. Never change the
-            // search radius, behavior score or reference status with this clock.
+            const auto position=event_position_cost(a[i].frame,b[j].frame,sigma,tau,aligned_operation);
+            const auto progress=aligned_operation&&!position?operation_progress_residual(a[i].frame,b[j].frame):std::nullopt;
+            if(split_baseline) {
+                const auto& x=a[i].frame;
+                const auto& y=b[j].frame;
+                const auto start=int_at(y,"_matching_trace_start_ns"),end=int_at(y,"_matching_trace_end_ns");
+                std::optional<double> shift;
+                if(position)shift=position->baseline_shift_us;
+                else if(progress)
+                    shift=value(x,"_operation_offset_us")/value(x,"_matching_operation_duration_us")*
+                        value(y,"_matching_operation_duration_us")-value(y,"_operation_offset_us");
+                if(start&&end&&shift) {
+                    const auto projected=*int_at(y,"_vnext_start_ns")+I(std::llround(*shift*1000.));
+                    if(projected<*start-I(event_jitter_us*1000.)||projected>=*end+I(event_jitter_us*1000.)) {
+                        row[j].valid=false;
+                        continue;
+                    }
+                    row[j].components["capture_offset_gap_us"]=std::abs(*shift);
+                }
+            }
+            // A measured drawing onset can locate callbacks even when the
+            // two operations have different amounts of idle time.
             if(aligned_operation&&(!position||position->anchor_distance.value_or(0.)>tau)) {
-                if(const auto phase=drawing_progress(a[i].frame,b[j].frame))
+                if(const auto phase=drawing_progress(a[i].frame,b[j].frame)) {
                     row[j].components["drawing_proximity"]=1.-std::abs(phase->target-phase->baseline);
+                    const double residual=phase->span*std::abs(phase->target-phase->baseline);
+                    const bool onset=phase->target==0.&&phase->baseline==0.&&
+                        get(a[i].frame,"_drawing_landmark")&&get(b[j].frame,"_drawing_landmark");
+                    if(!position&&residual<=event_jitter_us&&(onset||
+                       (int_at(a[i].frame,"_drawing_edge")==1&&int_at(b[j].frame,"_drawing_edge")==1)))
+                        row[j].components["local_position_residual_us"]=residual;
+                }
             }
             if(!position) {
-                if(aligned_operation)if(const auto residual=operation_progress_residual(a[i].frame,b[j].frame)) {
-                    const auto radius=std::max(100000.,2.*sigma);
-                    row[j].components["operation_progress_residual_us"]=*residual;
-                    row[j].components["position_outside_window"]=*residual>radius?1.:0.;
+                if(progress) {
+                    row[j].components["operation_progress_residual_us"]=*progress;
+                    row[j].components["position_outside_window"]=*progress>std::max(100000.,2.*sigma)?1.:0.;
                 }
                 continue;
             }
             row[j].components["event_position_cost"]=position->cost;
             if(aligned_operation) {
+                // Precise endpoint timing can admit a stretched interval.
+                // The measured progress still orders its interior candidates.
+                if(position->progress&&std::min(*position->left,*position->right)<=event_jitter_us)
+                    row[j].components["endpoint_gap_us"]=std::min(*position->left,*position->right);
                 row[j].components["reference_position_residual_us"]=position->residual;
                 row[j].components["reference_event_time_weight"]=position->time_weight;
                 if(position->anchor_distance) {
@@ -1717,12 +1753,66 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             v.score+=full_window_weight*support*(1.-v.score);
             v.components["identity_score"]=v.score;
         }
+        if(aligned_operation)for(std::size_t j=0;j<row.size();++j) {
+            auto& v=row[j];
+            if(!v.valid)continue;
+            const auto& x=a[i].frame;
+            const auto& y=b[j].frame;
+            const bool nearby=v.components.count("local_position_residual_us")||
+                v.components.count("endpoint_gap_us")||v.components.count("operation_offset_gap_us");
+            const auto event=v.components.find("reference_position_residual_us");
+            const auto progress=v.components.find("operation_progress_residual_us");
+            // A lone, distant event cannot support a weak correspondence
+            // just because the adaptive search radius grew to several seconds.
+            if(v.score<duration_fallback_below&&event!=v.components.end()&&
+               event->second>key_event_tolerance_us&&!nearby) {
+                v.valid=false;
+                continue;
+            }
+            // An idle stretch can shift either clock. Reject a sub-strong
+            // candidate only when BOTH measured positions disagree.
+            if(v.score<strong_frame_similarity&&progress!=v.components.end()&&progress->second>key_event_tolerance_us) {
+                const auto phase=drawing_progress(x,y);
+                if(phase&&phase->span*std::abs(phase->target-phase->baseline)>key_event_tolerance_us) {
+                    v.valid=false;
+                    continue;
+                }
+            }
+            if(v.score<weak_frame_similarity) {
+                const auto point=v.components.find("position");
+                bool located=point!=v.components.end()&&point->second>=strong_frame_similarity&&
+                    v.components.count("preceding_call_support");
+                if(event!=v.components.end())located=v.components.at("position_outside_window")==0.;
+                else if(progress!=v.components.end())located=progress->second<=key_event_tolerance_us;
+                if(!nearby&&!located) {
+                    v.valid=false;
+                    continue;
+                }
+                if(nearby)v.components["position_outside_window"]=0.;
+                v.components["weak_position_reference"]=1.;
+            }
+            const double tx=length(x),by=length(y);
+            if(std::min(tx,by)>0.) {
+                const double ratio=std::min(tx,by)/std::max(tx,by);
+                if(ratio<.025&&int_at(x,"_detection_state")==1) {
+                    const auto phase=drawing_progress(x,y);
+                    const bool aligned_draw=phase&&phase->span*std::abs(phase->target-phase->baseline)<=event_jitter_us;
+                    const bool aligned_event=event!=v.components.end()&&(nearby||event->second<=key_event_tolerance_us)&&
+                        (v.event_adjacent()||v.components.at("selection_tier")>=2.||has_paired_semantic_bracket(i,j));
+                    if(v.score<strong_frame_similarity||(!aligned_event&&!aligned_draw)) {
+                        v.valid=false;
+                        continue;
+                    }
+                }
+                v.components["duration_similarity"]=ratio;
+            }
+            reached=6;
+        }
         double best_score=0.;
         for(const auto& v:row)if(v.valid)best_score=std::max(best_score,v.score);
-        if(aligned_operation&&best_score==0.) {
-            // With no shared behavior, offer the nearest located candidate
-            // as a reference. Keep it out of behavior-backed comparisons.
-            for(const auto* locator:{"reference_position_residual_us","operation_progress_residual_us"}) {
+        if(aligned_operation&&best_score<weak_frame_similarity) {
+            // A tiny nonzero overlap does not establish callback identity.
+            for(const auto* locator:{"local_position_residual_us","reference_position_residual_us","operation_progress_residual_us"}) {
                 std::optional<double> nearest;
                 for(const auto& v:row)if(v.valid)if(const auto it=v.components.find(locator);it!=v.components.end())
                     nearest=nearest?std::min(*nearest,it->second):it->second;
@@ -1732,7 +1822,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 break;
             }
         }
-        if(aligned_operation&&event_priority&&best_score>0.) {
+        if(aligned_operation&&event_priority&&best_score>=weak_frame_similarity) {
             // Compare within the leading compatible scene/window preference.
             // A confirmed event or bracket keeps the existing behavior ranking.
             const Similarity* leader=nullptr;
@@ -2214,7 +2304,9 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 return text.rfind("行为身份 ",0)==0||text.rfind("时间参照 ",0)==0||
                     text.rfind("帧长相似度 ",0)==0||text.rfind("同档内按最长基线帧兜底",0)==0;
             }),explanation.end());
-            explanation.emplace_back("场景兼容时依次优先基线丢帧、有雷达的正常帧、普通帧，同档比较行为相似度（非准确率）");
+            if(v.components.count("weak_position_reference")||v.components.count("reference_near_behavior_candidates"))
+                explanation.emplace_back("行为证据弱或候选得分接近，按可核对的位置和帧长选择");
+            else explanation.emplace_back("场景兼容时依次优先基线丢帧、有雷达的正常帧、普通帧，同档比较行为相似度（非准确率）");
             if(aligned_operation) {
                 for(const auto& item:{std::make_pair("target_event_position",get(a[i].frame,"_operation_event_position")),
                                       std::make_pair("baseline_event_position",get(b[j].frame,"_operation_event_position"))})
@@ -2293,7 +2385,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                     rival=std::max(rival.value_or(0.),other.local_score());
                 if(rival&&local_score>*rival+near_behavior_margin)weak_ordinal=false;
             }
-            const bool eligible=!weak_ordinal&&!v.components.count("ordinal_reference")&&
+            const bool eligible=!weak_ordinal&&!v.components.count("ordinal_reference")&&!v.components.count("weak_position_reference")&&
                 !episode_reference&&!svd_reference&&!competition_reference&&!trajectory_reference&&
                 !located_ambiguity&&!truthy(get(a[i].frame,"_reference_only_population"))&&
                 v.components.at("scene_conflict")==0.&&!anchor_ambiguous&&
@@ -2424,11 +2516,11 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         match["baseline_priority"]=priority_name(priorities[j]);
         if(v.crosses_paired_event)match["selection_evidence"]["crosses_paired_event"]=true;
         std::get<A>(match["reasons"].data).emplace_back(
-            priorities[j]==BaselinePriority::jank?"基线丢帧（第一优先）":
-            priorities[j]==BaselinePriority::radar_normal?"基线有雷达点位且未达到丢帧条件（第二优先）":
+            priorities[j]==BaselinePriority::jank?"基线丢帧":
+            priorities[j]==BaselinePriority::radar_normal?"基线有雷达点位且未达到丢帧条件":
             priorities[j]==BaselinePriority::long_ordinary?
-                "基线较长普通帧（第三优先），相邻帧结束间隔 "+fixed(value(b[j].frame,"_long_end_interval_ns")/1e6,3)+" ms":
-            "基线普通帧（第四优先）");
+                "基线较长普通帧，相邻帧结束间隔 "+fixed(value(b[j].frame,"_long_end_interval_ns")/1e6,3)+" ms":
+            "基线普通帧");
         auto event_cost=audit_object_cost({"segment_basis","sequence_coverage","target","baseline"});
         event_cost.add(audit_object_cost({"coverage","truncated","prior_frame_count","event_token_count"}));
         event_cost.add(audit_object_cost({"coverage","truncated","prior_frame_count","event_token_count"}));
@@ -2698,14 +2790,19 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
     // A new, even unpaired, event ends the previous counting interval.
     auto upcoming=events.begin();
     int ordinal=0;
+    I segment=0;
     auto after_callback=rows.begin();
     for(auto current=rows.begin();current!=rows.end();++current) {
         auto& row=*current;
         const auto stamp=value(row,"_operation_offset_us");
         while(upcoming!=events.end()&&upcoming->stamp<=stamp) {
+            if(upcoming->pair>0&&!upcoming->ambiguous)++segment;
             ++upcoming;
             ordinal=0;
         }
+        // Count every trusted pair, including events outside either callback
+        // extent. Drawing cuts below deliberately use a narrower set.
+        row["_event_segment"]=segment;
         const bool trusted_bounds=!get(row,"_matching_operation_bounds_trusted")||truthy(get(row,"_matching_operation_bounds_trusted"));
         O position;
         const auto next=std::upper_bound(paired.begin(),paired.end(),stamp,[](double t,const auto* event){return t<event->stamp;});
@@ -3614,7 +3711,7 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
             fields.erase("_drawing_conflict");
             fields.erase("_drawing_pair");
             fields.erase("_drawing_edge");
-            fields.erase("_drawing_region");fields.erase("_event_segment");
+            fields.erase("_drawing_region");
             fields.erase("_drawing_clock");
             fields.erase("_drawing_landmark");fields.erase("_drawing_elapsed_us");
             fields.erase("_drawing_transition_us");
@@ -3701,13 +3798,6 @@ void align_operation_events(A& target,A& baseline,const ControlView& control,Dra
         const auto left=change(target,x),right=change(baseline,y);
         if(left&&right&&(*left||*right)&&(!*left||!*right||*left==*right))
             bounds.insert(next,{x,y,e.kind=="click"});
-    }
-    for(int side=0;side<2&&!anchors[side].empty();++side) {
-        auto next=anchors[side].begin();
-        for(auto& frame:side?baseline:target) {
-            while(next!=anchors[side].end()&&*next<=value(frame,"_operation_offset_us"))++next;
-            frame["_event_segment"]=I(next-anchors[side].begin());
-        }
     }
     // A short window can still show its callbacks without claiming a phase match.
     const bool short_window=bounds.size()==1&&std::max(ta-start_a,tb-start_b)<1000000;
@@ -4327,7 +4417,8 @@ V match_thread_populations(A target,A baseline,std::array<A,2> display_only,Publ
     const ControlView& control,AuditBudget& budget,bool longer,bool events,bool radar,const std::set<std::string>& occupied,A& stages,A& joined,bool unified) {
     const auto nt=target.size(),nb=baseline.size();
     const auto single_capture=[](const A& rows){return rows.empty()||std::all_of(rows.begin(),rows.end(),[&](const auto& row){return int_at(row,"_matching_source_index")==int_at(rows.front(),"_matching_source_index");});};
-    const bool single_capture_pair=single_capture(target)&&single_capture(baseline);
+    const bool split_baseline=!single_capture(baseline);
+    const bool single_capture_pair=single_capture(target)&&!split_baseline;
     auto targets=logical_threads(std::move(target)),baselines=logical_threads(std::move(baseline));
     const auto extra_target=logical_threads(std::move(display_only[0]));
     const auto extra_baseline=logical_threads(std::move(display_only[1]));
@@ -4396,7 +4487,7 @@ V match_thread_populations(A target,A baseline,std::array<A,2> display_only,Publ
             }
             AuditBudget trial_budget;AssignmentScore score{};
             auto trial=match_frame_population_impl(target_sequence.second,baseline_sequence.second,
-                requested,history,control,trial_budget,longer,events,true,radar,&assigned,&score,unified);
+                requested,history,control,trial_budget,longer,events,true,radar,&assigned,&score,unified,split_baseline);
             const auto& t=target_sequence.second.front();const auto& b=baseline_sequence.second.front();
             const auto process=str(t,"process_name"),other=str(b,"process_name");
             // Equivalent main-thread application identities have equal standing,
@@ -4413,6 +4504,9 @@ V match_thread_populations(A target,A baseline,std::array<A,2> display_only,Publ
                 distance+=std::abs(value(target_sequence.second.at(ti),"_operation_offset_us")-
                     value(baseline_sequence.second.at(bi),"_operation_offset_us"));
             }
+            // Duration orders callbacks within a lane, not the identity of
+            // otherwise equivalent logical threads.
+            score[aligned_duration_rank]=0.;
             const GroupRank rank{process_rank,trial.at("matches").items().empty()?0:role_rank,score,I(baseline_sequence.second.size()),-distance};
             // Preserve sequence rank, then native frame rank within each occurrence.
             if(repeated)for(const auto& detail:*array(get(trial,"candidates"))) {
@@ -7153,7 +7247,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         {"compatible_thread_sequence_unavailable",peer_name+"同次操作中没有兼容的线程序列"},
         {"no_comparable_drawing",peer_name+"绘制区间均与"+own_name+"行为不符"},
         {"drawing_region_mismatch",peer_name+"可比帧均位于绘制间断的另一侧"},
-        {"event_position_mismatch","同一事件区间内没有动效进度或相对事件时间相符的可用"+peer_name+"帧"},
+        {"event_position_mismatch","同一事件区间内没有满足位置、采集覆盖和帧长约束的可用"+peer_name+"帧"},
         {"event_segment_mismatch",peer_name+"可比帧均不在"+own_name+"帧对应的关键事件区间内"},
         {"baseline_state_unavailable","对应阶段内的"+peer_name+"帧检测状态均不可用"},
         {"baseline_candidates_occupied",reverse?"目标丢帧已参与统一配对，且没有可分配的目标正常帧":"符合条件的基线帧已全部分配给其他目标帧，不能重复使用"},
