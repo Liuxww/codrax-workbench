@@ -15,6 +15,8 @@
 #include "frame_image_evidence.h"
 #include "unit_oh_frame_diagnosis.h"
 #include "function_load_identity.h"
+#include "art_load.h"
+#include "unit_frame_mechanism_tags.h"
 #include "running_api_family.h"
 #include "hitrace_name.h"
 #include "oh_trace_semantics.h"
@@ -1015,8 +1017,11 @@ std::string execution_point(std::string_view raw) {
 // One identity per name code, reused across all invocations and scheduler cuts.
 struct LoadIdentity {
     std::string key,family,title,component;
+    ArtLoad art;
     bool shader_step=false;
-    explicit LoadIdentity(const std::string& raw):key(analysis::function_load_key(raw)) {
+    LoadIdentity(const std::string& raw,bool android):key(analysis::function_load_key(raw)) {
+        if(android)art=art_load(raw);
+        if(art.family)return;
         if((key=="lcom"||key=="lx")&&raw.find('/')!=raw.npos) {family=title=key;return;}
         // A descriptor ends in ';'. Paths like Load/Item101 are numeric variants.
         if(raw.size()>2&&raw.front()=='L'&&raw.back()==';'&&raw.find('/')!=raw.npos){key=raw;return;}
@@ -1043,7 +1048,7 @@ struct LoadIdentity {
 // separate rank. The rest form one signed residual, never a second parent.
 void rank_load_members(Value& row,const Value& target,const Value& baseline,I threshold,bool paired) {
     const auto family=row.at("load_family").text();
-    if(family=="shader_compile"||family=="shader_cache_cpu") {
+    if(family=="shader_compile"||family=="shader_cache_cpu"||family.rfind("art_",0)==0) {
         row["load_label"]=row.at("family_title");
         return;
     }
@@ -1113,7 +1118,7 @@ struct LoadBalance {
 
 // All cuts come from the authorized call columns. Prefix differences preserve
 // the same rounding as the frame integration even for very short invocations.
-void execution_detail(const facts::Store& store,const Participant& p,const std::string& role,
+void execution_detail(const facts::Store& store,const Participant& p,const std::string& role,bool android,
         const FunctionCompute& work,I expected,I threshold,Array& functions,Amounts& stages,
         Amounts& unexpanded_load,const ControlView& control,LoadBalance& balance) {
     const auto& ev=p.evidence;
@@ -1176,7 +1181,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 const I owner=*active.rbegin();
                 const auto id=index(owner);
                 const auto& fn=source.at(id);
-                const auto& identity=identities.try_emplace(ev.calls.data[9*owner+6],fn.name()).first->second;
+                const auto& identity=identities.try_emplace(ev.calls.data[9*owner+6],fn.name(),android).first->second;
                 const FrameWorkTag* tag=nullptr;
                 // Cache/driver steps are shader work only inside a shader scope.
                 // Keep the actual leaf's call index, exclusive time and source.
@@ -1190,6 +1195,8 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                     }
                     if(!identity.shader_step||specific!=p.invocation.end())break;
                 }
+                const bool art=identity.art.family&&identity.art.matches(fn,source);
+                if(art||(tag&&tag->id=="art_app_image_update_cpu"))tag=nullptr;
                 // The work kernel excludes frame and transport wrappers (kind 2).
                 // Preserve their paths for paired comparisons and named specialties.
                 const bool wrapper=!tag&&ev.calls.data[9*owner+7]==2;
@@ -1210,7 +1217,9 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 if(tag)stage=tag->id;
                 stages[stage]+=us;
                 std::string family,title,member=fn.name(),label;
-                if(!tag&&!wrapper) {
+                if(art&&!wrapper) {
+                    family=identity.art.family;title=identity.art.title;
+                } else if(!tag&&!wrapper) {
                     family=identity.family;title=identity.title;
                 } else if(tag) {
                     const auto& id=tag->id;
@@ -1249,7 +1258,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                     else {
                         g.ranges.emplace_back(Array{cursor/1000,cut.stamp/1000});
                         g.call_indices.emplace_back(id);
-                        if(!family.empty()&&family!="lcom"&&family!="lx")g.member_names.emplace_back(member);
+                        if(!family.empty()&&!art&&family!="lcom"&&family!="lx")g.member_names.emplace_back(member);
                     }
                 }
                 g.wrapper=wrapper;
@@ -1342,7 +1351,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
 // Build the same call view as a frame participant, bounded by this worker's
 // exclusive Running. Disconnected fragments keep the original call identity.
 Array worker_functions(const facts::Store& store,I tid,const std::vector<Span>& running,
-        const FunctionCompute& work,I load,I threshold,bool harmony,bool rs,const ControlView& control,LoadBalance& balance) {
+        const FunctionCompute& work,I load,I threshold,std::string_view platform,bool rs,const ControlView& control,LoadBalance& balance) {
     const auto& source=store.function_rows(tid);
     if(!load)return {};
     if(source.empty()) {
@@ -1374,12 +1383,13 @@ Array worker_functions(const facts::Store& store,I tid,const std::vector<Span>& 
     const auto* name=store.thread_name(tid);
     const bool render=name&&(*name=="RenderThread"||name->find("RSUniRender")==0);
     const Value absent;
+    const bool harmony=harmony_frame_platform(platform);
     Participant p(tid,ev,absent,harmony,render,rs);
     p.running=std::move(spans);
     p.resolve(harmony,render,rs,absent,store);
     Array functions;
     Amounts stages,unexpanded;
-    execution_detail(store,p,"blocker",work,load,threshold,functions,stages,unexpanded,control,balance);
+    execution_detail(store,p,"blocker",android_frame_platform(platform),work,load,threshold,functions,stages,unexpanded,control,balance);
     return functions;
 }
 
@@ -1779,7 +1789,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             get(supply,"cluster_saved_ns").integer()/1000,clusters,occupants,book.trace_ranges,&processors);
         LoadBalance balance;
         const I total=book.groups["load"][role]-initial;
-        execution_detail(store,p,role,work,total,threshold,functions,stages,unexpanded_load,control,balance);
+        execution_detail(store,p,role,android_frame_platform(platform),work,total,threshold,functions,stages,unexpanded_load,control,balance);
         // A renderer may run beyond its handoff. Only the clipped sweep
         // measures coverage there, just as for a worker on a wake path.
         const auto& ev=p.evidence;
@@ -1869,7 +1879,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         if(running.empty())return {};
         FunctionCompute work(0);
         const auto supply=split_running(domains,control,running,tid,"load",parts,parts,unscaled,book.trace_ranges,work);
-        auto functions=worker_functions(store,tid,running,work,parts.at("load"),threshold,harmony,rs,control,balance);
+        auto functions=worker_functions(store,tid,running,work,parts.at("load"),threshold,platform,rs,control,balance);
         const auto cluster=parts.extract("cluster");
         if(!cluster||!cluster.mapped())return functions;
         if(!constraints||store.next_info.rows(tid).empty()) {

@@ -15,6 +15,7 @@
 #include "unit_window_submission.h"
 #include "unit_jank_features.h"
 #include "function_load_identity.h"
+#include "art_load.h"
 #include "trace_source_metadata.h"
 #include "analysis_dependencies.h"
 #include "analysis_core.h"
@@ -1463,7 +1464,12 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
     }
     std::sort(edges.begin(),edges.end(),[](const auto& a,const auto& b){return a.stamp<b.stamp;});
     std::set<std::pair<I,std::size_t>> active;
-    struct Slice {std::array<I,5> state{};std::array<std::vector<Span>,5> spans;I first=0,last=0;};
+    struct Slice {
+        std::array<I,5> state{};
+        std::array<std::vector<Span>,5> spans;
+        I first=0,last=0,art_running=0;
+        ArtLoad art;
+    };
     std::map<std::string,Slice> slices;
     auto state=std::upper_bound(states.begin(),states.end(),start,[](I stamp,const auto& value){return stamp<value.end();});
     I previous=start;
@@ -1476,7 +1482,12 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
                 const auto lo=std::max(previous,s->start()),hi=std::min(edge.stamp,s->end());
                 if(s->kind<1||s->kind>4||lo>=hi)continue;
                 auto& slice=slices[call.name()];
-                if(slice.last==0)slice.first=lo;
+                if(slice.last==0) {
+                    slice.first=lo;
+                    if(aosp_scope)slice.art=art_load(call.name());
+                }
+                if(slice.art.family&&s->kind==1&&slice.art.matches(call,calls))
+                    slice.art_running+=hi-lo;
                 slice.state[std::size_t(s->kind)]+=hi-lo;slice.last=hi;
         if(exact_work) {
                     auto& spans=slice.spans[std::size_t(s->kind)];
@@ -1491,6 +1502,7 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
     }
     Array details;
     I art_class_running=0,art_pause=0;
+    Object art_running;
     Array callbacks;
     for(const auto& call:calls) {
         if(call.start()>=end)break;
@@ -1503,14 +1515,16 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
             art_pause+=std::min(end,call.end())-call.start();
     }
     for(const auto& [name,slice]:slices) {
-        const bool class_descriptor=aosp_scope&&!name.empty()&&name.front()=='L'&&
-            name.back()==';'&&name.find('/')!=std::string::npos;
-        if(class_descriptor)
-            art_class_running+=slice.state[1];
+        if(slice.art_running) {
+            auto& total=art_running[slice.art.family];
+            total=total.integer()+slice.art_running;
+            if(slice.art.descriptor)art_class_running+=slice.art_running;
+        }
         details.emplace_back(Object{{"name",name},{"running_ns",slice.state[1]},
             {"runnable_ns",slice.state[2]},{"sleep_ns",slice.state[3]},{"blocked_ns",slice.state[4]},
             {"start_ns",slice.first},{"end_ns",slice.last}});
-        if(trace_waits&&class_descriptor)details.back()["art_class_descriptor"]=true;
+        if(trace_waits&&slice.art.descriptor&&slice.art_running==slice.state[1])
+            details.back()["art_class_descriptor"]=true;
         if(exact_work) {
             constexpr std::array<const char*,4> names{"running_ns","runnable_ns","sleep_ns","blocked_ns"};
             Object intervals;
@@ -1533,7 +1547,7 @@ static Value operation_window_evidence(const facts::Store& store,I tid,I start,I
     result["operation_callback_observations"]=std::move(callbacks);
     if(aosp_scope)
         result["operation_art_observations"]=Object{{"class_descriptor_exclusive_running_ns",art_class_running},
-            {"full_suspend_check_ns",art_pause}};
+            {"mechanism_exclusive_running_ns",std::move(art_running)},{"full_suspend_check_ns",art_pause}};
     if(trace_waits) {
         Array waits;
         const auto& wakes=store.wake_rows(tid);

@@ -58,6 +58,11 @@ def test_production_unit_appends_stage_and_report_uses_saved_decision(tmp_path, 
     data = request(tmp_path)
     path = Path(data['input_assets'][0]['path'])
     text = path.read_text(encoding='utf8')
+    # Anchor the measured frame to a closed predecessor in this capture.
+    text = text.replace('com.demo.app-10 ( 10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42',
+        'com.demo.app-10 ( 10) [000] .... 1.000100000: print: B|10|Choreographer#doFrame 41\n'
+        'com.demo.app-10 ( 10) [000] .... 1.000900000: print: E\n'
+        'com.demo.app-10 ( 10) [000] .... 1.001000000: print: B|10|Choreographer#doFrame 42')
     text = text.replace('com.demo.app-10 ( 10) [000] .... 1.101000000: print: E',
         'com.demo.app-10 ( 10) [000] .... 1.010000000: print: B|10|'+name+'\n'
         'com.demo.app-10 ( 10) [000] .... 1.030000000: print: E\n'

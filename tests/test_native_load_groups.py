@@ -29,8 +29,8 @@ def projected(result):
 
 
 @pytest.mark.parametrize('platform,names,title', [
-    ('guest', ['Lcom/app/A;', 'lcom/app/B;', 'LCom/app/C;'], 'lcom'),
-    ('aosp', ['LX/a;', 'lx/b;', 'Lx/c;'], 'lx'),
+    ('guest', ['Lcom/app/A;', 'lcom/app/B;', 'LCom/app/C;'], '类加载与链接'),
+    ('aosp', ['LX/a;', 'lx/b;', 'Lx/c;'], '类加载与链接'),
     ('guest', ['Load/Item101', 'Load/Item102', 'Load/Item103'], 'Load/Item'),
     ('aosp', ['MediaCodec::configure', 'OMXNodeInstance::emptyBuffer', 'CCodec::queue'], '音视频编解码'),
     ('guest', ['glDrawArrays', 'glDrawElements', 'vkQueueSubmit2'], '图形接口'),
@@ -56,7 +56,7 @@ def test_small_calls_enter_once_before_ranking(tmp_path, platform, names, title)
     single, paired = projected(result)
     assert single['高负载·' + title] == 9000
     assert paired['高负载·' + title + '负载增加'] == 6000
-    if title in ('lcom', 'lx'):
+    if title == '类加载与链接':
         assert {m['name'] for m in row['load_members']} == set(names)
 
 
@@ -71,7 +71,7 @@ def worker_frame(platform, names, ms, duration, state='S'):
 
 
 @pytest.mark.parametrize('platform,names,title', [
-    ('guest', ['Lcom/a;', 'lcom/b;', 'LCom/c;'], 'lcom'),
+    ('guest', ['Lcom/a;', 'lcom/b;', 'LCom/c;'], '类加载与链接'),
     ('aosp', ['doDecode', 'SkCodec::getPixels', 'OH_ImageDecoder_DecodeToPixelmap'], '图片解码'),
     ('harmony', ['H:OH_AudioRenderer_Start', 'H:OH_AudioCapturer_Read',
                  'H:OH_AudioStreamBuilder_Create'], '音频处理'),
@@ -109,10 +109,10 @@ def test_worker_sparse_load_and_named_work_rank_separately(tmp_path):
     delta = finding['frame_attribution_difference']
     operands = issue_operands(finding['frame_attribution'], {}, delta)
     wait = {o['key'][-1]: o for o in operands if o['key'][0] == 'sleep'}
-    assert set(wait) == {'lcom', 'unknown_cpu_execution'}
-    assert wait['lcom']['title'].endswith('被Worker阻塞，lcom高负载')
+    assert set(wait) == {'art_class_definition', 'unknown_cpu_execution'}
+    assert wait['art_class_definition']['title'].endswith('被Worker阻塞，类加载与链接高负载')
     assert wait['unknown_cpu_execution']['title'].endswith('未知CPU执行耗时(函数覆盖不足)')
-    assert (wait['lcom']['target_us'], wait['lcom']['baseline_us']) == (8000, 1000)
+    assert (wait['art_class_definition']['target_us'], wait['art_class_definition']['baseline_us']) == (8000, 1000)
     assert sum(o['target_us'] - o['baseline_us'] for o in wait.values()) == 40000
     heads = adapt(result)['frame']['items'][0]['ledger_heads']
     assert {k[-1] for k in heads['difference_keys'] if k[0] == 'sleep'} == set(wait)
@@ -121,7 +121,7 @@ def test_worker_sparse_load_and_named_work_rank_separately(tmp_path):
         shown = [(k, v) for k, v in panel.items() if '被Worker阻塞' in k]
         assert len(shown) == 2
         assert '未知CPU执行耗时(函数覆盖不足)' in shown[0][0] and shown[0][1] == unknown
-        assert 'lcom' in shown[1][0] and shown[1][1] == named
+        assert '类加载与链接' in shown[1][0] and shown[1][1] == named
 
 
 @pytest.mark.parametrize('us', [3999, 4000])
@@ -136,8 +136,8 @@ def test_worker_uses_frame_threshold_and_strict_sparse_boundary(tmp_path, us):
     assert ('root_cause_id' in rest) == (us < 4000)
     single, paired = projected(result)
     # The single frame is 80 ms, the positive difference only 40 ms.
-    assert [v for k, v in single.items() if '被Worker阻塞，lcom' in k] == ([4000] if us == 4000 else [])
-    assert [v for k, v in paired.items() if '被Worker阻塞，lcom' in k] == [us]
+    assert [v for k, v in single.items() if '被Worker阻塞，类加载与链接' in k] == ([4000] if us == 4000 else [])
+    assert [v for k, v in paired.items() if '被Worker阻塞，类加载与链接' in k] == [us]
     assert [v for k, v in single.items() if '被Worker阻塞，未知CPU' in k] == ([4001] if us < 4000 else [])
 
 
@@ -153,7 +153,8 @@ def test_worker_unknown_threshold_with_another_load(tmp_path, platform, unknown_
     heads = adapt(result)['frame']['items'][0]['ledger_heads']
     for key in ('single_keys', 'qualified_keys'):
         wait = {k[-1] for k in heads[key] if k[0] == 'sleep'}
-        assert wait == ({'lcom', 'unknown_cpu_execution'} if unknown_us == 16000 else {'lcom'})
+        family = 'lcom' if platform == 'harmony' else 'art_class_definition'
+        assert wait == ({family, 'unknown_cpu_execution'} if unknown_us == 16000 else {family})
     single, _ = projected(result)
     assert [v for k, v in single.items() if '被Worker阻塞，未知CPU' in k] == ([16000] if unknown_us == 16000 else [])
 
@@ -169,7 +170,7 @@ def test_worker_zero_net_does_not_hide_regression(tmp_path):
     assert sorted(c['delta_us'] for c in row['function_changes']) == [-10000, 10000]
     paired = projected(result)[1]
     assert any(title.endswith('被Worker阻塞，Shader编译负载增加') and us == 10000 for title, us in paired.items())
-    assert not any('lcom' in title for title in paired)
+    assert not any('类加载与链接' in title for title in paired)
 
 
 def test_worker_comparison_uses_full_baseline_before_ranking(tmp_path):
@@ -187,8 +188,8 @@ def test_worker_comparison_uses_full_baseline_before_ranking(tmp_path):
     assert worker['function_changes'][0]['delta_us'] == worker['impact_us'] == 11000
     for side, ms in [('baseline', 1.0), ('target', 12.0)]:
         first = worker[side + '_other_functions'][0]
-        assert (first['function_name'], first['running_time']) == ('lcom', ms)
-    assert any('被Worker阻塞，lcom' in name and us == 11000 for name, us in projected(result)[1].items())
+        assert (first['function_name'], first['running_time']) == ('类加载与链接', ms)
+    assert any('被Worker阻塞，类加载与链接' in name and us == 11000 for name, us in projected(result)[1].items())
 
 
 def test_worker_clips_disjoint_running_and_keeps_one_source_call(tmp_path):
@@ -201,12 +202,12 @@ def test_worker_clips_disjoint_running_and_keeps_one_source_call(tmp_path):
     _, f = pair(tmp_path, target, worker_frame('aosp', [], 1, .04))
     row, = f['frame_attribution']['wait_rows']['sleep']
     groups = {r['specialty']: r for r in row['functions']}
-    assert set(groups) == {'shader_compile', 'lcom'}
-    group, inner = groups['shader_compile'], groups['lcom']
+    assert set(groups) == {'shader_compile', 'art_class_definition'}
+    group, inner = groups['shader_compile'], groups['art_class_definition']
     assert group['calls'] == group['clipped_calls'] == 1
     assert group['execution_windows_us'] == [[1005000, 1006000], [1014000, 1015000], [1020000, 1030000]]
     assert len(set(group['execution_call_indices'])) == 1
-    assert inner['name'] == 'lcom' and inner['execution_windows_us'] == [[1006000, 1014000]]
+    assert inner['name'] == 'art_class_definition' and inner['execution_windows_us'] == [[1006000, 1014000]]
     assert group['load_us'] == 12000 and inner['load_us'] == 8000
     assert group['load_us'] + inner['load_us'] == row['impact_us'] == 20000
     delta, = f['frame_attribution_difference']['wait_rows']['sleep']

@@ -71,9 +71,9 @@ def test_network_selects_representative_by_cause_and_signed_increase(tmp_path):
     assert change['worker_key'] == row['worker_key']
     assert change['impact_us'] == 12000
     single, paired = projected(result)
-    assert single['同步等待·主线程被网络线程（TTNet-Fg-W）阻塞，lcom高负载'] == 19000
-    assert any('被网络线程（OkHttp）阻塞，lcom负载增加' in n and t == 9000 for n,t in paired.items())
-    fn, = [o for o in issue_operands(ledger, {}, diff) if o['key'][-1]=='lcom']
+    assert single['同步等待·主线程被网络线程（TTNet-Fg-W）阻塞，类加载与链接高负载'] == 19000
+    assert any('被网络线程（OkHttp）阻塞，类加载与链接负载增加' in n and t == 9000 for n,t in paired.items())
+    fn, = [o for o in issue_operands(ledger, {}, diff) if o['key'][-1]=='art_class_definition']
     assert '主线程被网络线程（OkHttp）' in fn['title']
     assert fn['key'][-3] == row['worker_key']
 
@@ -101,7 +101,7 @@ def test_unrelated_workers_stay_separate(tmp_path,a,b,pid):
     assert [r['impact_us'] for r in ledger['wait_rows']['sleep']] == [8000,8000]
     assert all('members' not in r for r in ledger['wait_rows']['sleep'])
     operands = issue_operands(ledger, {}, {'status': 'new_frame'})
-    assert sorted(x['target_us'] for x in operands if x['key'][-1] == 'lcom') == [6000, 6000]
+    assert sorted(x['target_us'] for x in operands if x['key'][-1] == 'art_class_definition') == [6000, 6000]
 
 
 def test_choose_member_for_each_function_and_remainder(tmp_path):
@@ -115,9 +115,9 @@ def test_choose_member_for_each_function_and_remainder(tmp_path):
     change, = diff['wait_rows']['sleep']
     assert change['function_changes'][0]['representative_basis'] == 'target'
     for panel in projected(result):
-        assert any('网络线程（OkHttp）阻塞，lcom' in title for title in panel)
+        assert any('网络线程（OkHttp）阻塞，类加载与链接' in title for title in panel)
         assert any('网络线程（TTNet-Fg-W）阻塞，未知CPU' in title for title in panel)
-    fn, = [o for o in issue_operands(ledger, {}, diff) if o['key'][-1] == 'lcom']
+    fn, = [o for o in issue_operands(ledger, {}, diff) if o['key'][-1] == 'art_class_definition']
     assert '网络线程（OkHttp）' in fn['title']
 
 
@@ -129,8 +129,8 @@ def test_singleton_keeps_name_when_baseline_is_grouped(tmp_path):
     change, = diff['wait_rows']['sleep']
     assert change['impact_us'] == 14000 and len(change['baseline_members']) == 2
     single, paired = projected(result)
-    assert any('被image-loader-5阻塞，lcom' in title for title in single)
-    assert any('被图片处理线程（image-loader-5）阻塞，lcom' in title for title in paired)
+    assert any('被image-loader-5阻塞，类加载与链接' in title for title in single)
+    assert any('被图片处理线程（image-loader-5）阻塞，类加载与链接' in title for title in paired)
 
 
 def test_grouped_graphics_uses_distinct_members_for_parts(tmp_path):

@@ -904,7 +904,11 @@ def test_linked_markers_charge_only_owned_work(tmp_path, platform, with_child):
     if with_child:
         assert next(r for r in ledger["functions"] if r["name"] == "ChildTask")["load_us"] == 3000
     assert groups["json_parse"]["load_us"] == groups["jit_compile"]["load_us"] == 10000
-    assert ("harmony_animation" if platform == "harmony" else "art_app_image_update_cpu") in groups
+    if platform == "harmony":
+        assert "harmony_animation" in groups
+    else:
+        assert groups["art_app_image"]["load_us"] == 4000
+        assert groups["art_app_image"]["trace_points_us"] == {"AppImage:Updating": 4000}
     assert sum(ledger["totals_us"].values()) == ledger["duration_us"]
     change = next(r for r in frame["frame_attribution_difference"]["function_changes"] if r.get("specialty") == root)
     assert change["target_condition_evidence"] == groups[root]["condition_evidence"]

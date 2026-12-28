@@ -52,7 +52,8 @@ def test_pooled_worker_preview_preserves_member_stacks_and_wake_anchors(tmp_path
             assert 2 <= len(events) <= 80
             parent, = [e for e in events if e['name'] == 'dispatch']
             leaves = [e for e in events if e['name'] == 'Lcom/app/Request;']
-            indices = {i for fn in worker['functions'] if fn['name'] == 'lcom'
+            family = 'lcom' if platform == 'harmony' else 'art_class_definition'
+            indices = {i for fn in worker['functions'] if fn['name'] == family
                        for i in fn['execution_call_indices']}
             assert leaves and {e['source_call_index'] for e in leaves} <= indices
             assert all(e['parent_event_id'] == parent['id'] and e['source_id'] == frame['source_id']
@@ -122,7 +123,8 @@ def test_pool_groups_before_function_ranking(tmp_path, platform, prefix, group, 
     assert {m['thread_id']: m['impact_us'] for m in work['member_contributions']} == {200: 3000, 201: 3000}
     assert [(m['thread_id'], m['impact_us']) for m in work['baseline_member_contributions']] == [(200, 1000)]
     for panel, expected in zip(projected(result), (6000, 5000)):
-        assert any(group in name and 'lcom' in name and us == expected for name, us in panel.items())
+        label = 'lcom' if platform == 'harmony' else '类加载与链接'
+        assert any(group in name and label in name and us == expected for name, us in panel.items())
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
@@ -209,10 +211,12 @@ def test_same_name_workers_compared_by_total(tmp_path, platform, state, entry, n
     work, = change['function_changes']
     assert work['delta_us'] == (sum(target) - sum(baseline)) * 1000
     single, paired = projected(result)
-    assert [us for title, us in single.items() if 'lcom' in title] == [sum(target) * 1000]
-    assert [us for title, us in paired.items() if 'lcom' in title] == [work['delta_us']]
+    label = 'lcom' if platform == 'harmony' else '类加载与链接'
+    assert [us for title, us in single.items() if label in title] == [sum(target) * 1000]
+    assert [us for title, us in paired.items() if label in title] == [work['delta_us']]
     operands = issue_operands(ledger, {}, {'status': 'new_frame'})
-    assert [o['target_us'] for o in operands if o['key'][-1] == 'lcom'] == [sum(target) * 1000]
+    family = 'lcom' if platform == 'harmony' else 'art_class_definition'
+    assert [o['target_us'] for o in operands if o['key'][-1] == family] == [sum(target) * 1000]
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
@@ -236,7 +240,9 @@ def test_same_name_workers_pool_only_matching_functions(tmp_path, platform, firs
         return sorted((m['thread_id'], m['thread_name'], m['incarnation'], m['impact_us']) for m in node[field])
 
     single, paired = row['functions'], change['function_changes']
-    if second == 'lcom':
+    if second == 'lcom' and platform != 'harmony':
+        second = 'art_class_definition'
+    if second != 'glDrawElements':
         assert sorted((m['thread_id'], f['name'], f['load_us'])
                       for m in row['members'] for f in m['functions']) == [
             (200, first, 9000), (200, second, 3000), (202, second, 3000)]
@@ -245,7 +251,7 @@ def test_same_name_workers_pool_only_matching_functions(tmp_path, platform, firs
         (change, paired, 'member_contributions', 9000, 3000),
         (change, paired, 'baseline_member_contributions', 2000, 1000),
     ]:
-        if second != 'lcom':
+        if second == 'glDrawElements':
             family, = functions
             assert shares(family, field) == [(200, 'Queue', 1, x + y), (202, 'Queue', 1, y)]
             functions = family['load_parts']
@@ -254,16 +260,17 @@ def test_same_name_workers_pool_only_matching_functions(tmp_path, platform, firs
             second: [(200, 'Queue', 1, y), (202, 'Queue', 1, y)]}
         assert shares(parent['load_remainders']['blocker'], field) == [
             (200, 'Queue', 1, 2000), (202, 'Queue', 1, 1000)]
-    if second != 'lcom':
+    if second == 'glDrawElements':
         single, paired = single[0]['load_parts'], paired[0]['load_parts']
     assert sorted((f['name'], f['calls'], f['load_us']) for f in single) == [
         (first, 1, 9000), (second, 2, 6000)]
     assert sorted((f['name'], f['target_us'], f['baseline_us'], f['delta_us']) for f in paired) == [
         (first, 9000, 2000, 7000), (second, 6000, 2000, 4000)]
+    second_label = '类加载与链接' if second == 'art_class_definition' else second
     for panel, expected in zip(projected(result), ([9000, 6000], [7000, 4000])):
         assert [us for title, us in panel.items() if 'Queue' in title] == expected
         assert all(any(fn in title and us == value for title, us in panel.items())
-                   for fn, value in zip((first, second), expected))
+                   for fn, value in zip((first, second_label), expected))
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
