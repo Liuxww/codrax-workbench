@@ -40,6 +40,7 @@ def _analysis_fingerprint(manifest,backend):
             baseline_jank_analysis='shared-single-frame-supplements-and-card/1',
             matched_normal_analysis='shared-single-frame-supplements/1',
             function_load_grouping='ignore-numeric-values/1',
+            frame_load_points='exclusive-calls-by-family/2',
             function_load_measurement='equivalent-exclusive-running/1',
             frame_detail_demand='target-frame-demand/2',
             frame_event_ordinal='paired-callback-300ms-12-frames/1',

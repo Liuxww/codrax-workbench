@@ -3243,6 +3243,24 @@ function durationRange(bounds){
     const fn=cause?.traceBinding?.fn||cause?.traceBinding?.workerFn;
     function loadMembers(items,side){
       if(!items?.length)return '';
+      const calls=items.flatMap(m=>(m.call_details||[]).map(([start,tid,running,load])=>{
+        const name=m.name;
+        const size=name.match(/(?:^|[^\w])([1-9]\d*)\s*[xX×]\s*([1-9]\d*)(?!\w)/);
+        return {start,tid,running,load,name,point:m.label,size:size?size[1]+' × '+size[2]:''};
+      }));
+      if(calls.length){
+        calls.sort((a,b)=>a.start-b.start);
+        const sizes=calls.some(c=>c.size);
+        return '<div class="root-cause-evidence-title">'+esc(side)+'逐次调用（'+calls.length+' 次）</div>'+
+          '<div class="table-wrap" style="max-height:20rem;overflow:auto"><table class="horizontal-evidence-table">'+
+          '<thead><tr><th>序号</th><th>接口及原始点位</th>'+(sizes?'<th>尺寸（宽 × 高）</th>':'')+
+          '<th>线程 ID</th><th>排他 Running (ms)</th><th>等效负载 (ms)</th></tr></thead><tbody>'+
+          calls.map((c,i)=>'<tr><td>'+(i+1)+'</td><td>'+
+            (c.point&&c.point!==c.name?esc(c.point)+'<br><span class="muted">'+esc(c.name)+'</span>':esc(c.name))+
+            '</td>'+(sizes?'<td>'+(c.size||'—')+'</td>':'')+
+            '<td>'+esc(c.tid)+'</td><td>'+(c.running/1000).toFixed(3)+'</td><td>'+(c.load/1000).toFixed(3)+'</td></tr>').join('')+
+          '</tbody></table></div>';
+      }
       const rows=[...items].sort((a,b)=>b.load_us-a.load_us).map(m=>
         '<tr><td>'+esc(m.name)+'</td><td>'+m.calls+'</td><td>'+(m.running_us/1000).toFixed(3)+
         '</td><td>'+(m.load_us/1000).toFixed(3)+'</td></tr>');
@@ -3263,7 +3281,8 @@ function durationRange(bounds){
         loadMembers(group.baseline_load_members,peer+'帧 '+label);
     }).join('')||'';
     const groups=loadMembers(fn?.load_members,'')+loadMembers(fn?.target_load_members,own+'帧 ')+loadMembers(fn?.baseline_load_members,peer+'帧 ')+workerMembers;
-    const members=groups?'<details><summary>负载明细（按等效负载排序，每组先显示前 5 项）</summary>'+groups+'</details>':'';
+    const members=groups&&[fn?.load_members,fn?.target_load_members,fn?.baseline_load_members].some(items=>items?.[0]?.call_details)
+      ?groups:groups?'<details><summary>负载明细（按等效负载排序，每组先显示前 5 项）</summary>'+groups+'</details>':'';
     const builds=`${buildItems(cause?.build_items,'')}${buildItems(cause?.target_build_items,own+'帧 ')}${buildItems(cause?.baseline_build_items,peer+'帧 ')}`;
     const isBuild=!!builds||cause?.root_cause_id==='harmony_custom_build'||cause?.traceBinding?.fn?.specialty==='harmony_custom_build';
     const files=isBuild?[]:savedIoObjects(cause);

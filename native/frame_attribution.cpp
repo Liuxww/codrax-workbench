@@ -1019,6 +1019,7 @@ struct LoadIdentity {
     std::string key,family,title,component;
     ArtLoad art;
     bool shader_step=false;
+    std::string argument_point;
     LoadIdentity(const std::string& raw,bool android):key(analysis::function_load_key(raw)) {
         if(android)art=art_load(raw);
         if(art.family)return;
@@ -1037,6 +1038,14 @@ struct LoadIdentity {
             case 5:family="audio_processing";title="音频处理";break;
             case 7:family="texture_upload";title="纹理上传";break;
         }
+        // For ordinary calls only strip the argument list immediately
+        // following the point. Keep event, descriptor and component identities.
+        if(family.empty()&&name.find_first_of("([")!=name.npos&&name.rfind("Et:",0)!=0) {
+            const auto point=execution_point(raw);
+            if(name.size()>point.size()&&name.substr(0,point.size())==point&&
+               (name[point.size()]=='('||name[point.size()]=='['))
+                argument_point=point;
+        }
         if(name.rfind("CustomNode:BuildItem",0)==0) {
             OhObjectIdentity object;
             if(decode_oh_object(raw,object)==OhParseStatus::object)component=object.component;
@@ -1044,27 +1053,47 @@ struct LoadIdentity {
     }
 };
 
-// Families share a single accounting row. Only qualifying members get a
-// separate rank. The rest form one signed residual, never a second parent.
+// API names and arguments are evidence for a single business category.
+bool api_load_family(std::string_view family) {
+    return family=="media_codec"||family=="graphics_api_work"||family=="graphics_buffer_work"||
+           family=="audio_processing"||family=="image_decode"||family=="texture_upload";
+}
+
 void rank_load_members(Value& row,const Value& target,const Value& baseline,I threshold,bool paired) {
     const auto family=row.at("load_family").text();
-    if(family=="shader_compile"||family=="shader_cache_cpu"||family.rfind("art_",0)==0) {
+    if(api_load_family(family)||family=="shader_compile"||family=="shader_cache_cpu"||family.rfind("art_",0)==0) {
         row["load_label"]=row.at("family_title");
         return;
     }
     if(family.empty()||family=="lcom"||family=="lx")return;
-    using Pair=std::pair<const Value*,const Value*>;
-    std::map<std::string,Pair> members;
+    // Rank the producer point before thresholding, retaining all raw member
+    // keys so a part selects exactly its own calls on each side.
+    struct Amount {
+        I us=0,calls=0,running=0,missing=0;
+        void add(const Amount& other) {
+            us+=other.us;calls+=other.calls;running+=other.running;missing+=other.missing;
+        }
+    };
+    struct Point {Amount current,prior;std::set<std::string> names;};
+    std::map<std::string,Point> points;
     for(auto side:{&target,&baseline})for(const auto& member:rows(get(*side,"load_members"))) {
-        auto& pair=members[member.at("name").text()];
-        (side==&target?pair.first:pair.second)=&member;
+        auto& point=points[member.at("label").text()];
+        point.names.insert(member.at("name").text());
+        auto& value=side==&target?point.current:point.prior;
+        value.add({member.at("load_us").integer(),member.at("calls").integer(),
+                   member.at("running_us").integer(),get(member,"unscaled_running_us").integer()});
     }
-    if(members.size()<2||threshold<=0)return;
+    if(points.size()==1) {
+        row["load_label"]=points.begin()->first;
+        return;
+    }
+    if(points.empty()||threshold<=0)return;
     row["load_label"]=row.at("family_title");
     Array parts,rest;
     const bool worker=row.at("role").text()=="blocker";
-    const auto append=[&](const std::string& name,const Value& label,I a,I z,I calls,I prior,I running,
-                          I baseline_running,I missing,I baseline_missing) {
+    const auto append=[&](const std::string& name,const Value& label,const Amount& current,const Amount& previous) {
+        const auto& [a,calls,running,missing]=current;
+        const auto& [z,prior,baseline_running,baseline_missing]=previous;
         Value part=Object{{"name",name},{"load_label",label}};
         if(paired) {
             part["target_us"]=a;part["baseline_us"]=z;part["delta_us"]=a-z;
@@ -1080,24 +1109,20 @@ void rank_load_members(Value& row,const Value& target,const Value& baseline,I th
         }
         parts.push_back(std::move(part));
     };
-    I t=0,b=0,n=0,m=0,raw=0,prior_raw=0,unscaled=0,prior_unscaled=0;
-    for(const auto& [key,pair]:members) {
-        const auto [x,y]=pair;
-        const I a=x?x->at("load_us").integer():0,z=y?y->at("load_us").integer():0;
-        const I calls=x?x->at("calls").integer():0,prior=y?y->at("calls").integer():0;
-        const I running=x?x->at("running_us").integer():0;
-        const I prior_running=y?y->at("running_us").integer():0;
-        const I missing=x&&worker?get(*x,"unscaled_running_us").integer():0;
-        const I prior_missing=y&&worker?get(*y,"unscaled_running_us").integer():0;
-        if(a-z<threshold) {
-            prior_raw+=prior_running;unscaled+=missing;prior_unscaled+=prior_missing;
-            t+=a;b+=z;n+=calls;m+=prior;raw+=running;rest.emplace_back(key);continue;
+    Amount current,previous;
+    for(const auto& [label,point]:points) {
+        const auto& [x,y,names]=point;
+        if(x.us-y.us<threshold) {
+            current.add(x);previous.add(y);
+            rest.insert(rest.end(),names.begin(),names.end());
+            continue;
         }
-        append(key,x->at("label"),a,z,calls,prior,running,prior_running,missing,prior_missing);
+        append(names.size()==1||label==family?*names.begin():label,label,x,y);
+        if(names.size()>1)parts.back()["remaining_members"]=Array(names.begin(),names.end());
     }
     if(parts.empty())return;
     if(!rest.empty()) {
-        append(family,"其他"+row.at("family_title").text(),t,b,n,m,raw,prior_raw,unscaled,prior_unscaled);
+        append(family,"其他"+row.at("family_title").text(),current,previous);
         parts.back()["remaining_members"]=std::move(rest);
     }
     row["load_parts"]=std::move(parts);
@@ -1139,9 +1164,15 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
         cuts.push_back({a,-1,false});cuts.push_back({b,-1,false});
     }
     const auto index=[&](I i){return ev.source_calls.data[2*i+1];};
+    // A bare call can precede a parameterized call to the same point.
+    // Discover these identities before charging the first Running slice.
+    std::map<I,LoadIdentity> identities;
+    std::set<std::string_view> argument_points;
     for(I i=0;i<I(ev.calls.size/9)&&i<I(ev.source_calls.size/2);++i) {
         const auto* c=ev.calls.data+9*i;
         if(!c[7]||!c[8]||c[1]<=c[0])continue;
+        const auto [it,added]=identities.try_emplace(c[6],source.at(index(i)).name(),android);
+        if(added&&!it->second.argument_point.empty())argument_points.insert(it->second.argument_point);
         cuts.push_back({c[0],i,true});cuts.push_back({c[1],i,false});
     }
     const auto by_start=[&](I i,I j){
@@ -1150,7 +1181,12 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     };
     std::sort(cuts.begin(),cuts.end(),[](const Cut& a,const Cut& b){return std::tie(a.stamp,a.begin)<std::tie(b.stamp,b.begin);});
     std::set<I,decltype(by_start)> active(by_start);
-    struct Member {I us=0,raw=0,count=0,unscaled=0;std::string label;};
+    struct Call {I running=0,load=0;};
+    struct Member {
+        I us=0,raw=0,count=0,unscaled=0;
+        std::string label;
+        std::map<I,Call> calls;
+    };
     struct Group {
         I us=0,raw=0,count=0,partial=0,wall=0,line=0,unscaled=0;
         bool wrapper=false,entry=false,variants=false;
@@ -1164,7 +1200,6 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
         Array ranges,call_indices,member_names;
     };
     std::map<std::tuple<std::string,std::string,std::string>,Group> groups;
-    std::map<I,LoadIdentity> identities;
     std::set<I> counted;
     I cursor=0;
     auto& assigned=balance.assigned;
@@ -1181,7 +1216,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 const I owner=*active.rbegin();
                 const auto id=index(owner);
                 const auto& fn=source.at(id);
-                const auto& identity=identities.try_emplace(ev.calls.data[9*owner+6],fn.name(),android).first->second;
+                const auto& identity=identities.at(ev.calls.data[9*owner+6]);
                 const FrameWorkTag* tag=nullptr;
                 // Cache/driver steps are shader work only inside a shader scope.
                 // Keep the actual leaf's call index, exclusive time and source.
@@ -1240,16 +1275,23 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                         family="memory_reclaim";title="内存回收与缺页处理";member=id;label=tag->title;
                     }
                 }
-                const auto& key=family.empty()?(tag?tag->id:identity.key):family;
+                const bool ordinary=!tag&&!wrapper&&family.empty();
+                const auto& key=!family.empty()?family:tag?tag->id:
+                    ordinary&&!identity.argument_point.empty()?identity.argument_point:identity.key;
+                const bool arguments=ordinary&&argument_points.count(key);
                 auto& g=groups[{family.empty()?(tag||wrapper?stage:"function"):family,key,""}];
                 g.stage_load[stage]+=us;
                 const bool first=counted.insert(id).second;
-                if(!family.empty()) {
+                if(!family.empty()||arguments) {
                     g.family=family;g.title=title;
                     auto& part=g.members[member];
                     if(!part.count)part.label=label.empty()?execution_point(member):label;
                     part.us+=us;part.raw+=raw/1000;part.count+=first;
                     part.unscaled+=raw-(right.covered-left.covered);
+                    if(arguments||api_load_family(family)) {
+                        auto& call=part.calls[id];
+                        call.running+=raw/1000;call.load+=us;
+                    }
                 }
                 if(us>0){
                     // Adjacent invocations may share a semantic name but own distinct slices.
@@ -1327,17 +1369,27 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 result["specialty"]=g.family;result["display_title"]=g.title;
             }
             result["trace_points_us"]=amounts(g.points);
+        } else if(g.tag.id.empty())result["trace_points_us"]=Object{{execution_point(g.original),g.us}};
+        if(!g.members.empty()) {
             Array members;
             for(const auto& [key,m]:g.members) {
                 members.emplace_back(Object{{"name",key},{"label",m.label},{"calls",m.count},{"load_us",m.us},{"running_us",m.raw}});
                 if(role=="blocker"&&m.unscaled)members.back()["unscaled_running_us"]=m.unscaled/1000;
+                if(!m.calls.empty()) {
+                    Array calls;
+                    for(const auto& [id,call]:m.calls)
+                        calls.emplace_back(Array{source.at(id).start()/1000,p.tid,call.running,call.load});
+                    members.back()["call_details"]=std::move(calls);
+                }
             }
             result["load_members"]=std::move(members);
+        }
+        if(!g.family.empty()) {
             const bool prefix=g.family=="lcom"||g.family=="lx";
             result["load_label"]=prefix||g.members.size()>1?g.title:g.members.begin()->second.label;
             rank_load_members(result,result,Value(),threshold,false);
-            if(!result.at("load_parts").null())result["execution_member_names"]=std::move(g.member_names);
-        } else if(g.tag.id.empty())result["trace_points_us"]=Object{{execution_point(g.original),g.us}};
+            if(g.members.size()>1&&!g.member_names.empty())result["execution_member_names"]=std::move(g.member_names);
+        }
         if(g.wrapper)functions.back()["work_wrapper"]=true;
         if(g.entry)functions.back()["frame_entry"]=true;
     }
@@ -1425,8 +1477,11 @@ void pool_work(Value& pool,I threshold) {
         for(const auto& part:rows(get(fn,"load_members"))) {
             auto& sum=members[key][part.at("name").text()];
             if(sum.null())sum=part;
-            else for(auto field:{"load_us","running_us","calls","unscaled_running_us"})
-                sum[field]=get(sum,field).integer()+get(part,field).integer();
+            else {
+                for(auto field:{"load_us","running_us","calls","unscaled_running_us"})
+                    sum[field]=get(sum,field).integer()+get(part,field).integer();
+                for(const auto& call:rows(get(part,"call_details")))sum["call_details"].push(call);
+            }
         }
     }
     Array functions;

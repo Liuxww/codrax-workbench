@@ -76,7 +76,7 @@ constexpr NativeClue native_clues[]={
     {"vkqueuesubmit",2},{"vkqueuesubmit2",2},{"vkqueuepresentkhr",2},
     {"vkwaitforfences",2},{"vkdevicewaitidle",2},
     {"glteximage2d",7},{"gltexsubimage2d",7},{"teximage",7},{"texsubimage",7},
-    {"texture upload",7},{"texture_upload",7},{"hardwarebitmapuploader",7},
+    {"texture upload",7},{"textrue upload",7},{"texture_upload",7},{"hardwarebitmapuploader",7},
     {"dequeuebuffer",3},{"queuebuffer",3},{"requestbuffer",3},{"flushbuffer",3},
     {"graphicbuffer",3},{"gralloc",3},{"ahardwarebuffer_",3,true},
     {"oh_nativewindow_",3,true},

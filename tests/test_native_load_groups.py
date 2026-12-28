@@ -227,7 +227,7 @@ def test_stage_with_no_self_running_keeps_only_child_load(tmp_path):
 
 
 @pytest.mark.parametrize('entry', ['sleep', 'd', 'lock'])
-def test_worker_parts_preserve_both_operands_and_wait_total(tmp_path, entry):
+def test_worker_api_family_preserves_both_operands_and_wait_total(tmp_path, entry):
     def spec(duration, lengths):
         end = 1.004 + sum(lengths)/1000 + .003
         points = []
@@ -249,12 +249,14 @@ def test_worker_parts_preserve_both_operands_and_wait_total(tmp_path, entry):
     else:
         row, = [r for r in book['wait_rows'][entry] if r['part'] == 'blocker_load']
         delta, = [r for r in diff['wait_rows'][entry] if r['part'] == 'blocker_load']
-    assert [r['function_name'] for r in row['other_functions']] == ['glDrawArrays', '其他图形接口']
-    assert [r['cpu_load'] for r in row['other_functions']] == [9, 6]
-    assert [r['running_time'] for r in delta['baseline_other_functions']] == [1, 8]
-    assert [r['cpu_load'] for r in delta['target_other_functions']] == [9, 6]
+    assert [r['function_name'] for r in row['other_functions']] == ['图形接口']
+    assert [r['cpu_load'] for r in row['other_functions']] == [15]
+    assert [r['running_time'] for r in delta['baseline_other_functions']] == [9]
+    assert [r['cpu_load'] for r in delta['target_other_functions']] == [15]
     change, = delta['function_changes']
-    assert sorted(r['delta_us'] for r in change['load_parts']) == [-2000, 8000]
+    assert 'load_parts' not in change
+    assert sorted(m['load_us'] for m in change['target_load_members']) == [3000, 3000, 9000]
+    assert sorted(m['load_us'] for m in change['baseline_load_members']) == [1000, 4000, 4000]
     assert change['delta_us'] == 6000
 
 
@@ -281,21 +283,110 @@ def test_worker_delegation_does_not_duplicate_nested_load(tmp_path):
         assert fn['load_us'] == workers[tid]['impact_us'] == us
 
 
-def test_specific_and_remaining_work_are_disjoint(tmp_path):
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_load_point_variants_rank_once_with_all_calls(tmp_path, platform):
+    prefix = 'H:' if platform == 'harmony' else ''
+    names = [prefix + name for name in ('texture upload(1) 64x64', 'texture upload(2) 128x64', 'texImage')]
+    result, finding = pair(tmp_path, frame(platform, names, [9, 6, 2], .08),
+                           frame(platform, names, [1, 2, 3], .04))
+    card = adapt(result)['frame']['items'][0]
+    show = quickjs.Context().eval(_projection_source() + """
+        (s => {
+          const rows = frameAttributionRows(JSON.parse(s).target);
+          return JSON.stringify(rows.filter(r => r.traceBinding?.fn?.load_family === 'texture_upload')
+            .map(r => [r.impact_us, r.traceBinding.fn]));
+        })""")
+    rows = json.loads(show(json.dumps(card)))
+    assert [us for us, _ in rows] == [17000]
+    fn = rows[0][1]
+    assert (fn['calls'], fn['running_us']) == (3, 17000)
+    assert {m['name']: m['load_us'] for m in fn['load_members']} == dict(zip(names, [9000, 6000, 2000]))
+    assert len(set(fn['execution_call_indices'])) == 3
+    assert fn['execution_windows_us'] == [[1002000, 1011000], [1013000, 1019000], [1024000, 1026000]]
+    target = finding['frame_attribution']
+    change = finding['frame_attribution_difference']
+    group, = [r for r in target['functions'] if r.get('load_family') == 'texture_upload']
+    assert group['load_label'] == '纹理上传' and 'load_parts' not in group
+    delta, = [r for r in change['function_changes'] if r.get('load_family') == 'texture_upload']
+    assert 'load_parts' not in delta
+    assert (delta['target_us'], delta['baseline_us'], delta['delta_us']) == (17000, 6000, 11000)
+    single, paired = projected(result)
+    assert single['高负载·纹理上传'] == 17000
+    assert paired['高负载·纹理上传负载增加'] == 11000
+    assert not any('texImage' in title or 'texture upload' in title for title in (*single, *paired))
+    assert ['load', 'main', 'texture_upload'] in card['ledger_heads']['single_keys']
+    operand, = [r for r in issue_operands(target, {}, change) if r['key'][-1] == 'texture_upload']
+    assert (operand['title'], operand['target_us'], operand['baseline_us']) == ('纹理上传', 17000, 6000)
+
+
+@pytest.mark.parametrize('point,title', [
+    ('texture upload', '纹理上传'), ('textrue upload', '纹理上传'), ('glTexImage2D', '纹理上传'),
+    ('requestBuffer', '图形缓冲区处理'), ('glDrawArrays', '图形接口'), ('doDecode', '图片解码'),
+    ('MediaCodec::configure', '音视频编解码'), ('AudioTrack::write', '音频处理'),
+    ('RefreshRow', 'RefreshRow'), ('RefreshItem', 'RefreshItem'),
+])
+def test_argument_variants_keep_per_invocation_measurements(tmp_path, point, title):
+    names = [point + arg for arg in (('[Header]', '[Footer]') if point == 'RefreshItem'
+                                     else ('(a) 64x64', '(b) 128x64'))]
+    result, f = pair(tmp_path, frame('aosp', [*names, names[0]], [9, 6, 3], .08),
+                     frame('aosp', names, [1, 2], .04))
+    group, = [r for r in f['frame_attribution']['functions'] if r['raw_name'] in names]
+    assert (group['calls'], group['load_us']) == (3, 18000)
+    assert 'load_parts' not in group
+    members = {m['name']: m['call_details'] for m in group['load_members']}
+    assert members == {names[0]: [[1002000, 100, 9000, 9000], [1024000, 100, 3000, 3000]],
+                       names[1]: [[1013000, 100, 6000, 6000]]}
+    single, paired = projected(result)
+    assert single['高负载·' + title] == 18000
+    assert paired['高负载·' + title + '负载增加'] == 15000
+
+
+def test_bare_call_before_argument_variants_keeps_its_own_evidence(tmp_path):
+    names = ['RefreshRow', 'RefreshRow(a)', 'RefreshRow(b)']
+    _, f = pair(tmp_path, frame('aosp', names, [6, 7, 8], .08),
+                frame('aosp', names, [1, 1, 1], .04))
+    row, = [r for r in f['frame_attribution']['functions'] if r['name'] == 'RefreshRow']
+    calls = [c for m in row['load_members'] for c in m['call_details']]
+    assert len(calls) == row['calls'] == 3
+    assert sum(c[3] for c in calls) == row['load_us'] == 21000
+    assert min(calls) == [1002000, 100, 6000, 6000]
+
+
+def test_load_threshold_applies_after_merging_point_variants(tmp_path):
+    names = ['doDecode(a)', 'doDecode(b)', 'SkCodec::getPixels']
+    result, f = pair(tmp_path, frame('aosp', names, [3, 3, 5], .08),
+                     frame('aosp', names, [1, 1, 1], .04))
+    single, paired = projected(result)
+    assert single['高负载·图片解码'] == 11000
+    assert paired['高负载·图片解码负载增加'] == 8000
+    assert sum(f['frame_attribution']['totals_us'].values()) == 80000
+
+
+def test_worker_upload_variants_keep_waiter_and_per_call_load(tmp_path):
+    names = ['texture upload(1) 32x32', 'texture upload(2) 64x64']
+    result, f = pair(tmp_path, worker_frame('guest', names, 3, .08),
+                     worker_frame('guest', names, 1, .04))
+    row, = [r for r in f['frame_attribution']['wait_rows']['sleep'] if r['part'] == 'blocker_load']
+    fn, = row['functions']
+    assert fn['load_label'] == '纹理上传' and fn['calls'] == 2
+    assert [m['call_details'][0][1:] for m in fn['load_members']] == [[200, 3000, 3000]] * 2
+    assert [v for k, v in projected(result)[0].items() if '被Worker阻塞，纹理上传' in k] == [6000]
+
+
+def test_large_and_small_apis_rank_as_one_family(tmp_path):
     names = ['glDrawArrays', 'glDrawElements', 'vkQueueSubmit2']
     result, finding = pair(tmp_path, frame('aosp', names, [9, 3, 3], .08),
                            frame('aosp', names, [1, 1, 1], .04))
     target = finding['frame_attribution']
     diff = finding['frame_attribution_difference']
-    group, = [r for r in target['functions'] if 'load_parts' in r]
-    assert sum(r['load_us'] for r in group['load_parts']) == group['load_us'] == 15000
+    group, = [r for r in target['functions'] if r.get('load_family') == 'graphics_api_work']
+    assert 'load_parts' not in group
+    assert sum(r['load_us'] for r in group['load_members']) == group['load_us'] == 15000
     assert group['execution_member_names'] == names
     single, paired = projected(result)
-    assert single['高负载·glDrawArrays'] == 9000
-    assert single['高负载·其他图形接口'] == 6000
-    assert '高负载·图形接口' not in single
-    assert paired['高负载·glDrawArrays负载增加'] == 8000
-    assert paired['高负载·其他图形接口负载增加'] == 4000
+    assert single['高负载·图形接口'] == 15000
+    assert paired['高负载·图形接口负载增加'] == 12000
+    assert not any('glDraw' in name or '其他图形接口' in name for name in (*single, *paired))
     assert sum(v[-1] for v in issue_deltas(diff, False) if v[0] == 'load') == 12000
     operands = issue_operands(target, {}, diff)
     assert sum(x['target_us']-x['baseline_us'] for x in operands if x['key'][0]=='load') == 12000
@@ -305,8 +396,10 @@ def test_signed_offsets_do_not_disappear(tmp_path):
     names = ['glDrawArrays', 'glDrawElements', 'vkQueueSubmit2']
     _, finding = pair(tmp_path, frame('aosp', names, [9, 1, 1], .08),
                       frame('aosp', names, [1, 5, 4], .04))
-    change, = [x for x in finding['frame_attribution_difference']['function_changes'] if 'load_parts' in x]
-    assert sorted(p['delta_us'] for p in change['load_parts']) == [-7000, 8000]
+    change, = [x for x in finding['frame_attribution_difference']['function_changes']
+               if x.get('load_family') == 'graphics_api_work']
+    assert 'load_parts' not in change
+    assert (change['target_us'], change['baseline_us']) == (11000, 10000)
     assert change['delta_us'] == 1000
 
 
@@ -429,8 +522,8 @@ def test_draw_only_owns_self_and_texture_upload_competes_before_ranking(tmp_path
     assert upload['execution_windows_us'] == [[1004000, 1016000]]
     assert sum(book['totals_us'].values()) == book['duration_us']
     single, paired = projected(result)
-    assert single['高负载·Texture upload'] == 12000
-    assert paired['高负载·Texture upload负载增加'] == 9000
+    assert single['高负载·纹理上传'] == 12000
+    assert paired['高负载·纹理上传负载增加'] == 9000
     assert not any('绘制' in name for name in (*single, *paired))
 
 

@@ -254,14 +254,23 @@ def test_same_name_workers_pool_only_matching_functions(tmp_path, platform, firs
         if second == 'glDrawElements':
             family, = functions
             assert shares(family, field) == [(200, 'Queue', 1, x + y), (202, 'Queue', 1, y)]
-            functions = family['load_parts']
-        assert {fn['name']: shares(fn, field) for fn in functions} == {
-            first: [(200, 'Queue', 1, x)],
-            second: [(200, 'Queue', 1, y), (202, 'Queue', 1, y)]}
+            assert family['load_label'] == '图形接口' and 'load_parts' not in family
+            side = '' if parent is row else 'baseline_' if field.startswith('baseline_') else 'target_'
+            assert sorted((m['name'], tid, load) for m in family[side + 'load_members']
+                          for _, tid, _, load in m['call_details']) == [
+                (first, 200, x), (second, 200, y), (second, 202, y)]
+        else:
+            assert {fn['name']: shares(fn, field) for fn in functions} == {
+                first: [(200, 'Queue', 1, x)],
+                second: [(200, 'Queue', 1, y), (202, 'Queue', 1, y)]}
         assert shares(parent['load_remainders']['blocker'], field) == [
             (200, 'Queue', 1, 2000), (202, 'Queue', 1, 1000)]
     if second == 'glDrawElements':
-        single, paired = single[0]['load_parts'], paired[0]['load_parts']
+        assert (single[0]['calls'], single[0]['load_us']) == (3, 15000)
+        assert (paired[0]['target_us'], paired[0]['baseline_us'], paired[0]['delta_us']) == (15000, 4000, 11000)
+        for panel, expected in zip(projected(result), (15000, 11000)):
+            assert [(us, '图形接口' in title) for title, us in panel.items() if 'Queue' in title] == [(expected, True)]
+        return
     assert sorted((f['name'], f['calls'], f['load_us']) for f in single) == [
         (first, 1, 9000), (second, 2, 6000)]
     assert sorted((f['name'], f['target_us'], f['baseline_us'], f['delta_us']) for f in paired) == [

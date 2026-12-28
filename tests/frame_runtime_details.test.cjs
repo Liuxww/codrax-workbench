@@ -87,6 +87,25 @@ assert.equal(groupedRows[1].traceBinding.fn.execution_call_indices.join(','),'13
 assert.equal(groupedRows[1].traceBinding.fn.execution_windows_us[0][0],5000);
 assert.match(render([groupedRows[1]]),/负载明细（2 项）.*glFlush.*glDrawArrays/s);
 assert(!render([groupedRows[1]]).includes('glFinish'));
+const uploads=[{name:'glTexImage2D(2) 128x64',label:'glTexImage2D',call_details:[[30,101,2500,2000]]},
+  {name:'texture upload(1) 64x64',label:'texture upload',call_details:[[10,101,3500,3000],[50,101,3000,3000]]}];
+const upload={...fn,name:'texture_upload',load_label:'纹理上传',calls:3,load_members:uploads};
+const uploadRows=ctx.frameAttributionRows({frame_attribution:{...ledger,functions:[upload]}});
+assert.equal(uploadRows.length,1);
+assert.equal(uploadRows[0].root_cause,'高负载·纹理上传');
+const uploadHtml=render(uploadRows);
+assert.match(uploadHtml,/接口及原始点位.*texture upload<br>.*glTexImage2D<br>.*glTexImage2D\(2\) 128x64/s);
+assert(!uploadHtml.includes('高负载·glTexImage2D'));
+assert.match(uploadHtml,/关键证据.*逐次调用（3 次）.*尺寸（宽 × 高）.*64 × 64.*3\.500.*3\.000.*128 × 64.*2\.500.*2\.000.*64 × 64/s);
+assert.equal(uploadHtml.match(/<td>64 × 64<\/td>/g).length,2);
+const missingSize=render(ctx.frameAttributionRows({frame_attribution:{...ledger,functions:[{
+  ...upload,load_label:'图片解码',load_members:[{...uploads[0],label:'doDecode',name:'doDecode(<unavailable> 0x1234)'}]}]}}));
+assert.match(missingSize,/doDecode\(&lt;unavailable&gt; 0x1234\)/);
+assert(!missingSize.includes('尺寸（宽 × 高）'));
+const uploadDiff=ctx.frameAttributionRows({frame_attribution_difference:{...ledger,status:'measured',
+  function_changes:[{...upload,load_members:undefined,target_load_members:uploads,baseline_load_members:[uploads[0]],
+    target_us:8000,baseline_us:2000,delta_us:6000}]}},true);
+assert.match(ctx.analysisResultList(uploadDiff,'对比',[],true),/目标帧 逐次调用（3 次）.*基线帧 逐次调用（1 次）/s);
 const newItem={target:{frame_attribution:{...ledger,functions:[{...fn,name:'lcom',load_label:'lcom'}]},
   frame_attribution_difference:{status:'new_frame'}},baseline_match:{matched:false}};
 assert.equal(ctx.displayedFrameRows(newItem)[0].root_cause,'高负载·新增lcom');
