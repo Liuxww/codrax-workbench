@@ -42,9 +42,42 @@ def test_async_service_has_no_key_event_vote_or_distance_veto(tmp_path, platform
                      baseline_calls=[(100, service, start, start + .001)], selected_platform=platform)
     _, row, ref = match_for(result, 41)
     assert ref and ref['frame_identity'] == 91
-    assert row['selection_evidence']['target_event_position']['before_meaning'].startswith('serviceCreate:')
+    for side in ('target', 'baseline'):
+        position = row['selection_evidence'].get(side + '_event_position', {})
+        assert not position.get('before_id') and not position.get('after_id')
+        assert 'frame_ordinal' not in position and 'reverse_frame_ordinal' not in position
     assert row['similarity_components']['key_event_priority_weight'] == 0
     assert 'same_ordinal_after' not in row['selection_evidence']
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_unique_service_call_is_behavior_but_not_a_segment_root(tmp_path, platform):
+    service = 'serviceCreate: CreateServiceData{className=com.example.app.MainService packageName=com.example.app}'
+    calls = [(100, 'InitCart', 1., 1.001), (100, service, 1.005, 1.006)]
+    result = execute(tmp_path, [frame(41, 1.02, .08)], [frame(91, 1.02, .006)],
+                     target_calls=calls, baseline_calls=calls, selected_platform=platform)
+    _, row, ref = match_for(result, 41)
+    assert ref['frame_identity'] == 91
+    assert row['event_segment'] == 0
+    assert any(p['name'].startswith('serviceCreate:') for p in row['anchor_evidence']['target']['rows'])
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_service_interleaving_preserves_ui_bracket_and_ordinal(tmp_path, platform):
+    service = 'serviceCreate: CreateServiceData{className=com.example.app.Service packageName=com.example.app}'
+    ui = [(100, 'ActivityResume', 1., 1.001), (100, 'MSG_WINDOW_FOCUS_CHANGED', 1.3, 1.301)]
+    result = execute(tmp_path,
+        [frame(40, 1.01, .005), frame(41, 1.08, .08), frame(42, 1.28, .005)],
+        [frame(90, 1.01, .005), frame(91, 1.08, .08), frame(92, 1.28, .005)],
+        target_calls=ui + [(100, service, 1.04, 1.041)],
+        baseline_calls=ui + [(100, service, 1.2, 1.201)], selected_platform=platform)
+    _, row, ref = match_for(result, 41)
+    assert ref['frame_identity'] == 91
+    for side in ('target', 'baseline'):
+        position = row['selection_evidence'][side + '_event_position']
+        assert (position['before_id'], position['after_id']) == (1, 2)
+        assert (position['frame_ordinal'], position['reverse_frame_ordinal']) == (2, 2)
+        assert position['after_meaning'] == 'MSG_WINDOW_FOCUS_CHANGED'
 
 
 @pytest.mark.parametrize('separator,radar_ms,expected,priority', [
@@ -141,7 +174,21 @@ def test_weak_service_timing_cannot_promote_unrelated_long_callback(tmp_path, pl
     assert ref['frame_identity'] == 90
 
 
-def test_service_scene_selects_normal_baseline_after_corresponding_creation(tmp_path):
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_weak_callback_across_service_stays_eligible_without_status_bonus(tmp_path, platform):
+    service = 'serviceCreate: CreateServiceData{className=com.example.app.MainService packageName=com.example.app}'
+    calls = [(100, service, 1., 1.001)]
+    paint = ('BuildCart', 'BindCart', 'PaintCart')
+    result = execute(tmp_path, [frame(41, 1.111275, .08, paint)],
+                     [frame(88, .89, .005, ('Other',)), frame(89, .989, .005, ('Other',)),
+                      frame(90, 1.010, .005, ('Other',)), frame(91, 1.029, .005, paint)],
+                     target_calls=calls, baseline_calls=calls, selected_platform=platform)
+    _, row, ref = match_for(result, 41)
+    assert {c['frame_id'] for c in row['preanalysis_candidates']} == {88, 89, 90, 91}
+    assert ref['frame_identity'] == 91
+
+
+def test_service_order_does_not_displace_comparable_jank(tmp_path):
     service = 'serviceCreate: CreateServiceData{token=android.os.BinderProxy@abc className=com.example.app.MainService packageName=com.example.app intent=null}'
     result = execute(tmp_path,
         [frame(41, 1.25, .20, ('BusinessPaint', 'GC: Wait For Completion Alloc'))],
@@ -149,8 +196,10 @@ def test_service_scene_selects_normal_baseline_after_corresponding_creation(tmp_
          frame(902, 1.55, .005, ('BusinessPaint',))],
         target_calls=((100, service, 1.10, 1.11),),
         baseline_calls=((100, service.replace('@abc', '@def'), 1.40, 1.41),))
-    _, _, reference = match_for(result, 41)
-    assert reference['frame_identity'] == 902
+    _, row, reference = match_for(result, 41)
+    assert reference['frame_identity'] == 901
+    assert row['status'] == 'baseline_jank'
+    assert row['selection_evidence']['scene_conflict'] == 0
 
 
 def test_matching_quantity_kept_when_only_opposite_scene_candidate_exists(tmp_path):
@@ -174,7 +223,7 @@ def test_radar_window_overlapping_previous_frame_locates_exact_vsync(tmp_path):
     assert reference is not None
 
 
-def test_sdk_service_interleaving_does_not_replace_application_scene_time(tmp_path):
+def test_sdk_and_application_services_do_not_calibrate_callbacks(tmp_path):
     primary = 'serviceCreate: CreateServiceData{token=token className=com.example.app.PlayerService packageName=com.example.app intent=null}'
     sdk = 'serviceCreate: CreateServiceData{token=token className=com.vendor.sdk.Helper packageName=com.example.app intent=null}'
     result = execute(tmp_path,
@@ -183,7 +232,8 @@ def test_sdk_service_interleaving_does_not_replace_application_scene_time(tmp_pa
         target_calls=((100, primary, 1.10, 1.11), (100, sdk, 1.18, 1.19)),
         baseline_calls=((100, primary, 1.40, 1.41), (100, sdk, 1.48, 1.485)))
     _, row, reference = match_for(result, 41)
-    assert reference['frame_identity'] == 902
+    assert reference['frame_identity'] == 901
+    assert row['similarity_components']['key_event_priority_weight'] == 0
     assert row['selection_evidence']['scene_conflict'] == 0
 
 

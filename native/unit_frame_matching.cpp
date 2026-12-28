@@ -892,7 +892,7 @@ std::map<std::size_t,Proposal> positions(const std::vector<Prepared>& a,const st
         if(!before||!after||before->second>=after->second)continue;const auto left=value(a[before->first].frame,"_operation_offset_us"),right=value(a[after->first].frame,"_operation_offset_us");if(right<=left)continue;const auto predicted=value(b[before->second].frame,"_operation_offset_us")+(value(a[index].frame,"_operation_offset_us")-left)/(right-left)*(value(b[after->second].frame,"_operation_offset_us")-value(b[before->second].frame,"_operation_offset_us"));std::vector<std::pair<double,std::size_t>> candidates;for(auto j=before->second+1;j<after->second;++j)if(segments.baseline[j]==segment)candidates.emplace_back(std::abs(value(b[j].frame,"_operation_offset_us")-predicted),j);std::sort(candidates.begin(),candidates.end());if(!candidates.empty()&&candidates[0].first<=cadence/2&&(candidates.size()==1||candidates[1].first-candidates[0].first>=cadence/2))out[index]={candidates[0].second,O{{"basis","bracketed_distinctive_frames"},{"before_target",std::int64_t(before->first)},{"before_baseline",std::int64_t(before->second)},{"after_target",std::int64_t(after->first)},{"after_baseline",std::int64_t(after->second)},{"predicted_baseline_us",predicted}}};
     }return out;
 }
-constexpr double key_event_window_us=1000000.,key_event_tolerance_us=250000.;
+constexpr double key_event_window_us=1000000.,key_event_tolerance_us=250000.,event_jitter_us=60000.;
 int key_event_priority(const V& a,const V& b) {
     const auto* left=array(get(a,"_key_event_positions"));const auto* right=array(get(b,"_key_event_positions"));
     int priority=0;if(!left||!right)return priority;
@@ -908,19 +908,23 @@ double event_offset_similarity(double gap) {
     return std::exp(-.5*std::pow(gap/60000.,2));
 }
 struct KeyEventSignal {double weight=0.,similarity=0.;bool distance_conflict=false,service_drift=false;};
-// Delivery order can describe the scene, but asynchronous service creation
-// cannot calibrate a UI callback or veto it by distance.
-bool service_event(const V& position,bool previous) {
-    const auto* meaning=get(position,previous?"before_meaning":"after_meaning");
-    return meaning&&meaning->text().rfind("serviceCreate:",0)==0;
-}
 bool ui_event_clock(const V& position,bool previous) {
-    return !truthy(get(position,previous?"before_ambiguous":"after_ambiguous"))&&
-        !service_event(position,previous);
+    return !truthy(get(position,previous?"before_ambiguous":"after_ambiguous"));
 }
 KeyEventSignal key_event_signal(const V& a,const V& b,const Similarity& candidate) {
+    KeyEventSignal result;
+    // Service drift or reordered delivery can weaken a status-only preference, but
+    // never contributes to the UI clock, ordinal, or distance veto.
+    const auto* sa=get(a,"_service_context");
+    const auto* sb=get(b,"_service_context");
+    if(sa&&sb&&str(*sa,"meaning")==str(*sb,"meaning")) {
+        const auto x=value(*sa,"offset_us"),y=value(*sb,"offset_us");
+        const auto nearest=std::min(std::abs(x),std::abs(y)),gap=std::abs(x-y);
+        result.service_drift=(nearest<=250000.&&gap>200000.&&gap>=2.*nearest)||
+            (nearest<=key_event_window_us&&((x<0.)!=(y<0.)||gap>key_event_tolerance_us));
+    }
     const auto* left=get(a,"_operation_event_position");const auto* right=get(b,"_operation_event_position");
-    KeyEventSignal result;if(!left||!right)return result;
+    if(!left||!right)return result;
     double total=0.,weighted=0.,absent=1.;
     for(const auto side:{true,false}) {
         const auto* id=side?"before_id":"after_id";const auto* distance=side?"elapsed_us":"remaining_us";
@@ -937,11 +941,8 @@ KeyEventSignal key_event_signal(const V& a,const V& b,const Similarity& candidat
         // Reject only a large absolute gap with a clear near/far split.
         const double nearest=std::min(*dx,*dy),gap=std::abs(*dx-*dy);
         const bool near_far=nearest<=250000.&&gap>200000.&&gap>=2.*nearest;
-        if(service_event(*left,side)||service_event(*right,previous)) {
-            if(near_far||(nearest<=key_event_window_us&&gap>key_event_tolerance_us))result.service_drift=true;
-            continue;
-        }
         if(near_far) {
+            if(!opposite&&candidate.components.count("operation_offset_gap_us"))continue;
             // The other end of this same event interval can be a stronger
             // landmark. Both callbacks must be adjacent to it and closer to
             // it on their own clocks. Never bypass a crossing or input gap.
@@ -1378,14 +1379,13 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
         return segment>0&&segment<partition.boundaries.size()&&segment==partition.baseline[j]&&
             partition.boundaries[segment-1].semantic&&partition.boundaries[segment].semantic;
     };
-    // A service callback still partitions the trace. Its asynchronous delivery
-    // is not a clock for the UI. Locate by the surrounding paired UI events.
+    // Locate by the surrounding paired UI events.
     std::vector<const Boundary*> prior(partition.boundaries.size()+1),next(prior.size());
     if(unified&&!operation) {
         const Boundary* last=nullptr;
         for(std::size_t k=0;k<partition.boundaries.size();++k) {
             const auto& e=partition.boundaries[k];
-            if(e.semantic&&e.meaning.rfind("serviceCreate:",0)!=0)last=&e;
+            if(e.semantic)last=&e;
             prior[k+1]=last;
         }
         for(std::size_t k=partition.boundaries.size();k-->0;)
@@ -1445,7 +1445,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             // operation endpoints or the density phase's stretched clock.
             const auto* tx=get(a[i].frame,"_operation_event_position");
             const auto* bx=get(b[j].frame,"_operation_event_position");
-            double animation_error=-1.;
+            double animation_error=-1.,offset_gap=-1.,progress_excess=0.,duration_ratio=0.;
             if(tx&&bx) {
                 const auto paired=[&](const char* id,bool previous) {
                     return value(*tx,id)>0&&int_at(*tx,id)==int_at(*bx,id)&&
@@ -1461,18 +1461,44 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                     const bool animation=start.find("animation_start:")==0&&end=="animation_end:"+start.substr(16);
                     // A normal event interval can stretch unevenly. Preserve
                     // precise proximity to either endpoint in that case.
-                    if(error>std::clamp(.2*span,60000.,key_event_tolerance_us)&&
-                       (animation||std::min(std::abs(t-q),std::abs(u-r))>60000.))continue;
+                    const auto limit=std::clamp(.2*span,event_jitter_us,key_event_tolerance_us);
+                    if(error>limit&&(animation||std::min(std::abs(t-q),std::abs(u-r))>event_jitter_us)) {
+                        // Only the narrow fringe of a non-animation interval can
+                        // be resolved by observed work and comparable lengths.
+                        progress_excess=error-limit;
+                        if(animation||progress_excess>input_ambiguity_us)continue;
+                        const auto first=[](const V& frame,const V& position) {
+                            const auto* phase=array(get(frame,"_lifecycle_anchor"));
+                            return phase&&phase->size()==2&&string(&phase->front())=="resume"&&
+                                phase->back().integer()==*int_at(position,"before_id")&&int_at(position,"frame_ordinal")==1;
+                        };
+                        if(priorities[j]!=BaselinePriority::jank&&
+                           !(first(a[i].frame,*tx)&&first(b[j].frame,*bx)))continue;
+                        // Duration-mode detection measures callbacks directly.
+                        // Radar and other modes retain their own matching windows.
+                        const auto length=[](const V& frame) {
+                            return value(frame,"_detected_duration_ms",value(frame,"function_cost"));
+                        };
+                        const double x=length(a[i].frame),y=length(b[j].frame);
+                        if(std::min(x,y)<=0.)continue;
+                        duration_ratio=std::min(x,y)/std::max(x,y);
+                        if(duration_ratio<.8)continue;
+                    }
                     if(animation)animation_error=error;
                 } else if(left||right) {
                     const double dt=left?t:u,db=left?q:r;
-                    if(std::min(dt,db)<=key_event_window_us&&std::abs(dt-db)>key_event_tolerance_us)continue;
+                    if(std::min(dt,db)<=key_event_window_us&&std::abs(dt-db)>key_event_tolerance_us) {
+                        if(!truthy(get(a[i].frame,"_matching_operation_bounds_trusted"))||
+                           !truthy(get(b[j].frame,"_matching_operation_bounds_trusted")))continue;
+                        offset_gap=std::abs(value(a[i].frame,"_operation_offset_us")-value(b[j].frame,"_operation_offset_us"));
+                        if(offset_gap>event_jitter_us)continue;
+                    }
                 }
             }
-            reached=6;
             auto& v=row[j];
             v=similarity(a[i],b[j],weights,packed_weights,sigma,true);
             v.valid=true;v.aligned_operation=true;
+            if(offset_gap>=0.)v.components["operation_offset_gap_us"]=offset_gap;
             if(animation_error>=0.)v.components["animation_error_us"]=animation_error;
             if(const auto burst=preceding_burst_similarity(a[i],b[j]);burst.shared) {
                 v.components["local_identity_score"]=aggregate(v.components,identity_coefficients);
@@ -1492,6 +1518,15 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 v.components["preceding_call_support"]=support;
             }
             v.score=aligned_feature_score(v.components,identity_coefficients).score;
+            if(progress_excess>0.) {
+                if(v.score<strong_frame_similarity||v.local_score()<strong_frame_similarity) {
+                    v.valid=false;
+                    continue;
+                }
+                v.components["progress_excess_us"]=progress_excess;
+                v.components["duration_similarity"]=duration_ratio;
+            }
+            reached=6;
             v.components["identity_score"]=v.score;
             v.components["selection_tier"]=key_event_priority(a[i].frame,b[j].frame);
             v.components["duration_fallback"]=0.;
@@ -1554,15 +1589,9 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             if(known_phase&&target_phase!=baseline_phase)conflicts+=1.;
             if(left&&right)for(const auto* side:{"before_id","after_id"}) {
                 const auto x=int_at(*left,side),y=int_at(*right,side);
-                const auto meaning=std::string(side)=="before_id"?"before_meaning":"after_meaning";
-                // Service delivery can interleave the same layout differently.
-                // It provides timing context, not a hard scene boundary.
-                const bool asynchronous=str(*left,meaning).rfind("serviceCreate:",0)==0||
-                    str(*right,meaning).rfind("serviceCreate:",0)==0;
-                if(!asynchronous&&x&&y&&*x>0&&*y>0&&*x!=*y)conflicts+=1.;
+                if(x&&y&&*x>0&&*y>0&&*x!=*y)conflicts+=1.;
             }
             // A paired event between the callbacks prevents a priority boost.
-            // Keep asynchronous service delivery as context, not a rejection.
             if(left&&right)row[j].crosses_paired_event=
                 (prior_a&&*prior_a>0&&prior_a==int_at(*right,"after_id"))||
                 (prior_b&&*prior_b>0&&prior_b==int_at(*left,"after_id"));
@@ -4689,7 +4718,8 @@ void enrich(std::vector<V*>& frames,const ThreadIndex& index,const ControlView& 
         if(previous_gap_starts)f["_local_context_start_ns"]=context_start;
         A events;
         for(auto i=lower(left-ordinary_lookback_ns);i<lo;++i)
-            if(index.rows[i]->parent<0&&index.roots.at(index.name(i))==1)
+            if(index.rows[i]->parent<0&&index.roots.at(index.name(i))==1&&
+               index.name(i).rfind("serviceCreate:",0)!=0)
                 events.emplace_back(A{V(index.name(i)),V(double(left-index.rows[i]->start())/1000.)});
         f["_event_anchors"]=std::move(events);
     }
@@ -5112,8 +5142,7 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
                 if(call.name()=="MSG_WINDOW_FOCUS_CHANGED"||call.name()=="MSG_DISPATCH_APP_VISIBILITY")
                     append_extracted("navigation",double(call.start())/1000.-(operation?origin:0.),call.name());
                 else if(call.name().rfind("serviceCreate:",0)==0) {
-                    // App-owned component identity is a scene landmark. SDK
-                    // services can be delivered asynchronously across layouts.
+                    // Keep the app-owned component for asynchronous context.
                     const auto field=[&](const std::string& name) {
                         const auto begin=call.name().find(name+"=");
                         if(begin==std::string::npos)return std::string();
@@ -5140,6 +5169,23 @@ void annotate_events(A& frames,const V& source_events,const facts::Store& store,
         const std::set<std::int64_t>& frame_threads,double origin,bool operation,
         const FrameDirectory::HarmonyAnimations& animations) {
     auto events=observed_events(source_events,store,app,frame_threads,origin,operation);
+    // Split before duplicate detection, ordinal counting and ordered pairing.
+    // A service must not hide a simultaneous focus/input event or cut a segment.
+    std::vector<std::pair<double,std::string>> services;
+    events.erase(std::remove_if(events.begin(),events.end(),[&](const V& event) {
+        const auto meaning=str(event,"meaning");
+        if(meaning.rfind("serviceCreate:",0)!=0)return false;
+        services.emplace_back(value(event,"timestamp"),meaning);
+        return true;
+    }),events.end());
+    if(!services.empty())for(auto& frame:frames) {
+        const double stamp=value(frame,"kernel_time");
+        auto nearest=std::lower_bound(services.begin(),services.end(),stamp,
+            [](const auto& event,double t){return event.first<t;});
+        if(nearest!=services.begin()&&(nearest==services.end()||
+            stamp-std::prev(nearest)->first<=nearest->first-stamp))--nearest;
+        frame["_service_context"]=O{{"meaning",nearest->second},{"offset_us",stamp-nearest->first}};
+    }
     if(operation&&!frames.empty()&&frame_threads.size()==1&&
        str(store.metadata.at("trace_integrity"),"status")!="loss_observed") {
         const auto tid=*frame_threads.begin();
@@ -6739,7 +6785,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     };
     const auto* radar_config=get(input,"config");
     const auto* detection=radar_config?get(*radar_config,"jank_detection"):nullptr;
-    const bool radar_mode=detection&&first_string(*detection,{"mode"})=="jank_event_sync";
+    const auto detection_mode=detection?str(*detection,"mode"):std::string();
+    const bool radar_mode=detection_mode=="jank_event_sync";
     const auto frame_family=[&](std::size_t index) {
         const auto& row=plan.frames->rows[index];
         if(radar_mode&&row.frame_platform==2&&row.application_code>=0&&
@@ -6817,8 +6864,10 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         for(const auto i:indices){auto row=prepared[i];if(!run_business_scoped&&target_sources.size()==1&&baseline_sources.size()==1)row["_matching_explicit_source_pair"]=true;if(event_priority)row["_event_priority_matching"]=true;row["app_name"]=std::get<0>(entry.first);if(!cleanup_policy)row["process_name"]=std::get<0>(entry.first);row["_exact_operation_population"]=members.operation;if(members.reference)row["_reference_only_population"]=true;if(members.operation){const auto window=operations.frame_operation_keys.at(i);const auto origin=origins.find(window);row["_matching_window"]=I(window);if(origin==origins.end())continue;row["kernel_time"]=value(row,"kernel_time")-origin->second;row["_operation_offset_us"]=value(row,"kernel_time");row["_matching_operation_time_bound"]=true;if(const auto span=operation_spans.find(window);span!=operation_spans.end())row["_matching_operation_duration_us"]=span->second;}by_key[key(row)]=i;population.push_back(std::move(row));}
         std::stable_sort(population.begin(),population.end(),[](const V& x,const V& y){return std::make_tuple(value(x,"kernel_time"),str(x,"_vnext_source_id"),int_at(x,"thread_id").value_or(0))<std::make_tuple(value(y,"kernel_time"),str(y,"_vnext_source_id"),int_at(y,"thread_id").value_or(0));});std::map<std::tuple<std::size_t,I,I>,A> per_source;
         for(auto& row:population) {
-            const auto source=plan.frames->rows[by_key.at(key(row))].source_index;
-            per_source[{source,*int_at(row,"thread_id"),int_at(row,"_matching_window").value_or(-1)}].push_back(std::move(row));
+            const auto& physical=plan.frames->rows[by_key.at(key(row))];
+            if(members.operation&&detection_mode=="frame_duration")
+                row["_detected_duration_ms"]=double(physical.end_ns-physical.start_ns)/1e6;
+            per_source[{physical.source_index,*int_at(row,"thread_id"),int_at(row,"_matching_window").value_or(-1)}].push_back(std::move(row));
         }
         population.clear();
         for(auto& group:per_source) {
