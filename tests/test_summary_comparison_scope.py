@@ -37,6 +37,26 @@ def test_partial_comparison_partitions_and_bounds_do_not_borrow_extra_execution(
     assert {e['execution_id'] for e in part['unmatched']['executions']}=={'extra','shared'}
 
 
+def test_trailing_whitespace_unifies_saved_keys_counts_and_catalog(tmp_path):
+    from perfsage.vnext.operation_count_projection import operation_comparison
+    from perfsage.vnext.finding_evidence import operation_key as evidence_key
+    from perfsage.vnext.target_admission import operation_key
+
+    op,sources,rows,_=data(tmp_path)
+    for row,suffix in zip(rows, ['\n',' \t\r\n','']):
+        row['scope'].update(application='App',test_case_name='Case',operation_name='click'+suffix)
+    catalog=dict(source_id='b',test_case_name='Case',test_case_execution_id='shared',
+                 operation_name='click\r',operation_index=1,time_domain='trace',start_us=100,end_us=190)
+    assert operation_key(dict(catalog,operation_name=' \t\n')) is None
+    assert evidence_key(op)==evidence_key(dict(op,atom_scene_operation='click\n'))
+    for population,records in [(rows,[]),([rows[0],rows[2]],[catalog])]:
+        result=select_scope([op],population,sources,records,lambda:None)
+        assert result['allowed_keys']=={'op':{('Case','shared','1','click')}}
+        assert set(result['windows'])=={'t','b'}
+    group,=operation_comparison(rows,2,1)['rows']
+    assert (group['atom_scene_operation'],group['target_count'],group['baseline_count'])==('click',2,1)
+
+
 @pytest.mark.parametrize('change',['execution','operation','index','missing_file'])
 def test_same_name_or_same_source_does_not_authorize_noncorresponding_operation(tmp_path,change):
     op,sources,rows,_=data(tmp_path);rows=rows[:2]

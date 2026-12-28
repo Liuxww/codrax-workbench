@@ -41,7 +41,7 @@ def save_source_operations(sources, manifest):
                     offset = clock['offset_ns']
                 if scope['end_us'] * 1000 <= first + offset or scope['start_us'] * 1000 >= last + offset:
                     continue
-            names.add((scope['test_case_name'], str(scope['test_case_execution_id']), scope['operation_name']))
+            names.add((scope['test_case_name'], str(scope['test_case_execution_id']), scope['operation_name'].rstrip()))
         if names:
             source['report_operations'] = sorted(names)
 
@@ -94,10 +94,13 @@ class BaselineTraceLinks:
             card = row.get('frame_card') or {}
             case = case or display['test_scene_name'] or card.get('test_scene_name')
             operation = operation or display['atom_scene_operation'] or card.get('atom_scene_operation')
+        operation = operation.rstrip() if operation else None
         return (None if case == '未提供用例' else case, str(execution or ''),
                 None if operation == '未提供操作' else operation)
 
     def add(self, key, sid):
+        if key[2]:
+            key = (key[0], key[1], key[2].rstrip())
         if side := self.sources.get(sid, {}).get('side'):
             self.operations[side].add(key)
         if all(key) and (url := self.source_urls.get(sid)):

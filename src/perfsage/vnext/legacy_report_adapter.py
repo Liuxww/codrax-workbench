@@ -32,7 +32,7 @@ def _scope(finding):
         return next((str(raw[name]) for name in names if raw.get(name) not in (None,'')), '')
     return dict(app_name=inferred_application(raw) or take('application','app','app_name'),
                 test_scene_name=take('test_case','case','test_scene_name','case_name','test_case_name'),
-                atom_scene_operation=take('operation','operation_name','atom_scene_operation'),
+                atom_scene_operation=take('operation','operation_name','atom_scene_operation').rstrip(),
                 operation_ordinal=raw.get('operation_ordinal',raw.get('operation_index')))
 
 

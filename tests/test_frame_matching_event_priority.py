@@ -65,6 +65,26 @@ def test_navigation_adjacency_can_outweigh_distant_previous_resume(tmp_path,plat
 
 
 @pytest.mark.parametrize('platform',['aosp','guest','harmony'])
+@pytest.mark.parametrize('offset_us',[100000,100001])
+def test_adjacent_event_exception_needs_both_callbacks_within_100ms(tmp_path,platform,offset_us):
+    lane='harmony' if platform=='harmony' else 'aosp'
+    resume,focus=(('H:JsUIAbility::OnForeground','H:JsUIAbility::OnBackground') if lane=='harmony'
+                  else ('ActivityResume','MSG_WINDOW_FOCUS_CHANGED'))
+    result=execute(tmp_path,
+        [frame(41,3.-offset_us/1e6,.06,platform=lane),frame(42,3.02,.005,platform=lane)],
+        [frame(91,2.975,.005,platform=lane),frame(92,3.02,.005,platform=lane)],
+        target_calls=[(100,resume,1.2,1.201),(100,focus,3.,3.001)],
+        baseline_calls=[(100,resume,2.78,2.781),(100,focus,3.,3.001)],
+        selected_platform=platform,application_name='com.example.app')
+    _,row,ref=match_for(result,41)
+    if offset_us==100000:
+        assert ref['frame_identity']==91
+        assert row['selection_evidence']['same_ordinal_before']==1
+    else:
+        assert ref is None and row['status']=='unmatched'
+
+
+@pytest.mark.parametrize('platform',['aosp','guest','harmony'])
 def test_paired_event_prefers_second_callback_over_closer_third(tmp_path,platform):
     kind='harmony' if platform=='harmony' else 'aosp'
     calls=[(100,'H:JsUIAbility::OnForeground' if kind=='harmony' else 'ActivityResume',1.,1.001)]

@@ -1,5 +1,6 @@
 #include "trace_time.h"
 #include "unit_operations_detail.h"
+#include "operation_name.h"
 #include "unit_business.h"
 #include "package_identity.h"
 #include "unit_execution_progress.h"
@@ -705,6 +706,9 @@ V enrich_operation_scope(V scope,const V* record,const V* source) {
     fill("operation_id",{"operation_id"});
     fill("operation_index",{"operation_index","operation_ordinal"});
     fill("operation_name",{"operation_name","atom_scene_operation","operation"});
+    for(const auto* field:{"operation_name","atom_scene_operation","operation"})
+        if(auto* label=get(scope,field);label&&std::holds_alternative<std::string>(label->data))
+            *label=normalized_operation_name(label->text());
     return scope;
 }
 }
@@ -717,7 +721,7 @@ std::string operation_identity(const V& scope,const std::string& side,bool for_m
     identity["test_case_execution_id"]=scope_value(scope,{"test_case_execution_id","execution_id","execution","test_scene_trial_id"});
     identity["operation_id"]=scope_value(scope,{"operation_id"});
     identity["operation_index"]=scope_value(scope,{"operation_index","operation_ordinal"});
-    identity["operation_name"]=scope_value(scope,{"operation_name","atom_scene_operation","operation"});
+    identity["operation_name"]=normalized_operation_name(scope_value(scope,{"operation_name","atom_scene_operation","operation"}));
     const auto case_name=string(&identity["test_case_name"]);
     const auto execution=string(&identity["test_case_execution_id"]);
     const auto name=string(&identity["operation_name"]);
@@ -797,7 +801,7 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
             if(start==events.end())continue;
             const auto& [owner,opening]=start->second;
             if(str(*opening,"marker_identity")!=str(*point,"marker_identity")||
-               str(*opening,"operation_name")!=str(*point,"operation_name"))continue;
+               normalized_operation_name(str(*opening,"operation_name"))!=normalized_operation_name(str(*point,"operation_name")))continue;
             if(owner!=i)bridges[owner]=it->first;
             start=events.end();
         }
@@ -926,7 +930,7 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
             for(auto it=starts.begin();it!=starts.end();++it) {
                 check_cancelled(control);
                 const auto& [begin,point]=*it;
-                const auto name=str(point,"operation_name");
+                const auto name=normalized_operation_name(str(point,"operation_name"));
                 const auto next=std::next(it);
                 ++ordinal;
                 V proof=O{{"start",point}};
@@ -937,7 +941,7 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                 }
                 for(auto e=ends.upper_bound(begin);e!=ends.end()&&(!finish||e->first<=*finish);++e) {
                     if(str(e->second,"marker_identity")!=str(point,"marker_identity")||
-                       str(e->second,"operation_name")!=name)continue;
+                       normalized_operation_name(str(e->second,"operation_name"))!=name)continue;
                     proof["end"]=e->second;
                     if(!finish)finish=e->first;
                     break;
@@ -945,9 +949,10 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                 std::set<I> fallback;
                 for(const auto& [n,a,b]:steps) {
                     const auto& step=original[n];
-                    if(a>=begin&&finish&&a<*finish&&(a!=begin||b!=*finish||str(step,"operation_name")!=name))
+                    const auto step_name=normalized_operation_name(str(step,"operation_name"));
+                    if(a>=begin&&finish&&a<*finish&&(a!=begin||b!=*finish||step_name!=name))
                         conflicts.emplace_back(O{{"start",point},{"step",step}});
-                    if(!finish&&str(step,"operation_name")==name&&a<=begin&&begin<b)fallback.insert(b);
+                    if(!finish&&step_name==name&&a<=begin&&begin<b)fallback.insert(b);
                 }
                 if(!finish&&fallback.size()==1) {
                     finish=*fallback.begin();

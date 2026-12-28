@@ -64,6 +64,15 @@ def test_scenario_priority_far_from_frame_and_end_does_not_cut(tmp_path,windowed
     assert frame['scope']['test_case_name']=='QQ 启动'
 
 
+def test_marker_suffix_keeps_original_proof_and_binds_one_operation(tmp_path):
+    source=capture(tmp_path,'one',[marker(1,'首页\u3000'),marker(3,'首页','End')])
+    result=analyze(tmp_path,[source])
+    scope,=result['scenario_catalog']['scopes']
+    assert scope['operation_name']=='首页'
+    assert scope['marker_evidence']['start']['operation_name']=='首页\u3000'
+    assert result['findings'][0]['scope']['operation_name']=='首页'
+
+
 def test_boundary_repeated_name_and_unclosed_tail(tmp_path):
     s=capture(tmp_path,'one',[marker(1,'A'),marker(2,'A'),marker(3,'last')])
     result=analyze(tmp_path,[s])

@@ -91,7 +91,7 @@ def _scope_rows(rows, source):
             start_us=start,end_us=end,
             test_case_name=str(values['test_case_name']).strip(),
             test_case_execution_id=str(values['execution_id']).strip(),
-            operation_name=str(values['operation_name']).strip()))
+            operation_name=str(values['operation_name']).rstrip()))
         source_id=row.get('source_id') or source.get('source_id')
         if source_id is not None:output[-1]['source_id']=source_id
         domain=row.get('time_domain', 'unix' if start>=UNIX_MIN_US else 'trace')
@@ -302,6 +302,7 @@ def collect(run_dir, sources, mode, tool_dir=None, timeout_seconds=120, *, prepa
     current={(source['side'],str(resolve(source.get('data_directory') or Path(source['path']).parent)),
               source['source_id']) for source in scope_sources}
     for row in facts['scopes']:
+        row['operation_name']=row['operation_name'].rstrip()
         if row.get('source_id'):
             key=(row['side'],str(resolve(row['data_directory'])),row['source_id'])
             if key in aliases:row['source_id']=aliases[key]

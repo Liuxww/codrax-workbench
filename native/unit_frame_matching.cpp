@@ -1,4 +1,5 @@
 #include "unit_frame_matching.h"
+#include "operation_name.h"
 #include "unit_operation_timeline.h"
 #include "unit_finding_source_lanes.h"
 #include "unit_execution_progress.h"
@@ -397,7 +398,7 @@ FrameDocument embedding_document(const std::vector<Prepared>& frames,
 V normalized_trace_context(V,bool);
 constexpr double strong_frame_similarity=.60,near_behavior_margin=.03;
 struct Similarity {
-    bool aligned_operation=false;
+    bool aligned_operation=false,service_drift=false;
     bool valid=false,window_phase_supported=false,crosses_paired_event=false,early_ordinal_match=false;Components components;double score=0.;A reasons;
     double key_event_weight=0.,key_event_similarity=0.;
     double ordinal_weight=0.,behavior_rank=0.;
@@ -906,7 +907,17 @@ int key_event_priority(const V& a,const V& b) {
 double event_offset_similarity(double gap) {
     return std::exp(-.5*std::pow(gap/60000.,2));
 }
-struct KeyEventSignal {double weight=0.,similarity=0.;bool distance_conflict=false;};
+struct KeyEventSignal {double weight=0.,similarity=0.;bool distance_conflict=false,service_drift=false;};
+// Delivery order can describe the scene, but asynchronous service creation
+// cannot calibrate a UI callback or veto it by distance.
+bool service_event(const V& position,bool previous) {
+    const auto* meaning=get(position,previous?"before_meaning":"after_meaning");
+    return meaning&&meaning->text().rfind("serviceCreate:",0)==0;
+}
+bool ui_event_clock(const V& position,bool previous) {
+    return !truthy(get(position,previous?"before_ambiguous":"after_ambiguous"))&&
+        !service_event(position,previous);
+}
 KeyEventSignal key_event_signal(const V& a,const V& b,const Similarity& candidate) {
     const auto* left=get(a,"_operation_event_position");const auto* right=get(b,"_operation_event_position");
     KeyEventSignal result;if(!left||!right)return result;
@@ -925,7 +936,12 @@ KeyEventSignal key_event_signal(const V& a,const V& b,const Similarity& candidat
         // Either frame near a paired event makes its offset informative.
         // Reject only a large absolute gap with a clear near/far split.
         const double nearest=std::min(*dx,*dy),gap=std::abs(*dx-*dy);
-        if(nearest<=250000.&&gap>200000.&&gap>=2.*nearest) {
+        const bool near_far=nearest<=250000.&&gap>200000.&&gap>=2.*nearest;
+        if(service_event(*left,side)||service_event(*right,previous)) {
+            if(near_far||(nearest<=key_event_window_us&&gap>key_event_tolerance_us))result.service_drift=true;
+            continue;
+        }
+        if(near_far) {
             // The other end of this same event interval can be a stronger
             // landmark. Both callbacks must be adjacent to it and closer to
             // it on their own clocks. Never bypass a crossing or input gap.
@@ -1234,7 +1250,7 @@ static AssignmentScore frame_assignment_gain(const Similarity& fact,I duration,B
     const bool compatible=conflict==0.&&!fact.crosses_paired_event;
     // Positive shared behavior can survive a relayout/redraw disagreement.
     // A paired event between the callbacks still separates the scenes.
-    const bool prefer_status=!feature("weak_drawing_alignment");
+    const bool prefer_status=!feature("weak_drawing_alignment")&&!feature("weak_service_timing");
     const double p1=prefer_status&&priority==BaselinePriority::jank&&!fact.crosses_paired_event&&!feature("ordinal_reference")&&
         (compatible||feature("full_window_similarity")>0.);
     const double p2=prefer_status&&compatible&&priority==BaselinePriority::radar_normal;
@@ -1431,11 +1447,11 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             const auto* bx=get(b[j].frame,"_operation_event_position");
             double animation_error=-1.;
             if(tx&&bx) {
-                const auto paired=[&](const char* id,const char* ambiguous) {
+                const auto paired=[&](const char* id,bool previous) {
                     return value(*tx,id)>0&&int_at(*tx,id)==int_at(*bx,id)&&
-                        !truthy(get(*tx,ambiguous))&&!truthy(get(*bx,ambiguous));
+                        ui_event_clock(*tx,previous)&&ui_event_clock(*bx,previous);
                 };
-                const bool left=paired("before_id","before_ambiguous"),right=paired("after_id","after_ambiguous");
+                const bool left=paired("before_id",true),right=paired("after_id",false);
                 const double t=value(*tx,"elapsed_us"),q=value(*bx,"elapsed_us");
                 const double u=value(*tx,"remaining_us"),r=value(*bx,"remaining_us");
                 if(left&&right&&t+u>0&&q+r>0) {
@@ -1560,7 +1576,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                     if(value(*left,id)<=0||int_at(*left,id)!=int_at(*right,id))continue;
                     const auto field=before?"reverse_frame_ordinal":"frame_ordinal";
                     const auto x=int_at(*left,field),y=int_at(*right,field);
-                    if(!x||!y)continue;
+                    if(!x||!y||!ui_event_clock(*left,!before)||!ui_event_clock(*right,!before))continue;
                     const auto last=std::max(*x,*y),gap=std::abs(*x-*y);
                     const auto distance=before?"remaining_us":"elapsed_us";
                     const double elapsed=std::max(value(*left,distance),value(*right,distance));
@@ -1584,6 +1600,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             }
             row[j].key_event_weight=signal.weight;
             row[j].key_event_similarity=signal.similarity;
+            row[j].service_drift=signal.service_drift;
         }
         // Weighted Dice over distinct (thread role, point) pairs. Missing
         // evidence on either side leaves the original score intact.
@@ -1760,7 +1777,14 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 peak=std::max(peak,v.score);
             }
             // Near-identical redraws cannot be ordered by tiny score differences.
-            for(auto& v:row)if(v.behavior_rank>0.&&peak-v.score<=near_behavior_margin)v.behavior_rank=peak;
+            for(auto& v:row) {
+                if(v.behavior_rank>0.&&peak-v.score<=near_behavior_margin)v.behavior_rank=peak;
+                // Service drift alone never rejects a candidate. With a strong
+                // alternative, do not promote a weak callback on status alone.
+                if(v.service_drift&&peak>0.&&v.valid&&!v.behavior_rank&&!v.early_ordinal_match&&
+                   v.key_event_weight==0.)
+                    v.components["weak_service_timing"]=1.;
+            }
             // A different phase or an onset paired to a later burst still
             // competes on its own evidence, without a status-only advantage.
             if(const auto phase=int_at(a[i].frame,"_drawing_pair")) {
@@ -4999,7 +5023,11 @@ V provider_for(const V& input,const std::string& source_id,const std::string& si
     const auto* provider=get(input,"provider_events");if(!provider)return V::array();if(object(provider))return copy(get(*provider,source_id));A result;
     if(const auto* rows=array(provider)){for(const auto& row:*rows){if(truthy(get(row,"_unresolved_source"))||(has(row,"source_id")&&str(row,"source_id")!=source_id)||str(row,"side")!=side)continue;
         const auto mismatch=[&](std::initializer_list<const char*> scope_fields,std::initializer_list<const char*> event_fields){const auto expected=first_string(scope,scope_fields),actual=first_string(row,event_fields);return !expected.empty()&&!actual.empty()&&expected!=actual;};
-        if(mismatch({"test_case","test_case_name","test_scene_name"},{"test_case_name"})||mismatch({"test_case_execution_id","execution","execution_id","test_case_id","test_scene_trial_id","trial_id"},{"test_case_execution_id"})||mismatch({"operation_ordinal","operation_index"},{"operation_ordinal","operation_index"})||mismatch({"operation","operation_name"},{"operation_name"}))continue;result.push_back(row);
+        if(mismatch({"test_case","test_case_name","test_scene_name"},{"test_case_name"})||mismatch({"test_case_execution_id","execution","execution_id","test_case_id","test_scene_trial_id","trial_id"},{"test_case_execution_id"})||mismatch({"operation_ordinal","operation_index"},{"operation_ordinal","operation_index"}))continue;
+        const auto expected=normalized_operation_name(first_string(scope,{"operation","operation_name","atom_scene_operation"}));
+        const auto actual=normalized_operation_name(str(row,"operation_name"));
+        if(!expected.empty()&&!actual.empty()&&expected!=actual)continue;
+        result.push_back(row);
     }}
     return result;
 }

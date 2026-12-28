@@ -19,12 +19,13 @@ def operation_execution_coverage(sources, scopes, *, include_sequences=False):
 
     catalog = defaultdict(lambda: defaultdict(set))
     for row in scopes:
-        if not row.get('operation_name') or row.get('_unresolved_source'):
+        name = (row.get('operation_name') or '').rstrip()
+        if not name or row.get('_unresolved_source'):
             continue
         key = (row.get('side'), directory(row.get('data_directory')),
                str(row.get('test_case_name') or '').strip(),
                str(row.get('test_case_execution_id') or row.get('execution_id') or '').strip())
-        catalog[key][row.get('source_id')].add((row.get('operation_index'), row['operation_name']))
+        catalog[key][row.get('source_id')].add((row.get('operation_index'), name))
 
     known, unknown, with_files = defaultdict(set), set(), set()
     labels = defaultdict(set)

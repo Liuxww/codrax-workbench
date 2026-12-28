@@ -60,10 +60,11 @@ def select_scope(operations, rows, sources, catalog, check):
     # Saved operation catalogs also cover baseline operations with zero jank.
     for scope in catalog:
         check();sid=aliases.get(scope.get('source_id'))
-        if sid is None:continue
+        key=operation_key(scope)
+        if sid is None or key is None:continue
         for oid,op in ops.items():
-            if scope.get('test_case_name')!=op['test_scene_name'] or scope.get('operation_name')!=op['atom_scene_operation']:continue
-            register(oid,sid,operation_key(scope),_window(scope))
+            if scope.get('test_case_name')!=op['test_scene_name'] or key[3]!=op['atom_scene_operation'].rstrip():continue
+            register(oid,sid,key,_window(scope))
     for oid,op in ops.items():
         for record in (op.get('startup_state_comparison') or {}).get('executions') or []:
             check();sid=aliases.get(record.get('source_id'));scope=record.get('scope') or {}

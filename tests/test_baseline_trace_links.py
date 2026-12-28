@@ -48,6 +48,13 @@ def test_unmatched_cards_share_verified_sources_before_render_and_refresh(platfo
         assert 'baseline_traces' not in view.baseline_links.project(row['frame_card'], other)
 
 
+def test_saved_catalog_and_frame_link_use_same_operation_suffix_rule():
+    links = BaselineTraceLinks(dict(sources=[dict(source_id='b', side='baseline', path='/b.sys',
+                                                report_operations=[['case','1','op\r\n']])]))
+    row = dict(scope=dict(test_case_name='case', test_case_execution_id='1', operation_name='op \t'))
+    assert links.project({}, row)['baseline_traces'][0]['source_id'] == 'b'
+
+
 def test_saved_operation_aliases_and_card_fields_do_not_link_unknown_operations():
     links = BaselineTraceLinks(dict(sources=[dict(source_id='b', side='baseline', path='/b.sys')]))
     links.add(links.key(dict(scope=dict(test_case_execution_id='1', test_scene_name='case', operation='op'))), 'b')

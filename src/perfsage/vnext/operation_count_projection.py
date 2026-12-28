@@ -15,7 +15,7 @@ def operation_key(row,aliases=None):
     scope=_scope(row);card=row.get('frame_card') or {}
     key=(scope['app_name'] or card.get('app_name') or '未提供应用',
          scope['test_scene_name'] or card.get('test_scene_name') or '未提供用例',
-         scope['atom_scene_operation'] or card.get('atom_scene_operation') or '未提供操作')
+         scope['atom_scene_operation'] or (card.get('atom_scene_operation') or '').rstrip() or '未提供操作')
     return aliases.get(key,key) if aliases else key
 
 
@@ -53,12 +53,16 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
     # Reconcile distinct keys once, before projecting counts. The native port
     # never receives event arrays, cards or the underlying trace.
     alignment=list(alignment)
+    for i,lane in enumerate(alignment):
+        name=lane['atom_scene_operation'].rstrip()
+        if name!=lane['atom_scene_operation']:
+            alignment[i]=dict(lane,atom_scene_operation=name)
     threshold_counts=list(threshold_counts)
     keys=dict.fromkeys(groups)
     keys.update(dict.fromkeys(excluded))
     keys.update(dict.fromkeys((x['app_name'],x['test_scene_name'],x['atom_scene_operation']) for x in alignment))
     keys.update(dict.fromkeys(operation_key({'scope':x}) for x in threshold_counts))
-    keys.update(dict.fromkeys(application_keys))
+    keys.update(dict.fromkeys((app,scene,name.rstrip()) for app,scene,name in application_keys))
     aliases={}
     ambiguous=set()
     if len(keys)>1 and any(len(k[0] or '')==15 for k in keys):

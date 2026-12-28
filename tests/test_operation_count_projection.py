@@ -34,6 +34,19 @@ def test_only_counted_operations_receive_comparison_evidence(monkeypatch,platfor
     assert single['rows'][0]['operation_alignment']==lanes[:1]
 
 
+def test_operation_suffix_unifies_lanes_and_fallback_cards_without_mutating_input(monkeypatch):
+    from perfsage.vnext import operation_behavior_report
+    monkeypatch.setattr(operation_behavior_report,'drawing_observations',lambda lanes: [])
+    lane=dict(app_name='App',test_scene_name='Case',atom_scene_operation='Open\n')
+    base=row('b','baseline',None)
+    base['frame_card']=dict(atom_scene_operation='Open\t')
+    comparison=projection.operation_comparison([row('a','target','Open '),base],1,1,alignment=[lane])
+    group,=comparison['rows']
+    assert (group['target_count'],group['baseline_count'])==(1,1)
+    assert group['operation_alignment']==[dict(lane,atom_scene_operation='Open')]
+    assert lane['atom_scene_operation']=='Open\n'
+
+
 def test_alignment_comm_group_preserves_sources_and_collisions():
     tail='example.package'
     app='org.'+tail

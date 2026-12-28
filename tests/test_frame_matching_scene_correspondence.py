@@ -4,6 +4,49 @@ from test_native_frame_matching_m02 import actual_m02_candidate, isolated_marker
 from test_native_cleanup_matching_sync import execute, frame, match_for
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_operation_suffix_does_not_split_frame_scope(tmp_path, platform):
+    lane = 'harmony' if platform == 'harmony' else 'aosp'
+    result = execute(tmp_path, [frame(41, 1.1, .08, platform=lane)],
+                     [frame(91, 1.1, .006, platform=lane)], selected_platform=platform,
+                     baseline_operation='open \t\r\n\u3000\xa0')
+    _, row, ref = match_for(result, 41)
+    assert row['status'] == 'baseline_normal'
+    assert ref['scope']['operation_name'] == 'open'
+
+
+@pytest.mark.parametrize('name', [' open', 'op en', 'op\nen'])
+def test_significant_operation_spaces_remain_distinct(tmp_path, name):
+    result = execute(tmp_path, [frame(41, 1.1, .08)], [frame(91, 1.1, .006)], baseline_operation=name)
+    _, row, ref = match_for(result, 41)
+    assert ref is None and row['sub_reason'] == 'no_same_operation_baseline'
+    assert '缺少同名操作' in row['reason_summary']
+
+
+def test_same_operation_without_baseline_frames_is_not_missing_name(tmp_path):
+    result = execute(tmp_path, [frame(41, 1.1, .08)], [frame(91, 1.1, .006)],
+                     baseline_operation='open\n', operation_windows={
+                         'target': [(1, 800000, 2000000)], 'baseline': [(1, 1500000, 2000000)]})
+    _, row, ref = match_for(result, 41)
+    assert ref is None and row['sub_reason'] == 'no_same_operation_baseline'
+    assert '同次操作窗口内没有可用帧' in row['reason_summary']
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+@pytest.mark.parametrize('offset', [.04, .26, .45, -.26])
+def test_async_service_has_no_key_event_vote_or_distance_veto(tmp_path, platform, offset):
+    service = 'serviceCreate: CreateServiceData{className=com.example.app.MainService packageName=com.example.app}'
+    start = 1.5 - offset
+    result = execute(tmp_path, [frame(41, 1.5, .08)], [frame(91, 1.5, .006)],
+                     target_calls=[(100, service, 1.48, 1.481)],
+                     baseline_calls=[(100, service, start, start + .001)], selected_platform=platform)
+    _, row, ref = match_for(result, 41)
+    assert ref and ref['frame_identity'] == 91
+    assert row['selection_evidence']['target_event_position']['before_meaning'].startswith('serviceCreate:')
+    assert row['similarity_components']['key_event_priority_weight'] == 0
+    assert 'same_ordinal_after' not in row['selection_evidence']
+
+
 @pytest.mark.parametrize('separator,radar_ms,expected,priority', [
     (':', 0, 400, 'long_ordinary'), ('=', 0, 400, 'long_ordinary'),
     (' ', 0, 400, 'long_ordinary'), ('', 0, 400, 'long_ordinary'),
@@ -66,6 +109,36 @@ def test_long_call_support_accounts_for_duration_and_end_gap(tmp_path):
     assert close > compare('earlier', 1.31, 1.455) > 0
     assert close > compare('shorter', 1.45, 1.495) > 0
     assert compare('short', 1.494, 1.495) == 0
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_service_drift_preserves_the_other_ui_event_clock(tmp_path, platform):
+    service = 'serviceCreate: CreateServiceData{className=com.example.app.MainService packageName=com.example.app}'
+    def compare(path, extra):
+        result = execute(path, [frame(41, 1.12, .08)], [frame(91, 1.14, .006)],
+                         target_calls=[(100, 'ActivityResume', 1., 1.001)] + extra[:1],
+                         baseline_calls=[(100, 'ActivityResume', 1., 1.001)] + extra[1:],
+                         selected_platform=platform)
+        _, row, ref = match_for(result, 41)
+        assert ref['frame_identity'] == 91
+        return row['similarity_components']['key_event_priority_weight']
+    weight = compare(tmp_path/'resume', [])
+    assert weight > 0
+    assert compare(tmp_path/'mixed', [(100, service, 1.7, 1.701), (100, service, 1.2, 1.201)]) == weight
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_weak_service_timing_cannot_promote_unrelated_long_callback(tmp_path, platform):
+    service = 'serviceCreate: CreateServiceData{className=com.example.app.MainService packageName=com.example.app}'
+    calls = [(100, service, 1., 1.001)]
+    paint = ('BuildCart', 'BindCart', 'PaintCart')
+    result = execute(tmp_path, [frame(41, 1.111275, .08, paint)],
+                     [frame(90, 1.150497, .005, paint), frame(91, 1.344477, .005, ('Other',))],
+                     target_calls=calls, baseline_calls=calls, selected_platform=platform)
+    _, row, ref = match_for(result, 41)
+    assert {c['frame_id']: c['baseline_priority'] for c in row['preanalysis_candidates']} == {
+        90: 'ordinary', 91: 'long_ordinary'}
+    assert ref['frame_identity'] == 90
 
 
 def test_service_scene_selects_normal_baseline_after_corresponding_creation(tmp_path):

@@ -3,7 +3,8 @@ from .contracts import stable_id
 
 
 def operation_key(row):
-    return stable_id('operation', (row.get('app_name'), row.get('test_scene_name'), row.get('atom_scene_operation')))
+    name = row.get('atom_scene_operation')
+    return stable_id('operation', (row.get('app_name'), row.get('test_scene_name'), name.rstrip() if name else name))
 
 
 def with_supplemental_operations(overview):

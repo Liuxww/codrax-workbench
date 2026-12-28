@@ -27,6 +27,14 @@ def catalogue(tmp_path):
     return sources, scopes
 
 
+def test_sequence_deduplicates_operation_suffixes_at_same_ordinal(tmp_path):
+    sources, scopes = catalogue(tmp_path)
+    scopes.append(dict(scopes[0], operation_name='滑动 \r\n'))
+    coverage = operation_execution_coverage(sources[:1], scopes, include_sequences=True)
+    execution, = coverage['operation_index_coverage']
+    assert execution['operation_sequence'] == [(i,'滑动') for i in range(1,11)]
+
+
 def test_same_case_compares_both_versions_and_other_executions_on_reuse(tmp_path):
     sources, scopes = catalogue(tmp_path)
     metadata = _annotate_operation_coverage(dict(scopes=scopes), sources)
