@@ -3123,7 +3123,14 @@ C++ 内核、分析规则和缓存版本。此接口同时适用于本地与 HTT
 components、failjs、pid_info、report，不进入其子树、不对其叶文件 stat。此为原始采集布局的
 显式排除规则，不通过额外递归探测判断任意目录是否含 Trace；其他目录继续扫描，以保留
 hitrace、inode 和命名操作文件。显式文件与非共享目录的扫描规则保持。
-仍保留扫描前后目录身份、别名拒绝、叶文件单次 no-follow stat、取消、确定顺序与失败语义。
+共享 Trace 目录首轮立即扫描。枚举前后目录属性一致就直接准备，不等待也不重复扫描。
+若目录对象未被替换，但枚举期间目录大小或时间戳发生变化，先等 5 分钟再扫描。
+复扫重新授权，按筛选后的 Trace、操作列表和 inode 文件比较相邻两轮的路径、归属和
+文件指纹。复扫期间目录未变且清单一致，才冻结该轮清单并开始准备。否则再等 5 分钟，
+第三轮仍不稳定才以 `input_changed` 失败。属性检查不保证检测到所有原地写入。
+三轮共用同一次任务执行和原有时间预算，等待期间可取消，不增加状态，也不提前登记资产。
+目录被替换或变成链接、重解析点仍拒绝发布。保留叶文件单次 no-follow stat 和确定顺序。
+已冻结清单不重新枚举。不可读、共享盘断连、授权变更仍按原错误处理。
 
 部署 limits.prepare_workers 是独立准备 IO 总预算，默认 8，可设为 16（接受正整数）；
 limits.workers 继续约束分析。活跃及存活 recovery_required 任务只占用所属种类的预算，
@@ -7999,11 +8006,11 @@ AnalysisRequest 增加可选 test_case_names 非空字符串数组，去重前�
 
 目录扫描属于 Python 输入 IO。`input_scan.scan_input(path, workers, cancelled, report)` 使用最多 workers 个线程并发扫描目录，清单仍按原目录字典顺序发布。复用一次不跟随链接的文件属性读取完成发现阶段的类型、大小、属性身份检查：Unix 复用 DirEntry.stat，Windows 使用一次 os.stat 取得完整设备号和文件号，不能使用缺少这些字段的 DirEntry.stat。目录下降前及枚举后验证属性，准备与分析仍重新授权路径并检查身份，不跨阶段缓存安全决策。不可变原始 Trace 身份验证后没有内容读取，不再紧接一次重复 stat；内容读取路径保留读后校验。
 
-`execution_progress` 在 input_discovery 阶段输出 found_operations、found_inode、found_sys：按已通过路径/常规文件准入的 `side + kind + 规范绝对路径` 计唯一已找到文件，多来源累计；target/baseline 各计，重叠目录和同文件的重复选择不加倍。该显示计数不去重或丢弃不同 root/context/selection_root 的清单条目，最终处理项数仍以清单 entries 为准。辅助格式/工具解析发生于后续阶段，发现数不表示其内容已验证。重试完整/冻结清单不重扫或重放增加发现数。回调只在协调线程触发且保持节流；scanned_directories、scanned_files 只用于诊断日志，不再投影到前端计数。发现阶段没有可信总数，前端展示三类累计数量，不展示扫描文件数、百分比或剩余时间。保留取消、CIFS OSError 可重试、目录变更拒绝及未完成清单不发布约定。
+`execution_progress` 在 input_discovery 阶段输出 found_operations、found_inode、found_sys：按已通过路径/常规文件准入的 `side + kind + 规范绝对路径` 计唯一已找到文件，多来源累计；target/baseline 各计，重叠目录和同文件的重复选择不加倍。该显示计数不去重或丢弃不同 root/context/selection_root 的清单条目，最终处理项数仍以清单 entries 为准。辅助格式/工具解析发生于后续阶段，发现数不表示其内容已验证。重试完整/冻结清单不重扫或重放增加发现数。回调只在协调线程触发且保持节流；scanned_directories、scanned_files 只用于诊断日志，不再投影到前端计数。发现阶段没有可信总数，前端展示三类累计数量，不展示扫描文件数、百分比或剩余时间。保留取消、CIFS OSError 可重试、目录身份变更拒绝及未完成清单不发布约定。
 
 共享 root_id 的目录 trace 准备，原始 Trace 仍只接受直属 hitrace 的 .sys，inode 沿既有识别与目录绑定。操作文件扩展为所选目录内任意非忽略路径的 `用例名_stepinfo.txt`（仅后缀大小写不敏感，前缀非空），不接受其他 TXT、压缩后缀或 StepInfo 派生格式。`attach_inventory` 按文件名去掉末尾 `_stepinfo.txt` 后的完整用例名，与原始 `用例名_执行ID/hitrace` 身份精确匹配，在 side、root_id、selection_root、context_key 内建立索引，保留全部匹配文件并稳定去重路径。候选操作文件可以跨用例兄弟目录集中存放；文件名不提供执行 ID，各执行仍独立请求工具并按返回用例名与执行 ID 校验。名称匹配优先；没有匹配时保留原用例直属 casesteptime 与显式旧辅助输入兼容，不能将集中目录中其他用例的命名 TXT 通过祖先目录回退借给当前用例。过滤仍发生在 leaf stat、哈希、读取和登记之前，保留忽略目录、授权、禁止链接、前后指纹、配额、取消和排序。已冻结清单不自动重扫，版本 context_key 分组、跨语言接口、时钟／C++ 帧匹配、统计口径和缓存版本不变。
 
-准备阶段诊断复用现有 worker stderr → store.root/logs/job-attempt.log，不新增日志目录或后台线程，不调整全服务日志等级。worker input_preparation 记录 job/attempt/dataset 身份；input_discovery、input_hash/input_identity、operation_sequence、scope_catalog、inode_mapping、input_registration 记录开始/结束与 monotonic elapsed_s，现有轮询/数据处理点约5秒限频进展。阻塞的单次 OS 调用期间不伪造进展。日志共用已计算三类计数，附内部忽略/路径过滤/重复选择汇总、worker数、basename、缓存与失败/取消代码；不输出 Trace 内容、URL 查询参数或完整配置。collect 的可选 on_progress 只观察已有 future 的等待/完成，不改变操作规则、预算和返回顺序。
+准备阶段诊断复用现有 worker stderr → store.root/logs/job-attempt.log，不新增日志目录或后台线程，不调整全服务日志等级。worker input_preparation 记录 job/attempt/dataset 身份；input_discovery、input_hash/input_identity、operation_sequence、scope_catalog、input_registration 记录开始/结束与 monotonic elapsed_s，现有轮询/数据处理点约5秒限频进展。inode 文件在准备阶段按采集目录登记，进度回调使用 inode_registration，清单保留原文件路径和 deferred 标记。阻塞的单次 OS 调用期间不伪造进展。日志共用已计算三类计数，附内部忽略/路径过滤/重复选择汇总、worker数、basename、缓存与失败/取消代码；不输出 Trace 内容、URL 查询参数或完整配置。collect 的可选 on_progress 只观察已有 future 的等待/完成，不改变操作规则、预算和返回顺序。
 
 ## 鸿蒙 VSync 交付周期与完整窗口图（2026-10-15）
 

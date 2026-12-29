@@ -82,8 +82,11 @@ def scan_input(path,workers,cancelled,report,*,ignored_names=(),select_leaf=None
                       else entry.stat(follow_symlinks=False))
                 leaves.append((target,info))
                 if not _alias(info) and stat.S_ISREG(info.st_mode):found.append((target,info))
-        if directory_identity(directory.lstat())!=directory_identity(before):
+        after=directory.lstat()
+        if directory_identity(after)!=directory_identity(before):
             raise DirectoryScanError('input_changed')
+        if directory_identity is not fingerprint and fingerprint(after)!=fingerprint(before):
+            skipped['changed_directories']=1
         updates.put((files,directory,found,skipped))
         return directories,leaves,1
 

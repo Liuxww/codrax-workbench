@@ -77,11 +77,18 @@ def test_real_worker_log_contains_preparation_stages_counts_and_outcome(environm
     assert 'found_operations=1' in text and 'found_inode=1' in text and 'found_sys=1' in text
     assert 'filtered_files=1' in text
     if mode=='completed':
-        stages=['input_discovery','input_identity','operation_sequence','scope_catalog','inode_mapping','input_registration']
+        stages=['input_discovery','input_identity','operation_sequence','scope_catalog','input_registration']
         positions=[text.index('stage='+stage+' status=started') for stage in stages]
         assert positions==sorted(positions)
         assert 'stage=input_preparation status=completed elapsed_s=' in text
         assert 'stage=input_registration status=completed' in text
+        # Discovery registers the original inode file. Path extraction is deferred.
+        assert 'stage=inode_mapping ' not in text
+        with store.db() as db:
+            manifest=json.loads(db.execute('SELECT manifest FROM datasets WHERE id=?',(dataset,)).fetchone()[0])
+        mapping,=manifest['prepared_metadata']['maps']
+        assert mapping['deferred'] and Path(mapping['path'])==case/'inode/map.data'
+        assert Path(mapping['data_directory'])==case
     else:
         assert 'error_code='+mode in text
         status='cancelled' if mode=='cancelled' else 'failed'
@@ -89,3 +96,69 @@ def test_real_worker_log_contains_preparation_stages_counts_and_outcome(environm
     with store.db() as db:
         row=db.execute("SELECT status FROM jobs WHERE id='prepare-log'").fetchone()
     assert row['status']==('failed' if mode=='file_limit_exceeded' else mode)
+
+
+@pytest.mark.parametrize('outcome',['completed','failed','cancelled'])
+def test_worker_waits_for_two_matching_shared_scans_in_one_attempt(environment,monkeypatch,caplog,outcome):
+    from contextlib import contextmanager
+    import os
+    from perfsage.workbench import worker
+    from test_workbench_execution import create_job
+    store,root=environment
+    folder=root/'hitrace';folder.mkdir()
+    (folder/'one.sys').write_bytes(TRACE)
+    dataset=admit(store,[dict(root_id='root',relative_path='.')])
+    job=create_job(store,'prepare-stable',{},kind='prepare',dataset=dataset,project_id='project',creator='user',
+                   status='preparing')
+    waits=[]
+    actual_wait=inputs._wait_for_shared_scan
+    scandir=os.scandir
+    late=folder/'late.sys'
+
+    @contextmanager
+    def changing_directory():
+        with scandir(folder) as entries:
+            yield entries
+        before=folder.stat()
+        late.write_bytes(TRACE)
+        os.utime(folder,ns=(before.st_atime_ns,before.st_mtime_ns+2_000_000_000))
+
+    monkeypatch.setattr(os,'scandir',lambda path: changing_directory() if path==folder and not late.exists() else scandir(path))
+
+    def wait(seconds,cancelled):
+        waits.append(seconds)
+        with store.db() as db:
+            row=db.execute('SELECT j.status,j.attempt,j.error_code,a.status,d.status,d.error_code,d.manifest '
+                           'FROM jobs j JOIN attempts a ON a.job_id=j.id AND a.number=j.attempt '
+                           'JOIN datasets d ON d.id=j.dataset_id WHERE j.id=?',(job['id'],)).fetchone()
+            assert tuple(row[:4])==('preparing',1,None,'running')
+            assert row[4] in ('accepted','preparing') and row[5:]==(None,None)
+            assert not db.execute('SELECT 1 FROM assets WHERE dataset_id=?',(dataset,)).fetchone()
+        assert 'status=failed' not in caplog.text
+        if outcome=='cancelled':
+            with store.db(write=True) as db:
+                db.execute('UPDATE jobs SET cancel_requested=1 WHERE id=?',(job['id'],))
+            actual_wait(seconds,cancelled)
+        if outcome=='failed':
+            (folder/f'late-{len(waits)}.sys').write_bytes(TRACE)
+
+    monkeypatch.setattr(inputs,'_wait_for_shared_scan',wait)
+    worker.execute_job(store,job['id'],1)
+    assert waits==([300] if outcome=='cancelled' else [300,300])
+    assert caplog.text.count('stage=input_discovery status=started')==(1 if outcome=='cancelled' else 3)
+    assert caplog.text.count('stage=input_preparation status=started')==1
+    assert caplog.text.count('stage=input_preparation status='+outcome)==1
+    with store.db() as db:
+        row=db.execute('SELECT status,attempt,error_code FROM jobs WHERE id=?',(job['id'],)).fetchone()
+        assert (row[0],row[1])==(outcome,1)
+        attempts=db.execute('SELECT number,status FROM attempts WHERE job_id=?',(job['id'],))
+        assert [tuple(a) for a in attempts]==[(1,outcome)]
+        data=db.execute('SELECT status,error_code,manifest FROM datasets WHERE id=?',(dataset,)).fetchone()
+        if outcome=='completed':
+            assert data['status']=='ready' and row['error_code'] is None
+            manifest=json.loads(data['manifest'])
+            assert manifest['complete'] and sorted(e['name'] for e in manifest['entries'])==['late.sys','one.sys']
+        else:
+            assert data['status']==outcome and data['manifest'] is None
+            assert not db.execute('SELECT 1 FROM assets WHERE dataset_id=?',(dataset,)).fetchone()
+            if outcome=='failed':assert row['error_code']==data['error_code']=='input_changed'

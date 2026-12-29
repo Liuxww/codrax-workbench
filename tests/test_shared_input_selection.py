@@ -113,17 +113,29 @@ def test_shared_filter_never_descends_into_reparse_directory(tmp_path,monkeypatc
     assert [path for path,_ in rows]==[alias]
 
 
-def test_shared_selection_retains_change_cancellation_and_quota_guards(environment,monkeypatch):
+def test_shared_selection_retains_cancellation_and_quota_guards(environment):
     store,root=environment;folder=root/'hitrace';folder.mkdir()
     for index in range(3):(folder/('%d.sys'%index)).write_bytes(b'x')
     dataset=admit(store,[dict(root_id='root',relative_path='.')],dict(max_files=2))
     with pytest.raises(WorkbenchError,match='file_limit_exceeded'):inputs.prepare_dataset(store,dataset)
     with pytest.raises(WorkbenchError,match='cancelled'):inputs.prepare_dataset(store,dataset,lambda:True)
-    calls=[]
-    def changed(info):calls.append(info);return [len(calls)]
-    monkeypatch.setattr(input_scan,'fingerprint',changed)
+
+
+def test_shared_scan_rejects_directory_becoming_a_reparse_point(tmp_path,monkeypatch):
+    original=Path.lstat
+    visited=False
+    def changed(path):
+        nonlocal visited
+        info=original(path)
+        if path==tmp_path:
+            if visited:
+                return SimpleNamespace(st_dev=info.st_dev,st_ino=info.st_ino,
+                                       st_mode=info.st_mode,st_file_attributes=0x400)
+            visited=True
+        return info
+    monkeypatch.setattr(Path,'lstat',changed)
     with pytest.raises(WorkbenchError,match='input_changed'):
-        input_scan.scan_input(root,1,lambda:False,lambda *args:None,shared_trace_directory=True)
+        input_scan.scan_input(tmp_path,1,lambda:False,lambda *args:None,shared_trace_directory=True)
 
 
 def test_real_preparation_counts_and_scoped_inventory_survive_frozen_retry(environment,monkeypatch,caplog):

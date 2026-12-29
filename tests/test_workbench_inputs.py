@@ -474,26 +474,69 @@ def test_first_trace_hash_is_recorded_without_freshness_checks(environment,monke
     assert result['entries'][0]['sha256']==hashlib.sha256(TRACE).hexdigest()
 
 
-def test_directory_changes_during_discovery_are_not_published(environment, monkeypatch):
-    import perfsage.workbench.inputs as inputs
+@pytest.mark.parametrize('change,wait_count', [
+    ('stable', 0), ('new_file', 2), ('remove_noise', 1), ('append', 2), ('remove_selected', 2),
+    ('replace_directory', 0),
+])
+def test_shared_discovery_waits_only_after_a_directory_change(environment, monkeypatch, change, wait_count):
+    from contextlib import contextmanager
+    from perfsage.workbench import inputs
     store, root = environment
-    (root / 'a.trace').write_bytes(TRACE)
+    folder = root / 'hitrace'
+    folder.mkdir()
+    (folder / 'one.sys').write_bytes(TRACE)
+    (folder / 'two.ftrace').write_bytes(TRACE)
+    (folder / 'sync.tmp').touch()
     dataset = admit(store, [dict(root_id='root', relative_path='.')])
-    original = inputs.os.scandir
-    class ChangingDirectory:
-        def __enter__(self):
-            self.directory = original(root)
-            return self
-        def __exit__(self, *args):
-            self.directory.close()
-        def __iter__(self):
-            yield from self.directory
-            (root / 'late.trace').write_bytes(TRACE)
-    monkeypatch.setattr(inputs.os, 'scandir', lambda path: ChangingDirectory())
-    with pytest.raises(WorkbenchError, match='input_changed'):
-        prepare_dataset(store, dataset)
-    with store.db() as db:
-        assert db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset,)).fetchone()[0] is None
+    original = os.scandir
+    scans = []
+    waits = []
+
+    @contextmanager
+    def changing_directory(path):
+        with original(path) as entries:
+            yield entries
+        if path != folder:
+            return
+        scans.append(path)
+        if len(scans) > 1 or change == 'stable':
+            return
+        if change == 'replace_directory':
+            folder.rename(root / 'original')
+            folder.mkdir()
+        elif change == 'new_file':
+            (folder / 'late.sys').write_bytes(TRACE)
+        elif change == 'remove_selected':
+            (folder / 'one.sys').unlink()
+        elif change == 'append':
+            with (folder / 'one.sys').open('ab') as stream:
+                stream.write(TRACE)
+        else:
+            (folder / 'sync.tmp').unlink()
+        # Make the timestamp change deterministic even on coarse filesystems.
+        os.utime(folder, (1700000000, 1700000000))
+
+    monkeypatch.setattr(os, 'scandir', changing_directory)
+    monkeypatch.setattr(inputs, '_wait_for_shared_scan', lambda seconds, cancelled: waits.append(seconds))
+    if change == 'replace_directory':
+        with pytest.raises(WorkbenchError, match='input_changed'):
+            prepare_dataset(store, dataset)
+        assert not waits
+        with store.db() as db:
+            assert db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset,)).fetchone()[0] is None
+        return
+    manifest = prepare_dataset(store, dataset, workers=2)
+    assert manifest['complete'] and not manifest['errors']
+    expected = ['one.sys', 'two.ftrace']
+    if change == 'new_file':
+        expected.insert(0, 'late.sys')
+    if change == 'remove_selected':
+        expected.remove('one.sys')
+    assert [item['name'] for item in manifest['entries']] == expected
+    if change == 'append':
+        assert manifest['entries'][0]['size'] == 2 * len(TRACE)
+    assert prepare_dataset(store, dataset) == manifest
+    assert waits == [300] * wait_count and len(scans) == wait_count + 1
 
 
 def test_uploaded_input_reuses_download_identity_before_prepare(environment):

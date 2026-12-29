@@ -6,6 +6,7 @@ submits an engine task, downloads a URL, or selects a private configuration.
 import errno
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path, PureWindowsPath
 import stat
@@ -613,7 +614,7 @@ def _authorized_path(store, project_id, item):
     return resolve_relative(managed, relative), None
 
 
-def _discover(store, dataset, request, cancelled, limits, progress=None, *, workers=None):
+def _discover(store, dataset, request, cancelled, limits, progress=None, *, workers=None, diagnostics=None):
     sources = request.get('sources')
     if not isinstance(sources, list) or not sources:
         raise WorkbenchError('invalid_input_sources')
@@ -625,7 +626,7 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
     found_counts=dict(found_operations=0,found_inode=0,found_sys=0)
     found=set()
     selected={}
-    scan_diagnostics=dict(ignored_names=0,filtered_files=0,repeated_selection=0)
+    scan_diagnostics=dict(ignored_names=0,filtered_files=0,repeated_selection=0,changed_directories=0)
     if selection:scan_diagnostics['skipped_traces']=0
     with store.db() as db:
         setting=db.execute("SELECT value FROM settings WHERE key='shared-directory-allowlist'").fetchone()
@@ -734,6 +735,7 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                 raise WorkbenchError('input_unavailable',503,retryable=True) from None
         reporter.report('input_discovery',len(candidates),len(candidates),force=True,
             scanned_directories=scanned_directories,scanned_files=scanned_files,found_counts=found_counts,diagnostics=scan_diagnostics)
+        if diagnostics is not None:diagnostics.update(scan_diagnostics)
         manifest=dict(schema=1, frozen=True, complete=False, entries=[], candidates=candidates, errors=errors)
         if selection:
             from .trace_selection import digest
@@ -822,6 +824,40 @@ def _input_results(values,check,workers,cancelled):
                                        lambda:_check_cancel(cancelled))
 
 
+def _wait_for_shared_scan(seconds, cancelled):
+    deadline=time.monotonic()+seconds
+    while True:
+        _check_cancel(cancelled)
+        remaining=deadline-time.monotonic()
+        if remaining<=0:return
+        time.sleep(min(1,remaining))
+
+
+def _stable_discovery(store,dataset,request,cancelled,limits,progress,workers):
+    """Only a changing shared directory needs consecutive matching inventories."""
+    previous=None
+    interval=300
+    for scan in range(1,4):
+        metrics={}
+        proposed=_discover(store,dataset,request,cancelled,limits,progress,workers=workers,diagnostics=metrics)
+        changed=metrics['changed_directories']
+        if scan==1 and not changed:
+            return proposed
+        # Asset IDs are allocated afresh on each scan. Compare the selected files instead.
+        snapshot=[(item['root_id'],item['root_revision'],item['side'],item['kind'],item['path'],item['fingerprint'])
+                  for item in proposed['candidates'] if item.get('root_id') and item.get('selection_root')]
+        if not changed and snapshot==previous:
+            return proposed
+        if scan==3:
+            raise WorkbenchError('input_changed',409)
+        logging.getLogger(__name__).warning(
+            'stage=input_discovery dataset_id=%s scan=%d changed_directories=%d candidates=%d next_scan_seconds=%d',
+            dataset['id'],scan,changed,len(snapshot),interval)
+        previous=snapshot
+        del proposed
+        _wait_for_shared_scan(interval,cancelled)
+
+
 def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *, workers=None):
     from .dataset_views import manifest_summary,save_manifest_summary
     """Freeze a selection once, then hash/check its exact files on every retry."""
@@ -872,7 +908,7 @@ def prepare_dataset(store, dataset_id, cancelled=lambda: False, progress=None, *
             if manifest is None:
                 from .zip_uploads import expand
                 sources=expand(store,dataset,request.get('sources',[]),limits,cancelled)
-                proposed = _discover(store, dataset, dict(request,sources=sources), cancelled, limits,progress=progress,workers=workers)
+                proposed = _stable_discovery(store,dataset,dict(request,sources=sources),cancelled,limits,progress,workers)
                 summary=manifest_summary(proposed)
                 with store.db(write=True) as db:
                     prior = db.execute('SELECT manifest FROM datasets WHERE id=?', (dataset_id,)).fetchone()[0]
