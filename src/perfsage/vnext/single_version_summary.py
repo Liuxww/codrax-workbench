@@ -214,8 +214,7 @@ def _count(frames, members):
 def _trace_samples(context, packets, saved_frames, check, *, selected_only=False):
     from .operation_agent_summary import _statistics_workers
 
-    inputs = SummarySourceInputs(context.run, context.manifest, getattr(context, 'source_lifecycle', None),
-                                 compute_admission=getattr(context, 'compute_admission', None))
+    inputs = SummarySourceInputs.for_context(context)
     # Preserve bounded window export and its evidence scope. Only share the query pool.
     with inputs.cached(workers=_statistics_workers(context), reuse_facts=False):
         _collect_samples(context, inputs, packets, saved_frames, check, selected_only)
@@ -843,7 +842,7 @@ def _operation_settings(context):
 
 
 def edit_summaries(context, result, check, *, on_progress=None):
-    from .operation_agent_summary import map_operation_rows
+    from .operation_agent_summary import map_operation_rows, operation_sources
     from .operation_summary import compose_operation_summary
 
     if context.manifest['config'].get('analysis_intensity') == 'low':
@@ -861,15 +860,16 @@ def edit_summaries(context, result, check, *, on_progress=None):
     comparison = overview['operation_comparison']
     options = {}
     if settings and context.manifest['config'].get('workbench_agent_policy') in ('version-goal/13','version-goal/14'):
-        options['source_inputs']=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
-            compute_admission=getattr(context,'compute_admission',None))
+        options['source_inputs']=operation_sources(context)
 
     def edit(row):
         check()
         return compose_operation_summary(row, settings, check, has_baseline=False,
                                          execution_coverage=overview.get('operation_execution_coverage'), **options)
 
-    rows = map_operation_rows(comparison['rows'], edit, candidates=len(comparison['rows']), phase='first')
+    resources = getattr(context, 'summary_resources', None)
+    rows = map_operation_rows(comparison['rows'], edit, candidates=len(comparison['rows']), phase='first',
+                              slots=getattr(resources, 'prose_slots', None))
     outcomes = Counter()
     for row in rows:
         revision = (row.get('operation_evidence') or {}).get('operation_summary') or {}
@@ -947,7 +947,7 @@ def finalize_version(context, result, check):
 
 
 def refresh_investigation_summaries(context, result, check, *, investigate=None):
-    from .operation_agent_summary import revise_while_investigating
+    from .operation_agent_summary import revise_while_investigating, operation_sources
     from .finding_evidence import operation_key as identity
     from .operation_summary import compose_operation_summary
     from .summary_investigation_json import rank_investigations, refresh_investigation_html
@@ -957,9 +957,7 @@ def refresh_investigation_summaries(context, result, check, *, investigate=None)
     # Archived first reports can lack the evidence packet required for synthesis.
     review_version = overview.get('main_agent') or (
         settings and (summary_directory(context)/'version-summary'/'single-version-evidence.json').is_file())
-    inputs = (SummarySourceInputs(context.run, context.manifest, getattr(context, 'source_lifecycle', None),
-                                  compute_admission=getattr(context, 'compute_admission', None))
-              if settings and context.manifest.get('sources') else None)
+    inputs = operation_sources(context) if settings and context.manifest.get('sources') else None
 
     def collect(completed):
         if investigate:
@@ -974,7 +972,8 @@ def refresh_investigation_summaries(context, result, check, *, investigate=None)
                                          execution_coverage=overview.get('operation_execution_coverage'),
                                          source_inputs=inputs)
 
-    result = revise_while_investigating(result, collect, revise, check)
+    resources = getattr(context, 'summary_resources', None)
+    result = revise_while_investigating(result, collect, revise, check, slots=getattr(resources, 'prose_slots', None))
     if review_version:
         return finalize_version(context,result,check)
     overview = result['overview']

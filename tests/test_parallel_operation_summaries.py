@@ -1,5 +1,6 @@
 """Operation composition may finish out of order. Publication must not."""
-from threading import Barrier, Event, get_ident
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, BoundedSemaphore, Event, get_ident
 from types import SimpleNamespace
 
 import pytest
@@ -189,8 +190,42 @@ def test_first_draft_cancellation_still_aborts_batch(workers):
     def cancel(row):
         raise native_unit.NativeUnitCancelled('cancelled')
 
+    slots = BoundedSemaphore(workers)
     with pytest.raises(native_unit.NativeUnitCancelled):
-        ops.map_operation_rows([{}, {}], cancel, candidates=workers, phase='first')
+        ops.map_operation_rows([{}, {}], cancel, candidates=workers, phase='first', slots=slots)
+    assert all(slots.acquire(blocking=False) for _ in range(workers))
+
+
+def test_platform_draft_and_revisions_share_all_prose_slots(monkeypatch):
+    limit = ops.OPERATION_PROSE_WORKERS
+    resources = SimpleNamespace(prose_slots=BoundedSemaphore(limit))
+    # At the rendezvous every callback is still holding its permit.
+    full = []
+    ready = Barrier(limit, action=lambda: full.append(not resources.prose_slots.acquire(blocking=False)))
+
+    def compose(row, *args, investigation=None, **kwargs):
+        ready.wait(5)
+        return dict(row, revised=investigation is not None)
+
+    monkeypatch.setattr(single, '_operation_settings', lambda *_: None)
+    monkeypatch.setattr(single, 'finalize_version', lambda ctx, result, check: result)
+    monkeypatch.setattr(operation_summary, 'compose_operation_summary', compose)
+
+    def run(platform):
+        context = SimpleNamespace(manifest=dict(config={}), report_platform=platform, summary_resources=resources)
+        count = 1 if platform == 'harmony' else limit - 1
+        rows = [dict(app_name='app', test_scene_name='scene', atom_scene_operation=str(i)) for i in range(count)]
+        groups = [dict(row, agent_analysis={}) for row in reversed(rows)]
+        result = dict(overview=dict(operation_comparison=dict(rows=rows), agent_version_summary={},
+                                    main_agent=dict(policy='version-goal/14'), trace_frame_analysis=dict(groups=groups)))
+        summarize = single.edit_summaries if platform == 'harmony' else single.refresh_investigation_summaries
+        output = summarize(context, result, lambda: None)
+        return [row['revised'] for row in output['overview']['operation_comparison']['rows']]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(run, ('harmony', 'guest'))) == [[False], [True] * (limit - 1)]
+    assert full == [True]
+    assert all(resources.prose_slots.acquire(blocking=False) for _ in range(limit))
 
 
 def test_large_batch_limits_concurrency_without_dropping_operations():

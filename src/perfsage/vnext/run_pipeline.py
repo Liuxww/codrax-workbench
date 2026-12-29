@@ -1,8 +1,10 @@
 """Console task identity and native-result publication boundaries."""
 from __future__ import annotations
 from dataclasses import dataclass,field
+from functools import wraps
 from contextlib import nullcontext
 from pathlib import Path
+from threading import BoundedSemaphore, Lock
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Protocol, TYPE_CHECKING
 if TYPE_CHECKING:
     from .source_lifecycle import BatchSourceLifecycle
@@ -39,6 +41,27 @@ class ComputeAdmission(Protocol):
 
 
 
+def summary_worker(worker, slots):
+    """Hold shared capacity only while executing one item, never while joining a batch."""
+    if slots is None:
+        return worker
+
+    @wraps(worker)
+    def admitted(*args, **kwargs):
+        with slots:
+            return worker(*args, **kwargs)
+    return admitted
+
+
+@dataclass(frozen=True)
+class SummaryResources:
+    """One run's concurrency limits and acquisition owners across report platforms."""
+    source_locks: Dict[str, Lock]
+    query_slots: BoundedSemaphore
+    statistics_slots: BoundedSemaphore
+    prose_slots: BoundedSemaphore
+
+
 @dataclass(frozen=True)
 class AnalysisContext:
     """Run identity, imported configuration snapshot and orchestration resources."""
@@ -58,6 +81,7 @@ class AnalysisContext:
 
     report_platform: Optional[str] = None
     operation_forecast: Optional['OperationForecast'] = field(default=None,repr=False,compare=False)
+    summary_resources: Optional[SummaryResources] = field(default=None,repr=False,compare=False)
 
     def execution_input(self):
         """Borrow frozen input and execution resources, without exposing Catalog."""

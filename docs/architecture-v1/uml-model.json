@@ -2901,7 +2901,8 @@
       "kind": "orchestrator",
       "members": [
         "empty_jank_scope(layout, overview) excludes explicitly zero jank on all applicable sides from summary dispatch, progress, recovery and replay. Keep each platform in the report.",
-        "SummaryPublication.operation_progress: publish first comparison snapshot per participating platform, keep operation progress and recovery receipts current, persist one combined terminal report",
+        "run_platform_summaries -> AnalysisContext.summary_resources: concurrent Harmony and guest workers share SummaryResources, compute admission, source locks and endpoint capacity. Single-platform runs stay inline. Join before terminal publication or cancellation cleanup.",
+        "SummaryPublication.operation_progress: serialize snapshot merges, publish the first comparison and each supplemental dispatch per platform, count actual completions and persist one combined terminal report in original order",
         "Direct final publication: CompletedReportSource.iter_records(on_card) -> CardRecords.publication_rows -> FrameReportScan.packed -> SavedFrameCards. Share up to 4 MiB of verified compressed rows by global position across platforms, reapply display and ledger projections. Misses use ResultReader.",
         "SummaryPublication -> PublishedCardRows -> write_frame_preview: sealed CardRecords or PreviewRows. FrameReportScan.refresh projects current links and metadata. Workbench revisions link verified frames. replace_frame_metadata exports standalone terminal output.",
         "frame_render_identity + report_file_identity: retain HTML only for identical terminal inputs and unchanged files within the same sealed publication. Always export standalone JSON.",

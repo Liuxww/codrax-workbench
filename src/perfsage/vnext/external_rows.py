@@ -6,6 +6,7 @@ The temporary file is private, automatically closed, and never a Trace input.
 """
 import json
 import tempfile
+from threading import Lock
 
 
 def encode_rows(value,encoder,*,row_transform=None,encoded_rows=None):
@@ -46,6 +47,7 @@ class JsonRows(list):
         self._spool_limit=spool_bytes
         self._file=(tempfile.SpooledTemporaryFile(max_size=spool_bytes,mode='w+b',buffering=65536,dir=directory)
                     if spool_bytes else tempfile.TemporaryFile(mode='w+b',buffering=65536,dir=directory))
+        self._read_lock=Lock()
         self._spans=[]
         self._summary=summary;self._summaries=[]
 
@@ -73,11 +75,15 @@ class JsonRows(list):
 
     def __len__(self):return len(self._spans)
 
+    def _read_bytes(self,start,length):
+        # Concurrent summary readers share the same file position after spooling.
+        with self._read_lock:
+            if self._file.tell()!=start:self._file.seek(start)
+            return self._file.read(length)
+
     def __getitem__(self,index):
         if isinstance(index,slice):return [self[i] for i in range(*index.indices(len(self)))]
-        start,length=self._spans[index]
-        if self._file.tell()!=start:self._file.seek(start)
-        return json.loads(self._file.read(length))
+        return json.loads(self._read_bytes(*self._spans[index]))
 
     def __iter__(self):
         for index in range(len(self)):yield self[index]
@@ -93,8 +99,7 @@ class JsonRows(list):
     def iter_encoded(self):
         """Replay owned compact UTF-8 rows without decoding their JSON objects."""
         for start,length in self._spans:
-            if self._file.tell()!=start:self._file.seek(start)
-            yield self._file.read(length).decode('utf8')
+            yield self._read_bytes(start,length).decode('utf8')
 
     def close(self):self._file.close()
     def __enter__(self):return self

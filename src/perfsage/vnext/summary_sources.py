@@ -14,6 +14,7 @@ from perfsage import native_unit
 from perfsage.native_trace_text import export_frame_window, export_window
 
 from .case_working_set import release_batch, remove_owned
+from .run_pipeline import summary_worker
 from .source_preparation import prepare_sources, native_raw_format
 from .source_snapshot import _source_location_error, _source_snapshot_error
 
@@ -35,6 +36,7 @@ def uncached_summary_executor(inputs):
 
 def map_summary_queries(inputs, query, items):
     pool = getattr(inputs, 'query_pool', None)
+    query = summary_worker(query, getattr(inputs, 'query_slots', None))
     started=perf_counter()
     count=0
     for count,result in enumerate(map(query, items) if pool is None else pool.map(query, items),1):
@@ -65,7 +67,16 @@ def load_frame_catalogues(inputs, application, ranges, catalogues, check):
 
 
 class SummarySourceInputs:
-    def __init__(self, run, manifest, lifecycle=None, *, compute_admission=None, source_locks=None):
+    @classmethod
+    def for_context(cls, context):
+        resources = getattr(context, 'summary_resources', None)
+        forecast = getattr(context, 'operation_forecast', None)
+        return cls(context.run, context.manifest, getattr(context, 'source_lifecycle', None),
+                   compute_admission=getattr(context, 'compute_admission', None),
+                   source_locks=resources.source_locks if resources else getattr(forecast, 'source_locks', None),
+                   query_slots=resources.query_slots if resources else None)
+
+    def __init__(self, run, manifest, lifecycle=None, *, compute_admission=None, source_locks=None, query_slots=None):
         self.run = Path(run)
         self.sources = {row['source_id']: row for row in manifest['sources']}
         self.configuration = manifest['config']
@@ -78,6 +89,7 @@ class SummarySourceInputs:
         self._source_locks = source_locks if source_locks is not None else {key: Lock() for key in self._source_keys.values()}
         self._receipt_lock = Lock()
         self.query_pool = None
+        self.query_slots = query_slots
         self._query = None
         self._receipts = {'frame_profile': {}, 'targeted_resource': {}, 'workbench_frame': {}}
         self._receipt_bytes = dict.fromkeys(self._receipts, 0)

@@ -47,9 +47,10 @@ class CompletedReportSource:
 
     def iter_records(self,index,*,summary=False,io_marks=False,on_card=None):
         """Stream final frame-page rows; never build an intermediate case JSON."""
+        # A concurrent platform scan must not evict this case's live cursor.
         with self.lock:
             db,identity,saved=self._read_header(index)
-        yield from self._iter_records(db,identity,saved['frame_order'],summary=summary,io_marks=io_marks,on_card=on_card)
+            yield from self._iter_records(db,identity,saved['frame_order'],summary=summary,io_marks=io_marks,on_card=on_card)
 
     def read_case(self,index,fields):
         """Read case metadata and stream summary rows from the same verified header."""

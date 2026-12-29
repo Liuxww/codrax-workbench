@@ -213,8 +213,7 @@ def compare(context, plan, operation, check, *, allow_trace=True):
         if allow_trace and not measured and missing and all(type(ref['thread_id']) is int and ref['thread_id'] > 0
                                             and ref['frame_ns'] <= 30_000_000_000 for ref in missing):
             if source_inputs is None:
-                source_inputs = SummarySourceInputs(context.run, context.manifest,
-                    getattr(context, 'source_lifecycle', None), compute_admission=getattr(context, 'compute_admission', None))
+                source_inputs = SummarySourceInputs.for_context(context)
             try:
                 with source_inputs.borrow([row['source_id'] for row in missing], check) as sources, \
                         TemporaryDirectory(dir=context.run) as scratch:

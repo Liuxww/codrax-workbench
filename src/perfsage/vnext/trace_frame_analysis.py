@@ -16,13 +16,17 @@ SCHEMA='trace-frame-analysis/1'
 
 class FrameBudget:
     """Shared rate-limit retry allowance. Existing CLI deadlines stay unchanged."""
-    def __init__(self,*,sample,notify):
+    def __init__(self,*,sample,notify,limited=None):
         self.sample=sample
         self.notify=notify
-        self.reason=None
+        self.limited=limited if limited is not None else Event()
+
+    @property
+    def reason(self):
+        return 'rate_limited' if self.limited.is_set() else None
 
     def rate_limit(self,attempt):
-        if attempt>=3:self.reason='rate_limited'
+        if attempt>=3:self.limited.set()
         self.notify(attempt)
 
 
@@ -227,8 +231,7 @@ def analyze(context,result,groups,*,cancelled=lambda:False,on_progress=None,resu
     except native_unit.NativeUnitCancelled:raise
     except Exception as error:preparation_error=error
     if source_inputs is None:
-        source_inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
-            compute_admission=getattr(context,'compute_admission',None))
+        source_inputs=SummarySourceInputs.for_context(context)
     from .frame_problem_index import representative_targets, single_version_checks
     representatives=representative_targets(result)
     checks=single_version_checks(manifest,result)

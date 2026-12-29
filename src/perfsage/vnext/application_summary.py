@@ -229,6 +229,7 @@ def add_application_summaries(context, result, cancelled):
     if not comparison or not comparison['rows']:
         return result
     from .operation_agent_summary import OPERATION_PROSE_WORKERS
+    from .run_pipeline import summary_worker
     from .run_control import cancellation_requested
     paired = result['report_layout']['has_baseline']
     intensity = context.manifest['config'].get('analysis_intensity', 'medium')
@@ -248,6 +249,8 @@ def add_application_summaries(context, result, cancelled):
 
     check()
     rows, operations = application_statistics(overview, paired)
+    resources = getattr(context, 'summary_resources', None)
+    summarize = summary_worker(summarize, getattr(resources, 'prose_slots', None))
     with ThreadPoolExecutor(max_workers=min(OPERATION_PROSE_WORKERS,len(rows)), thread_name_prefix='app-summary') as pool:
         updated = list(pool.map(summarize, enumerate(rows)))
     return dict(result, overview=dict(overview, application_comparison=dict(comparison, rows=updated)))

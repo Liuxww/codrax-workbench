@@ -1,5 +1,5 @@
 """Bounded operation investigations followed by reuse-first version synthesis."""
-from .run_pipeline import summary_directory
+from .run_pipeline import summary_directory, summary_worker
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from collections import OrderedDict, defaultdict
 from contextlib import ExitStack
@@ -40,7 +40,7 @@ def _failed_operation(row, phase, error):
     return dict(row, operation_evidence=dict(evidence, operation_summary=dict(summary, last_attempt=attempt)))
 
 
-def map_operation_rows(rows, edit, *, candidates, phase):
+def map_operation_rows(rows, edit, *, candidates, phase, slots=None):
     """Finish a batch in report order before publishing or reviewing it."""
     def compose(row):
         try:
@@ -50,6 +50,7 @@ def map_operation_rows(rows, edit, *, candidates, phase):
         except Exception as error:
             return _failed_operation(row, phase, error)
 
+    compose = summary_worker(compose, slots)
     workers = min(OPERATION_PROSE_WORKERS, candidates)
     started = monotonic()
     if workers < 2:
@@ -62,12 +63,13 @@ def map_operation_rows(rows, edit, *, candidates, phase):
     return updated
 
 
-def revise_while_investigating(result, investigate, revise, check):
+def revise_while_investigating(result, investigate, revise, check, *, slots=None):
     """Submit terminal operation receipts immediately, then publish in report order."""
     from .finding_evidence import operation_key as identity
 
     by_id = {identity(row): row for row in result['overview']['operation_comparison']['rows']}
     revisions = {}
+    revise = summary_worker(revise, slots)
     started = monotonic()
     with ThreadPoolExecutor(max_workers=OPERATION_PROSE_WORKERS, thread_name_prefix='operation-prose') as pool:
         def completed(key, analysis):
@@ -617,6 +619,18 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     return analysis
 
 
+def operation_sources(context):
+    from .summary_sources import SummarySourceInputs
+    inputs=SummarySourceInputs.for_context(context)
+    # In automatic mode the publisher has already partitioned results.
+    # The original manifest still says auto, not the observed report layer.
+    platform=getattr(context,'report_platform',None)
+    if (platform in ('guest','aosp','harmony') and inputs.configuration.get('frame_platform')=='auto'
+            and not inputs.configuration.get('frame_platform_by_side')):
+        inputs.configuration=dict(inputs.configuration,frame_platform=platform)
+    return inputs
+
+
 def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,statistics_only=False,resume_investigation=False):
     """Optional narratives cannot prevent publication of the native report."""
     from .run_control import cancellation_requested
@@ -670,17 +684,9 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
         if ((result.get('report_layout') or {}).get('has_baseline') is not False and
                 context.manifest['config'].get('summary_architecture')==ARCHITECTURE and
                 result.get('kind')!='fence-gap'):
-            from .summary_sources import SummarySourceInputs
             forecast=getattr(context,'operation_forecast',None)
-            inputs=SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
-                compute_admission=getattr(context,'compute_admission',None),
-                **({'source_locks':forecast.source_locks} if forecast else {}))
-            # In automatic mode the publisher has already partitioned results.
-            # The original manifest still says auto, not the observed report layer.
             platform=getattr(context,'report_platform',None)
-            if (platform in ('guest','aosp','harmony') and inputs.configuration.get('frame_platform')=='auto'
-                    and not inputs.configuration.get('frame_platform_by_side')):
-                inputs.configuration=dict(inputs.configuration,frame_platform=platform)
+            inputs=operation_sources(context)
             with inputs.cached(workers=_statistics_workers(context)):
                 completed=_add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs,
                                          resume_investigation=resume_investigation,recovery=recovery)
@@ -720,6 +726,8 @@ def attach_single_version_statistics(context,result,check,*,operations,paths):
         return dict(row,operation_statistics=render_operation_statistics(plan,single_version_sections=True))
 
     workers=min(len(operations),_statistics_workers(context))
+    resources=getattr(context,'summary_resources',None)
+    render=summary_worker(render,resources.statistics_slots if resources else None)
     items=zip(comparison['rows'],operations)
     if workers>1:
         with ThreadPoolExecutor(max_workers=workers,thread_name_prefix='summary-statistics') as pool:
@@ -877,8 +885,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     alignments={stable_id('operation',(row['app_name'],row['test_scene_name'],row['atom_scene_operation'])):
                 row['operation_alignment'] for row in (result['overview'].get('operation_comparison') or {}).get('rows',())
                 if row.get('operation_alignment')}
-    sources = (source_inputs or SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
-                                                      compute_admission=getattr(context,'compute_admission',None))
+    sources = (source_inputs or SummarySourceInputs.for_context(context)
                if investigate and (behavior_operations is None or behavior_operations) else None)
     source_summaries = result.get('sources', ())
     bind_evidence = {source['source_id']: {(item['thread_id'],item['start_ns']):item
@@ -1171,6 +1178,11 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
         except Exception:
             check();LOG.exception('stage=operation_statistics status=failed operation_id=%s',identity)
 
+    limits=getattr(context,'summary_resources',None)
+    if limits:
+        prepare_operation=summary_worker(prepare_operation,limits.statistics_slots)
+        finish_operation=summary_worker(finish_operation,limits.statistics_slots)
+
     def admitted(prepared):
         nonlocal depth_count, depth_delta
         for item in prepared:
@@ -1383,6 +1395,8 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     operations=select(base['overview'],has_baseline=has_baseline,statistics_only=True) if framewise else []
     inputs={row['operation_id']:row for row in operations}
     inputs.update((row['operation_id'],row) for row in selected)
+    resources=getattr(context,'summary_resources',None)
+    prose_slots=getattr(resources,'prose_slots',None)
     # Missing model configuration must not discard deterministic statistics or
     # completed Codrax results; downstream failures remain explicit receipts.
     try:config=model_settings(context)
@@ -1546,7 +1560,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 execution_coverage=overview.get('operation_execution_coverage'), **options)
             return analysis_focus.link_findings(row,config,check) if focus and custom else row
         saved_selection=identities.copy() if saved_quick_summary else set()
-        rows=map_operation_rows(comparison.get('rows',()),edit_selected,candidates=len(identities),phase='first')
+        rows=map_operation_rows(comparison.get('rows',()),edit_selected,candidates=len(identities),phase='first',slots=prose_slots)
         if draft is not None:
             row,=rows
             key=selected[0]['operation_id']
@@ -1595,7 +1609,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
             candidates=[r for r in more['overview']['operation_comparison']['rows']
                         if analysis_focus.operation_id(r) in extra_keys]
             fresh={analysis_focus.operation_id(r):r for r in
-                   map_operation_rows(candidates,edit_selected,candidates=len(candidates),phase='extra')}
+                   map_operation_rows(candidates,edit_selected,candidates=len(candidates),phase='extra',slots=prose_slots)}
             rows=[fresh.get(analysis_focus.operation_id(r),r) for r in rows]
             return rows,available_flows(fresh.values())
 
@@ -1748,8 +1762,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
     from .summary_scan import SummaryFrameScans
     scans=SummaryFrameScans(context.manifest.get('sources',[]),context.manifest.get('config',{}))
     from .summary_sources import SummarySourceInputs
-    scans.source_inputs=source_inputs or SummarySourceInputs(context.run,context.manifest,getattr(context,'source_lifecycle',None),
-        compute_admission=getattr(context,'compute_admission',None))
+    scans.source_inputs=source_inputs or SummarySourceInputs.for_context(context)
     from .summary_codrax import CodraxSummaryInvestigations
     investigations=None if framewise else CodraxSummaryInvestigations(context.run,context.manifest,version_facts[0],selected,
         result.get('sources') or [],stopped,has_baseline=has_baseline,compute_admission=getattr(context,'compute_admission',None))
@@ -1861,7 +1874,7 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 draft.report['operation_evidence']=row['operation_evidence']
             return row
 
-        return revise_while_investigating(base,investigate,revise,check)
+        return revise_while_investigating(base,investigate,revise,check,slots=prose_slots)
 
     try:
         post=(focus or {}).get('post_review') or {}

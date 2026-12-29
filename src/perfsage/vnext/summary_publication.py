@@ -4,7 +4,7 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 from time import time
-from threading import RLock
+from threading import BoundedSemaphore, Event, Lock, RLock
 
 from perfsage import native_unit
 from perfsage.report_recovery import atomic_json
@@ -301,9 +301,43 @@ def _retry_saved_summary(context,result,proof,cancelled,on_pending):
     return updated
 
 
+def run_platform_summaries(context, platforms, summarize, cancelled):
+    """Join all workers before releasing summary inputs or sealing the report."""
+    from collections import defaultdict
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from contextvars import copy_context
+    from dataclasses import replace
+    from ..runtime_storage import run_storage
+    from .operation_agent_summary import OPERATION_PROSE_WORKERS, _statistics_workers
+    from .run_pipeline import SummaryResources
+
+    if len(platforms)==1:
+        summarize(replace(context,report_platform=next(iter(platforms))),cancelled)
+        return
+
+    workers=_statistics_workers(context)
+    limit=run_storage(context.run).get('summary_source_workers')
+    forecast=context.operation_forecast
+    resources=SummaryResources(
+        source_locks=forecast.source_locks if forecast else defaultdict(Lock),
+        query_slots=BoundedSemaphore(min(workers,limit) if limit is not None else workers),
+        statistics_slots=BoundedSemaphore(workers),
+        prose_slots=BoundedSemaphore(OPERATION_PROSE_WORKERS))
+    stop=Event()
+    def stopped():return stop.is_set() or cancelled()
+    with ThreadPoolExecutor(max_workers=len(platforms),thread_name_prefix='platform-summary') as pool:
+        try:
+            futures=[pool.submit(copy_context().run,summarize,
+                        replace(context,report_platform=key,summary_resources=resources),stopped)
+                     for key in platforms]
+            for future in as_completed(futures):
+                future.result()
+        finally:
+            stop.set()
+
+
 def retry_version_summary(context,result,rows,*,cancelled):
     """Retry synthesis alone; check the saved packet for each eligible report."""
-    from dataclasses import replace
     from .frame_card_report import PlatformFindings
     from .run_publication import persist_analysis
     from .run_pipeline import ValidatedAnalysis
@@ -314,16 +348,20 @@ def retry_version_summary(context,result,rows,*,cancelled):
         publication.state['unit']='version_summaries'
         if proofs:
             reports=dict(result['platform_reports'])
-            for index,(key,item) in enumerate(proofs.items()):
+            def retry(selected,stopped):
+                key=selected.report_platform
                 meta=reports[key]
                 scoped={**result,**meta,'findings':PlatformFindings(rows,key)}
                 del scoped['platform_reports']
-                def snapshot(current,finished):
-                    reports[key]={**meta,'overview':current['overview']}
-                    publication.refresh(dict(result,platform_reports=dict(reports)),finished=finished)
-                completed=_retry_saved_summary(replace(context,report_platform=key),scoped,item,cancelled,
-                    lambda current:snapshot(current,index))
-                snapshot(completed,index+1)
+                def snapshot(current,*,done=False):
+                    with publication.lock:
+                        check_cancelled(stopped)
+                        reports[key]={**meta,'overview':current['overview']}
+                        publication.refresh(dict(result,platform_reports=dict(reports)),
+                                            finished=publication.state['finished']+int(done))
+                completed=_retry_saved_summary(selected,scoped,proofs[key],stopped,snapshot)
+                snapshot(completed,done=True)
+            run_platform_summaries(context,proofs,retry,cancelled)
             updated=dict(result,platform_reports=reports)
         else:
             updated=_retry_saved_summary(context,result,proof,cancelled,lambda current:publication.refresh(current,finished=0))
@@ -343,22 +381,23 @@ class SummaryPublication:
         # Only finalized native cards and verified preview payloads are immutable.
         self.finding_reader=PublishedCardRows(rows) if isinstance(rows,(CardRecords,PreviewRows)) else lambda:iter(rows)
         self.lock=RLock()
-        self.frame_budget=None
+        self.saved_supplements={}
+        self.frame_limited=Event()
+        self.frame_progress={}
         self.state=dict(stage='summarizing',run_id=context.manifest['run_id'],summary_unbounded=True,started_at=time(),finished=0,
             total=total,unit='operations',report_available=False,revision=0)
 
-    def single_frame_budget(self,*,resume):
+    def single_frame_budget(self,*,resume,platform=None):
         from .trace_frame_analysis import FrameBudget
         config=self.context.manifest['config']
         if config.get('analysis_intensity','medium')!='medium':return None
         def notify(attempt,*,waiting=False):
             with self.lock:
-                self.state['frame_progress']=dict(self.state['frame_progress'],rate_limit_retries=attempt,waiting_model=waiting,
-                                                  stop_reason=self.frame_budget.reason)
+                self.state['frame_progress']=dict(self.frame_progress[platform],rate_limit_retries=attempt,
+                                                  waiting_model=waiting,stop_reason=budget.reason)
                 self._notify()
-        if self.frame_budget is None:
-            self.frame_budget=FrameBudget(sample=not resume,notify=notify)
-        return self.frame_budget
+        budget=FrameBudget(sample=not resume,notify=notify,limited=self.frame_limited)
+        return budget
 
     def _notify(self):
         path=Path(self.context.run)/NAME
@@ -382,23 +421,31 @@ class SummaryPublication:
         self._notify()
         return self
 
+    def platform_finished(self,platform,finished):
+        self.state['finished']=finished
+        for name in ('platform_progress','frame_progress'):
+            if self.state.get(name,{}).get('platform')==platform:
+                self.state.pop(name)
+        if finished<self.state['total']:
+            self._notify()
+
     def refresh(self,result,*,finished,total=None,frame_platform=None):
         # Frame completions can arrive from different operation workers.
         with self.lock:
             scoped=result['platform_reports'][frame_platform] if frame_platform else result
             stage=(scoped.get('overview') or {}).get('trace_frame_analysis') or {}
             if 'deferred' in stage:
-                self.state['frame_progress']=dict(platform=frame_platform,**{k:stage[k] for k in
+                self.frame_progress[frame_platform]=dict(platform=frame_platform,**{k:stage[k] for k in
                     ('finished','total','planned','failed','deferred','native_group_checks','stop_reason') if k in stage})
+                self.state['frame_progress']=self.frame_progress[frame_platform]
             return self._refresh(result,finished=finished,total=total)
 
     def operation_progress(self,result,*,finished,total=None,platform=None,platform_index=None):
         """Publish each platform's first comparison and its supplemental dispatch, if any."""
         with self.lock:
             check_cancelled(self.cancelled)
-            first=not self.state['report_available']
+            first=not self.state['report_available'] if platform is None else platform not in self.saved_supplements
             if platform is not None:
-                first=first or self.state.get('platform_progress',{}).get('platform')!=platform
                 self.state['platform_progress']=dict(platform=platform,finished=finished,total=total)
                 finished,total=platform_index,None
             scoped=result['platform_reports'][platform] if platform is not None else result
@@ -408,9 +455,10 @@ class SummaryPublication:
             supplement=bool((receipt.get('post_review') or {}).get('admitted'))
             if supplement and receipt.get('policy') in ('version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                 supplement=[platform,len(receipt['post_reviews'])]
-            if first or 'refresh_error' in self.state or (supplement and supplement!=self.state.get('supplement_saved')):
+            if first or 'refresh_error' in self.state or (supplement and supplement!=self.saved_supplements.get(platform)):
                 saved=self._refresh(result,finished=finished,total=total)
                 if saved:
+                    self.saved_supplements[platform]=supplement
                     self.state['supplement_saved']=supplement
                 return saved
             self.state['finished']=finished

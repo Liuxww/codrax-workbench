@@ -291,11 +291,10 @@ def _investigate_published_frames(context,result,groups,publication,cancelled,*,
 
 
 def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
-    from dataclasses import replace
     from .frame_card_report import PlatformFindings
     from .operation_agent_summary import add_summaries
     from .single_version_summary import eligible as single_version, selected_operation_keys, finalize_version
-    from .summary_publication import SummaryPublication,empty_jank_scope
+    from .summary_publication import SummaryPublication,empty_jank_scope,run_platform_summaries
     from .trace_frame_analysis import eligible as ordinary_trace,frame_groups
     reports=dict(result['platform_reports'])
     config=context.manifest['config']
@@ -306,19 +305,23 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
         return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),
             finding_reader=publication.finding_reader,cancelled=cancelled)
     publication.state['unit']='platforms'
+    finished=0
     with publication:
-        for index,key in enumerate(scheduled):
+        def summarize(selected_context,cancelled):
+            nonlocal finished
             check_cancelled(cancelled)
-            meta=reports[key]
-            selected_context=replace(context,report_platform=key)
+            key=selected_context.report_platform
+            meta=result['platform_reports'][key]
             scoped={**result,**meta,'findings':PlatformFindings(rows,key)}
             del scoped['platform_reports']
             def refresh(current,**progress):
-                reports[key]={**meta,'overview':current['overview']}
-                snapshot=dict(result,platform_reports=dict(reports))
-                if not ordinary and not single:
-                    return publication.operation_progress(snapshot,platform=key,platform_index=index,**progress)
-                return publication.refresh(snapshot,finished=index,frame_platform=key)
+                with publication.lock:
+                    check_cancelled(cancelled)
+                    reports[key]={**meta,'overview':current['overview']}
+                    snapshot=dict(result,platform_reports=dict(reports))
+                    if not ordinary and not single:
+                        return publication.operation_progress(snapshot,platform=key,platform_index=finished,**progress)
+                    return publication.refresh(snapshot,finished=finished,frame_platform=key)
             ordinary=ordinary_trace(context.manifest,scoped)
             single=single_version(context.manifest,scoped)
             scoped=add_summaries(selected_context,scoped,cancelled=cancelled,statistics_only=ordinary,
@@ -331,15 +334,18 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
                 selected=selected_operation_keys(scoped['overview'],config) if single else None
                 groups=frame_groups(scoped,lambda:check_cancelled(cancelled),operation_keys=selected)
                 if groups:
-                    budget=publication.single_frame_budget(resume=resume) if single else None
+                    budget=publication.single_frame_budget(resume=resume,platform=key) if single else None
                     scoped=_analyze_frames(selected_context,scoped,groups,cancelled=cancelled,budget=budget,
                         on_progress=refresh,resume_investigation=resume or single)
             if single and investigate and not groups:
                 scoped=finalize_version(selected_context,scoped,lambda:check_cancelled(cancelled))
             scoped=add_application_summaries(selected_context,scoped,cancelled)
-            reports[key]={**meta,'overview':scoped['overview']}
-            publication.state.pop('platform_progress',None)
-            publication.state.pop('frame_progress',None)
+            with publication.lock:
+                check_cancelled(cancelled)
+                reports[key]={**meta,'overview':scoped['overview']}
+                finished+=1
+                publication.platform_finished(key,finished)
+        run_platform_summaries(context,scheduled,summarize,cancelled)
         result=persist_analysis(context,ValidatedAnalysis(result=dict(result,platform_reports=reports),groups=[]),
             finding_reader=publication.finding_reader,cancelled=cancelled)
         publication.state.update(finished=len(scheduled),report_available=True)

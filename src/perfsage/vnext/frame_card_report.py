@@ -66,8 +66,10 @@ class CardRecords:
     def frame_group_records(self):
         """Only the compact identity and operation fields are needed for dispatch."""
         for index in range(len(self.source.references)):
-            _,rows=self.source.read_case(index,('frame_card_schema',))
-            yield from rows
+            # read_case returns a lazy cursor from the shared connection cache.
+            with self.source.lock:
+                _,rows=self.source.read_case(index,('frame_card_schema',))
+                yield from rows
 
 
 class PlatformFindings:

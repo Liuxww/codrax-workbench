@@ -1275,8 +1275,7 @@ def build(context, plan, operation, check):
     reads = 0
     inputs = getattr(plan,'source_inputs',None)
     if requested:
-        inputs = inputs or SummarySourceInputs(context.run, context.manifest,
-            getattr(context, 'source_lifecycle', None), compute_admission=getattr(context, 'compute_admission', None))
+        inputs = inputs or SummarySourceInputs.for_context(context)
         for source_id, span, stage_key, items in requested:
             check()
             try:

@@ -384,14 +384,20 @@ def test_version_retry_requires_nonempty_jank_scope(tmp_path,counts,allowed):
 
 @pytest.mark.parametrize('platforms',[('android',),('harmony','guest')])
 def test_comparison_publishes_once_per_platform_then_final(tmp_path,monkeypatch,platforms,caplog):
+    from threading import Barrier
     from perfsage.vnext import operation_agent_summary,run_publication,report_publication
     from perfsage.vnext.run_pipeline import AnalysisContext
     from perfsage.vnext.result_store import read_result
     run,saved=_saved_summary_fixture(tmp_path)
     manifest=json.loads((run/'import.json').read_text('utf8'))
-    events=[];renders=[];stages=[]
+    events=[];renders=[];stages=[];recorded=[]
+    overlap=Barrier(len(platforms),timeout=10)
+    def observe(event):
+        events.append(event)
+        if 'platform_progress' in event:
+            recorded.append(task_progress(tmp_path,'run')['platform_progress'])
     context=AnalysisContext(run,manifest,manifest['config'],1,'native','frozen',
-        SimpleNamespace(stage=lambda *args,**kw:stages.append(args[1])),0,summary_observer=events.append)
+        SimpleNamespace(stage=lambda *args,**kw:stages.append(args[1])),0,summary_observer=observe)
     class Rows(list):
         def close(self):pass
     data=dict(saved,findings=Rows(saved['findings']))
@@ -407,11 +413,10 @@ def test_comparison_publishes_once_per_platform_then_final(tmp_path,monkeypatch,
         for i in [0,0,*range(1,total+1)]:
             updated=dict(result,overview=dict(result['overview'],done=i))
             on_progress(updated,finished=i,total=total)
-            assert events[-1]['revision']==len(renders)
-            if selected.report_platform:
-                assert task_progress(tmp_path,'run')['platform_progress']==dict(
-                    platform=selected.report_platform,finished=i,total=total)
-            else:assert events[-1]['finished']==i
+            overlap.wait()
+            if not selected.report_platform:
+                assert events[-1]['revision']==len(renders)
+                assert events[-1]['finished']==i
         return dict(updated,overview=dict(updated['overview'],final=True))
     monkeypatch.setattr(operation_agent_summary,'add_summaries',summarize)
     monkeypatch.setattr(report_publication,'render_trace_report',render)
@@ -425,10 +430,114 @@ def test_comparison_publishes_once_per_platform_then_final(tmp_path,monkeypatch,
     scoped=final.get('platform_reports') or {'android':final}
     assert all(row['overview']['final'] and row['overview']['done']==12//len(platforms) for row in scoped.values())
     if len(platforms)>1:
-        assert renders[1]['platform_reports']['harmony']['overview']['final']
-        assert renders[1]['platform_reports']['guest']['overview']['done']==0
+        assert list(scoped)==list(platforms)
+        assert all(v['overview']['done']==0 for v in renders[1]['platform_reports'].values())
+        assert recorded==[e['platform_progress'] for e in events if 'platform_progress' in e]
+        for key in platforms:
+            progress=[e['platform_progress'] for e in events if e.get('platform_progress',{}).get('platform')==key
+                      and e['finished']==0]
+            assert progress==[dict(platform=key,finished=i,total=6) for i in [0,0,*range(1,7)]]
+        assert list(dict.fromkeys(e['finished'] for e in events))==[0,1,2]
+        assert events[-1]['finished']==events[-1]['total']==2
     for stage in ('analysis_persistence','result_encoding','analysis_render'):
         assert caplog.text.count('stage='+stage+' ')==len(renders)
+
+
+def test_platform_workers_share_source_capacity_and_keep_bindings_separate(tmp_path,monkeypatch):
+    from threading import Barrier
+    from perfsage import runtime_storage
+    from perfsage.vnext.operation_agent_summary import operation_sources
+    from perfsage.vnext.run_pipeline import AnalysisContext
+    from perfsage.vnext.summary_publication import run_platform_summaries
+    from perfsage.vnext.summary_sources import map_summary_queries
+
+    config=dict(frame_platform='auto')
+    manifest=dict(config=config,sources=[dict(source_id='a',path='capture')])
+    admission=SimpleNamespace(capacity=4)
+    context=AnalysisContext(tmp_path,manifest,config,1,'native','fixture',None,0,compute_admission=admission)
+    monkeypatch.setattr(runtime_storage,'run_storage',lambda run:dict(summary_source_workers=2))
+    both=Barrier(2,timeout=10)
+    owners={}
+    def summarize(selected,stopped):
+        inputs=operation_sources(selected)
+        assert inputs.compute_admission is admission
+        assert inputs.configuration['frame_platform']==selected.report_platform
+        owners[selected.report_platform]=inputs._source_locks['capture']
+        def query(item):
+            both.wait()
+            assert not inputs.query_slots.acquire(blocking=False)
+            both.wait()
+            return item
+        with inputs.cached(workers=4,reuse_facts=False):
+            assert list(map_summary_queries(inputs,query,[selected.report_platform]))==[selected.report_platform]
+    run_platform_summaries(context,('harmony','guest'),summarize,lambda:False)
+    assert owners['harmony'] is owners['guest']
+    assert config==dict(frame_platform='auto')
+
+
+@pytest.mark.parametrize('failure',[RuntimeError,native_unit.NativeUnitCancelled])
+def test_failed_platform_stops_sibling_before_return_and_never_seals(tmp_path,monkeypatch,failure):
+    from threading import Event
+    from perfsage.vnext import operation_agent_summary,run_publication
+    from perfsage.vnext.run_pipeline import AnalysisContext
+    from perfsage.vnext.execution_control import check_cancelled
+    run,saved=_saved_summary_fixture(tmp_path)
+    manifest=json.loads((run/'import.json').read_text('utf8'))
+    events=[]
+    context=AnalysisContext(run,manifest,manifest['config'],1,'native','fp',None,0,summary_observer=events.append)
+    saved['platform_reports']={key:dict(overview=saved['overview']) for key in ('harmony','guest')}
+    running=Event()
+    released=Event()
+    def summarize(selected,result,*,cancelled,**kwargs):
+        if selected.report_platform=='harmony':
+            assert running.wait(10)
+            raise failure('harmony interrupted')
+        running.set()
+        try:
+            for _ in range(1000):
+                check_cancelled(cancelled)
+                released.wait(.01)
+            pytest.fail('sibling was not cancelled')
+        finally:
+            released.set()
+    monkeypatch.setattr(operation_agent_summary,'add_summaries',summarize)
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda *a,**kw:pytest.fail('unexpected publication'))
+    with pytest.raises(failure,match='harmony interrupted'):
+        run_publication._publish_platform_reports(context,saved,saved['findings'],lambda:False,resume=True)
+    assert released.is_set()
+    assert not events[-1]['summary_complete'] and not events[-1].get('terminal_published')
+
+
+def test_version_only_retries_overlap_and_merge_in_reverse_completion_order(tmp_path,monkeypatch):
+    from threading import Barrier, Event
+    from perfsage.vnext import run_publication,summary_publication
+    from perfsage.vnext.run_pipeline import AnalysisContext
+    platforms=('harmony','guest')
+    saved=dict(platform_reports={key:dict(overview={}) for key in platforms})
+    context=AnalysisContext(tmp_path,dict(run_id='run',config={}),{},1,'native','fp',None,0)
+    pending=Barrier(2,timeout=10)
+    guest_done=Event()
+    snapshots=[]
+    def retry(selected,result,proof,cancelled,on_pending):
+        assert proof==selected.report_platform
+        on_pending(dict(overview=dict(status='pending')))
+        pending.wait()
+        if proof=='harmony':assert guest_done.wait(10)
+        return dict(overview=dict(status=proof))
+    def persist(ctx,validated,*,terminal=True,**kwargs):
+        reports=validated.result['platform_reports']
+        status=[r['overview'].get('status') for r in reports.values()]
+        snapshots.append((terminal,status))
+        if status==['pending','guest']:guest_done.set()
+        return validated.result
+    monkeypatch.setattr(summary_publication,'version_summary_retry_input',
+                        lambda *a:dict(platform_proofs={p:p for p in platforms}))
+    monkeypatch.setattr(summary_publication,'_retry_saved_summary',retry)
+    monkeypatch.setattr(run_publication,'persist_analysis',persist)
+    summary_publication.retry_version_summary(context,saved,[],cancelled=lambda:False)
+    assert len(snapshots)==5
+    assert snapshots[1:]==[(False,['pending','pending']),(False,['pending','guest']),
+                           (False,list(platforms)),(True,list(platforms))]
 
 
 def test_operation_progress_retries_missing_first_report_and_checks_cancellation(tmp_path,monkeypatch):
@@ -450,6 +559,44 @@ def test_operation_progress_retries_missing_first_report_and_checks_cancellation
     assert attempts==[False,False]
     assert publication.state['revision']==1 and publication.state['finished']==2
     assert not publication.state.get('terminal_published')
+
+
+def test_interleaved_frame_notifications_keep_platform_counts_and_share_stop(tmp_path,monkeypatch):
+    from perfsage.vnext import run_publication
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda *args,**kwargs:None)
+    context=SimpleNamespace(run=tmp_path,manifest=dict(run_id='run',config={}))
+    reports={key:dict(overview=dict(trace_frame_analysis=dict(finished=n,total=9,deferred=0)))
+             for key,n in [('harmony',2),('guest',5)]}
+    result=dict(platform_reports=reports)
+    with SummaryPublication(context,result,[],lambda:False,total=2) as publication:
+        publication.state['unit']='platforms'
+        budgets={}
+        for key in reports:
+            budgets[key]=publication.single_frame_budget(resume=False,platform=key)
+            publication.refresh(result,finished=0,frame_platform=key)
+        budgets['harmony'].notify(0,waiting=True)
+        progress=publication.state['frame_progress']
+        assert progress['platform']=='harmony' and progress['finished']==2
+        budgets['guest'].rate_limit(3)
+        progress=publication.state['frame_progress']
+        assert progress['platform']=='guest' and progress['finished']==5
+        assert budgets['harmony'].reason==budgets['guest'].reason=='rate_limited'
+
+
+def test_interleaved_supplements_preserve_each_platform_checkpoint(tmp_path,monkeypatch):
+    from perfsage.vnext import run_publication
+    persisted=[]
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda ctx,data,**kw:persisted.append(data.result))
+    context=SimpleNamespace(run=tmp_path,manifest=dict(run_id='run'))
+    with SummaryPublication(context,{},[],lambda:False,total=2) as publication:
+        for turn in (0,0,1,1,2,2):
+            for key in ('guest','harmony'):
+                receipt=dict(policy='version-goal/14',post_review=dict(admitted=['A'] if turn else []),
+                             post_reviews=[{}]*turn)
+                result=dict(platform_reports={key:dict(overview=dict(main_agent=receipt))})
+                publication.operation_progress(result,finished=turn,platform=key,platform_index=0)
+        assert publication.state['revision']==len(persisted)==6
+        assert [next(iter(r['platform_reports'])) for r in persisted]==['guest','harmony']*3
 
 
 @pytest.mark.parametrize('rounds',[1,2])

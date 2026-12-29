@@ -14,6 +14,7 @@ from contextlib import contextmanager,nullcontext
 from io import TextIOWrapper
 from collections import OrderedDict
 from collections.abc import Sequence
+from threading import Lock
 
 SCHEMA='codrax-result-evidence/1'
 PREVIEW='codrax-frame-preview/1'
@@ -776,6 +777,18 @@ class PreviewRows(ResultFindings):
     """Resume against the sealed frame file while analysis.json is replaced."""
     def __init__(self,preview):
         self.preview=preview
+        self._read_lock=Lock()
+
+    def __iter__(self):
+        # The sealed reader builds its finding index lazily and shares a blob cache.
+        # Release it between rows so another platform can prepare its own summary.
+        with self._read_lock:
+            records=self.reader.iter_findings()
+        while True:
+            with self._read_lock:
+                row=next(records,None)
+            if row is None:return
+            yield row
 
     @property
     def reader(self):
