@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import pytest
 
 from perfsage.vnext import completed_frames
+from perfsage.vnext.contracts import stable_id
 from perfsage.vnext.frame_card_records import SCHEMA
 from perfsage.vnext.frame_card_report import compose, render_chunks
 from perfsage.vnext.result_store import write_result
@@ -79,6 +80,9 @@ def test_single_version_composes_and_renders_operation_counts(tmp_path, status):
         assert [(r['atom_scene_operation'],r['target_count']) for r in comparison['rows']]==[
             ('Scroll',5),('Open',2)]
         assert comparison['count_comparison_available'] is (status=='succeeded')
+        expected_rows=[dict(r,operation_id=stable_id('operation',('App','Case',r['atom_scene_operation'])))
+                       for r in comparison['rows']]
+        expected_links=sorted((r['operation_id'],r['target_count']) for r in expected_rows)
         # Historical saved reports can recover this table without reanalysis.
         for legacy in (False,True):
             overview=dict(report['overview'])
@@ -86,7 +90,11 @@ def test_single_version_composes_and_renders_operation_counts(tmp_path, status):
             path=tmp_path/('legacy.json' if legacy else 'analysis.json')
             write_result(path,dict(report,overview=overview))
             html=''.join(render_chunks(path))
-            assert payload(html)['overview']['operation_comparison']==comparison
+            rendered=payload(html)['overview']
+            assert rendered['operation_comparison']==dict(comparison,rows=expected_rows)
+            links=[(link['operation_id'],link['target_count'])
+                   for app in rendered['application_comparison']['rows'] for link in app['operations']]
+            assert sorted(links)==expected_links
             panel=html.split('id="operationComparisonPanel"',1)[1].split('</section>',1)[0]
             assert '操作丢帧数量' in panel
             assert '<th>丢帧数量 ↓</th>' in panel
