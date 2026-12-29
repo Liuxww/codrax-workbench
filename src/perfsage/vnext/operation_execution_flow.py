@@ -31,6 +31,8 @@ def _pair_has_trace_loss(execution, target, baseline):
 def _ordered_operation_windows(records):
     windows = defaultdict(list)
     for scope in records:
+        if scope.get('operation_window_basis') == 'stepinfo_unbound':
+            return []
         windows[scope.get('time_domain', 'trace'), scope['start_us'], scope['end_us']].append(scope)
     keys = sorted(windows)
     if len({domain for domain, _, _ in keys}) > 1 or any(
@@ -254,7 +256,7 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
             candidates = {}
             coverage_fragments = {}
             declared_windows = {(scope['start_us'], scope['end_us'], scope.get('time_domain', 'trace'))
-                                for scope in records[side]}
+                                for scope in records[side] if scope.get('operation_window_basis') != 'stepinfo_unbound'}
             repeated |= len(declared_windows) > 1
             for sid in sides[side]:
                 source = sources[sid]

@@ -181,7 +181,8 @@ def _project_case(source,index):
                 # Keep the report projection identical to _frame_summary.
                 summary['target'].pop('vsync_id',None)
                 if _baseline_jank(row):baseline_summaries[row['observation_id']]=summary
-                summary=dict(summary,baseline_match=dict(matched=bool((summary.get('baseline_match') or {}).get('matched'))))
+                match=summary.get('baseline_match') or {}
+                summary=dict(summary,baseline_match={key:match[key] for key in ('matched','comparison_exclusion') if key in match})
                 row=dict(row,frame_card=summary)
             rows.append(row)
             if len(rows)%128==0:progress.observe(dict(phase='read_records',records=len(rows)))
@@ -370,8 +371,18 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             if scenario_catalogs:
                 # Each unit receives the same frozen StepInfo array. Apply native
                 # decisions once, before coverage, trace links and report projection.
-                removed={i for catalog in scenario_catalogs for i in catalog['removed']}
-                scopes=[row for i,row in enumerate(manifest.get('local_scopes',())) if i not in removed]
+                unbound,bound=set(),set()
+                for catalog in scenario_catalogs:
+                    unbound.update(catalog.get('unbound',()))
+                    bound.update(set(catalog['removed']).difference(catalog.get('unbound',())))
+                scopes=[]
+                for i,row in enumerate(manifest.get('local_scopes',())):
+                    if i in bound:continue
+                    if i in unbound:
+                        # The declared StepInfo times are evidence, not a Trace window.
+                        identity={k:v for k,v in row.items() if k not in ('time_domain','start_us','end_us','start_ns','end_ns')}
+                        row=dict(identity,operation_window_basis='stepinfo_unbound',marker_evidence=dict(step=row))
+                    scopes.append(row)
                 scopes.extend(row for catalog in scenario_catalogs for row in catalog['scopes'])
                 manifest=dict(manifest,local_scopes=scopes)
             coverage=operation_execution_coverage(manifest.get('sources',()),manifest.get('local_scopes') or (),
@@ -420,7 +431,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         baseline_statistics_complete=False,
                         baseline_analyzed=any(row.get('side')=='baseline' and row.get('status')=='observed' for row in sources),
                         frame_count_delta=None,frame_count_delta_ratio=None)
-                from .operation_count_projection import business_step_key,business_step_keys,operation_comparison
+                from .operation_count_projection import business_step_key,business_step_keys,operation_comparison,numbered_step_aliases
                 progress.observe(dict(phase='operation_comparison'))
                 if executions:
                     data['overview']['operation_execution_coverage']=coverage
@@ -468,15 +479,23 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                 if business_only:
                     profiles=[p for p in profiles if p.get('business_correspondence')=='same_execution_step_and_action']
                     steps=[{key:profile[key] for key in ('app_name','test_scene_name','execution_id',
-                        'operation_index','atom_scene_operation','source_id','peer_source_id')}
+                        'operation_index','atom_scene_operation','source_id','peer_source_id',
+                        'peer_operation_index','peer_atom_scene_operation') if key in profile}
                         for profile in profiles if profile['side']=='target']
                     data['overview']['business_step_pairs']=steps
                     # Only observations of the two bound occurrences may enter
                     # an operation comparison. Keep every card in the census.
                     bound=business_step_keys(steps)
                     by_id={key:row for key,row in by_id.items() if business_step_key(row) in bound}
+                else:
+                    steps=[{key:p[key] for key in ('app_name','test_scene_name','execution_id','source_id',
+                            'operation_index','atom_scene_operation','peer_source_id','peer_operation_index',
+                            'peer_atom_scene_operation')} for p in profiles
+                           if p['side']=='target' and 'peer_operation_index' in p] if platform is None else []
+                    if steps:data['overview']['business_step_pairs']=steps
                 comparison=data['overview']['operation_comparison']=operation_comparison(
                     by_id.values(),target,baseline,executions=executions,has_baseline=has_baseline,
+                    numbered_steps=numbered_step_aliases(steps),
                     application_keys=((r['app_name'],r['test_scene_name'],r['atom_scene_operation']) for r in profiles),
                     alignment=() if business_only else (lane for lane in operation_alignment
                         if platform is None or lane.get('report_platform',lane['platform'])==platform),

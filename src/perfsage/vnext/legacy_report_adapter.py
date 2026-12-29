@@ -4,7 +4,7 @@ The analysis model stays vNext-native.  This module is deliberately only a
 presentation adapter so the existing product navigation, cards, filters,
 tables and timelines remain the single visual language.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from math import isfinite
 import logging
 from copy import deepcopy
@@ -957,7 +957,7 @@ def _saved_frame_conclusions(finding, explanations=()):
         impact_order=finding.get('conclusion_order')=='impact_descending',evidence_only=bool(finding.get('frame_attribution')))[0]
 
 
-def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_reasons, mechanism_results, explanation_audit,
+def _project_frames(findings, by_id, frame_members, profile, unmatched_frames, mechanism_results, explanation_audit,
                     *, baseline_pages=None, baseline_janks=None, trace_urls=None):
     """Project eligible target frames, their comparisons and supplied explanations."""
     frames = []
@@ -1319,23 +1319,32 @@ def _project_frames(findings, by_id, frame_members, profile, unmatched_frame_rea
                          impact_duration_ms=cut['impact_duration_ns']/1e6)
                 frame['analysis_results']=measured_impact_order([*observed,gap])
                 frame['root_cause']=frame['analysis_results'][0]['root_cause']
-        codrax_context=comparison['codrax_context'] if 'codrax_context' in comparison else (comparison.get('frame_match') or {}).get('codrax_context')
+        match = comparison.get('frame_match') or unmatched_frames.get(finding['observation_id']) or {}
+        codrax_context = comparison.get('codrax_context', match.get('codrax_context'))
+        exclusion = match.get('comparison_exclusion') or (finding.get('scope') or {}).get('frame_comparison_basis')
+        if profile['has_baseline'] or exclusion:
+            reason = short_reason if baseline else match.get('reason_summary')
+            if not reason and exclusion:
+                reason = ('鸿蒙与安卓仅对比业务步骤' if exclusion == 'business_step_only' else
+                          '两侧应用未能唯一对应' if exclusion == 'no_application_correspondence' else
+                          '缺少可用于逐帧对比的数据')
+            if not reason and match.get('reason') == 'baseline_capture_not_covered':
+                reason = '基线 Trace 采集未覆盖该时段'
+            baseline_match = dict(matched=bool(baseline), reason=reason or '无可信逐样本配对',
+                                  score=comparison.get('frame_match_score'))
+            baseline_match.update({key:match[key] for key in ('target_thread_identity','baseline_thread_identity',
+                'baseline_priority','operation_behavior','matching_conditions','reference_scope') if key in match})
+            if exclusion:
+                baseline_match.update(not_applicable=True, comparison_exclusion=exclusion)
+        else:
+            baseline_match = dict(not_applicable=True)
+        if codrax_context is not None:
+            baseline_match['codrax_context'] = codrax_context
         frames.append(dict(frame_key=finding['observation_id'], **scope, target=target, baseline=baseline_data,
                            **{key:comparison['frame_match'][key] for key in ('preanalysis_candidates',)
                               if key in (comparison.get('frame_match') or {})},
                            interval_label=interval.get('interval_label') if interval else None,
-                           baseline_match=(dict(matched=bool(baseline),
-                                                reason=short_reason if baseline else
-                                                (comparison.get('frame_match') or {}).get('reason_summary') or
-                                                ('基线 Trace 采集未覆盖该时段'
-                                                 if unmatched_frame_reasons.get(finding['observation_id']) == 'baseline_capture_not_covered'
-                                                 else '无可信逐样本配对'),
-                                                score=comparison.get('frame_match_score'),
-                                                **({'codrax_context':codrax_context} if codrax_context is not None else {}),
-                                                **{key:value for key,value in (comparison.get('frame_match') or {}).items()
-                                                   if key in ('target_thread_identity','baseline_thread_identity','baseline_priority','operation_behavior','matching_conditions','reference_scope')})
-                                           if profile['has_baseline'] else dict(not_applicable=True,
-                                               **({'codrax_context':codrax_context} if codrax_context is not None else {}))),
+                           baseline_match=baseline_match,
                            difference_results=differences if mode == 'difference' else [],
                            difference_investigation={k:v for k,v in (comparison.get('investigation') or {}).items()
                                                      if k!='local_observations'},
@@ -1498,13 +1507,26 @@ def _assemble_report(*, result, profile, comparison_summary, totals: ReportTotal
     has_baseline = profile['has_baseline']
     delta = totals.target - totals.baseline if has_baseline else None
     compact=frames.iter_summaries if hasattr(frames,'iter_summaries') else lambda:iter(frames)
-    matched = sum(bool(row['baseline_match'].get('matched')) for row in compact()) if has_baseline else 0
-    unmatched = len(frames) - matched if has_baseline else 0
+    matched = 0
+    exclusions = Counter()
+    if has_baseline:
+        for row in compact():
+            match = row['baseline_match']
+            if reason := match.get('comparison_exclusion'):
+                exclusions[reason] += 1
+            elif match.get('matched'):
+                matched += 1
+    excluded = sum(exclusions.values())
+    comparable = len(frames) - excluded
+    unmatched = comparable - matched if has_baseline else 0
     frame_overview = dict(
         comparison_enabled=has_baseline, target_frame_count=len(frames),
         matched_frame_count=matched, unmatched_frame_count=unmatched,
-        match_ratio=round(matched / max(1, len(frames)) * 100, 1) if has_baseline else 0,
-        unmatched_ratio=round(unmatched / max(1, len(frames)) * 100, 1) if has_baseline else 0)
+        match_ratio=round(matched / comparable * 100, 1) if comparable else None if excluded else 0,
+        unmatched_ratio=round(unmatched / comparable * 100, 1) if comparable else None if excluded else 0)
+    if excluded:
+        frame_overview.update(comparable_frame_count=comparable, excluded_frame_count=excluded,
+                              comparison_exclusions=dict(exclusions))
     if (result.get('jank_detection') or {}).get('mode')=='jank_event_sync':
         frame_overview['observed_jank_count']=totals.target
     version_names=result.get('report_version_names') or {}
@@ -1607,7 +1629,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     impact_total = profile.get('impact_total') or target_total
     comparison_summary = _comparison_summary(result, profile['metric_kind'])
     frame_members,display_members=_frame_members(findings,result.get("groups",[]))
-    unmatched_frame_reasons = {row['target_observation_id']: row.get('reason')
+    unmatched_frames = {row['target_observation_id']: row
                                for row in ((result.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows', [])
                                if row.get('status') == 'unmatched' and row.get('target_observation_id')}
     explanation_audit = {}
@@ -1624,7 +1646,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
     drawing_series=result.get('drawing_series')
     if frame_projector is None:
         mechanism_results = source(analysis_findings, **kwargs)
-        frames = _project_frames(findings, by_id, display_members, profile, unmatched_frame_reasons,
+        frames = _project_frames(findings, by_id, display_members, profile, unmatched_frames,
                                 mechanism_results, explanation_audit)
         from .frame_card_records import drawing_timelines
         drawing_series,timelines=drawing_timelines(result,by_id)
@@ -1638,7 +1660,7 @@ def adapt(result, *, explanation_source: Optional[FrameExplanationSource] = None
             names[path]={tid:display_thread_name(None,tid) for tid,_ in refs}
         resolve_frame_trace_names(frames, by_id, result.get('sources') or [],names,allow_recovery=False)
     else:
-        frames=frame_projector(findings,by_id,display_members,profile,unmatched_frame_reasons,kwargs.get('marker_history'))
+        frames=frame_projector(findings,by_id,display_members,profile,unmatched_frames,kwargs.get('marker_history'))
     ledger_report = profile['metric_kind']=='jank' and any(row.get('frame_attribution') or
         (row.get('frame_card') or {}).get('ledger_heads') for row in by_id.values())
     group_cases = _project_group_cases(groups, by_id, result.get('ledgers', {}), impact_total,

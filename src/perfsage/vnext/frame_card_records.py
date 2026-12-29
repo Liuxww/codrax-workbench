@@ -293,10 +293,9 @@ def prepare(outcome,manifest):
     members.update(row['observation_id'] for row in rows if row.get('native_frame_explanations'))
     audit={}
     mechanisms=_saved_frame_explanations(rows,eligible_ids=members,audit_out=audit)
-    matches={row['target_observation_id']:row for row in
-        ((analysis.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows',[])
-        if row.get('target_observation_id')}
-    unmatched={identity:row.get('reason') for identity,row in matches.items() if row.get('status')=='unmatched'}
+    matching=(analysis.get('comparison_contract') or {}).get('frame_matching') or {}
+    matches={row['target_observation_id']:row for row in matching.get('rows',[]) if row.get('target_observation_id')}
+    unmatched={identity:row for identity,row in matches.items() if row.get('status')=='unmatched'}
     drawing_series,timelines=drawing_timelines(analysis,by_id)
     from .paired_frame_report import baseline_jank_index,frame_comparison
     baseline_janks=baseline_jank_index(by_id.values())
@@ -318,7 +317,7 @@ def prepare(outcome,manifest):
             baseline_pages.pop(identity,None)
             view=dict(row,side='target')
             pages=_project_frames((view,),by_id,{identity},dict(profile,has_baseline=True),
-                                  unmatched,mechanisms,audit,baseline_janks={},trace_urls=trace_urls)
+                                  matching.get('reverse_by_observation',{}),mechanisms,audit,baseline_janks={},trace_urls=trace_urls)
             page=pages.pop()
             page['comparison_direction']='baseline_to_target'
         elif 'frame_card' not in row and row.get('side')=='target':
@@ -437,7 +436,6 @@ def prepare(outcome,manifest):
     if analysis.get('user_operation_replays'):
         page_metadata['user_operation_replays']=analysis['user_operation_replays']
     if drawing_series:page_metadata['drawing_series']=drawing_series
-    matching=(analysis.get('comparison_contract') or {}).get('frame_matching') or {}
     if matching.get('operation_alignment'):
         page_metadata['operation_alignment']=matching['operation_alignment']
     if 'frame_count_summary' in analysis:

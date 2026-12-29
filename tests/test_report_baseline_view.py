@@ -70,6 +70,45 @@ def test_frame_page_counts_reviewed_reference_as_matched(tmp_path):
     assert '75.0%' in matched
 
 
+@pytest.mark.parametrize('comparable',[True, False])
+def test_comparison_exclusions_keep_cards_outside_both_ratios(comparable):
+    from perfsage.vnext.legacy_report_adapter import _assemble_report, _project_frames
+    from perfsage.vnext.report_models import FrameCauseSummary, GroupCases, ReportAccounting, ReportTotals
+    from perfsage.vnext.summary_frame_review import project_frame_review
+    from test_report_io_projection import finding
+
+    business=dict(finding(), observation_id='h', scope=dict(frame_comparison_basis='business_step_only'))
+    missing=dict(finding(), observation_id='g', comparison=dict(frame_match=dict(
+        status='unmatched', comparison_exclusion='missing_operation', reason_summary='基线未执行此操作')))
+    rows={'h':business, 'g':missing}
+    source=data()
+    frames=_project_frames(rows.values(),rows,set(rows),source['report_layout'],{},{},{})
+    assert frames[0]['baseline_match']['comparison_exclusion']=='business_step_only'
+    assert frames[1]['baseline_match']['reason']=='基线未执行此操作'
+    assert all(f['baseline_match']['not_applicable'] and not f['baseline_match']['matched'] for f in frames)
+    key=tuple(frames[1].get(k) for k in ('frame_key','app_name','test_scene_name','atom_scene_operation'))
+    review={key:dict(operation_match=dict(candidates=[dict(frame_id=12)],basis='single_control'))}
+    assert project_frame_review(frames[1],review) is frames[1]
+    if comparable:
+        frames.extend([dict(card('paired'),baseline_match=dict(matched=True)),
+                       dict(card('unmatched'),baseline_match=dict(matched=False))])
+    report=_assemble_report(result={}, profile=source['report_layout'], comparison_summary={},
+        totals=ReportTotals(len(frames),1,len(frames),0), frames=frames, group_cases=GroupCases([],{}),
+        roots=FrameCauseSummary([],[]), accounting=ReportAccounting([]))
+    overview=report['frame']['overview']
+    assert overview['target_frame_count']==report['overview']['version_comparison']['target_frame_count']==len(frames)
+    assert overview['comparable_frame_count']==len(frames)-2 and overview['excluded_frame_count']==2
+    assert overview['comparison_exclusions']=={'business_step_only':1,'missing_operation':1}
+    assert overview['matched_frame_count']==overview['unmatched_frame_count']==int(comparable)
+    assert overview['match_ratio']==overview['unmatched_ratio']==(50 if comparable else None)
+    source['frame']=report['frame']
+    html=ReportRenderer().render(source)
+    page=html.split('<section id="page-frame"',1)[1].split('id="frameList"',1)[0]
+    assert '2 帧不参与匹配' in page
+    assert page.count('50.0%' if comparable else '无可比帧')==2
+    assert len(payload(html)['frame']['items'])==len(frames)
+
+
 @pytest.mark.parametrize('available',[False,True])
 def test_saved_cards_publish_independent_baseline_inventory(tmp_path,available):
     source=data()

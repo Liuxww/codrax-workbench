@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace perfsage::unit::operation_analysis {
 // Match str.rstrip() for UTF-8 catalogue labels. Preserve leading and
@@ -16,6 +17,19 @@ inline std::string normalized_operation_name(std::string name) {
         while(start&&(name[start]&0xc0)==0x80)--start;
         if(spaces.find(std::string_view(name).substr(start))==std::string_view::npos)break;
         name.resize(start);
+    }
+    return name;
+}
+
+// Keep catalogue labels intact. Only a leading step number followed by
+// the enumeration comma is presentation metadata in an action comparison.
+inline std::string operation_action_name(std::string name) {
+    name=normalized_operation_name(std::move(name));
+    constexpr std::string_view separator=u8"、";
+    const auto n=name.find_first_not_of("0123456789");
+    if(n&&n!=name.npos&&name.compare(n,separator.size(),separator)==0) {
+        const auto action=name.find_first_not_of(" \t",n+separator.size());
+        if(action!=name.npos)name.erase(0,action);
     }
     return name;
 }

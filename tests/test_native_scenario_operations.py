@@ -73,6 +73,59 @@ def test_marker_suffix_keeps_original_proof_and_binds_one_operation(tmp_path):
     assert result['findings'][0]['scope']['operation_name']=='首页'
 
 
+@pytest.mark.parametrize('target,expected',[
+    ('17、点击上一页','unbound'), ('19、点击暂停','matched'), ('19、点击播放','missing'),
+    ('19、点击暂停2','missing'), ('19秒、点击暂停','missing')])
+def test_catalog_gap_preserves_ordinals_and_compares_action_text(tmp_path,target,expected):
+    a=capture(tmp_path,'a',[marker(1,target),marker(3,target,'End')])
+    b=capture(tmp_path,'b',[marker(1,'16、打开'),marker(1.3,'16、打开','End'),
+                            marker(1.8,'20、点击暂停'),marker(3,'20、点击暂停','End')],side='baseline')
+    steps=[dict(side='baseline',test_case_name='QQ 启动',test_case_execution_id='007',
+                operation_name=label,operation_index=index,time_domain='trace',start_us=start,end_us=end)
+           for index,label,start,end in [(16,'16、打开',1000000,1300000),(17,'17、点击上一页',1300000,1750000),
+                                         (20,'20、点击暂停',1800000,3000000)]]
+    result=analyze(tmp_path,[a,b],steps)
+    catalog=result['scenario_catalog']
+    assert catalog['unbound']==[1]
+    assert [(s['operation_index'],s['operation_name']) for s in catalog['scopes'] if s['side']=='baseline']==[
+        (16,'16、打开'),(20,'20、点击暂停')]
+    row,=result['comparison_contract']['frame_matching']['rows']
+    if expected=='matched':
+        assert row['correspondence_use']=='matched'
+        ref,=result['comparison_contract']['frame_matching']['baseline_references']
+        assert ref['scope']['operation_index']==20
+        assert ref['scope']['operation_name']=='20、点击暂停'
+    else:
+        assert row['status']=='unmatched' and not row.get('preanalysis_candidates')
+        if expected=='unbound':
+            assert row['comparison_exclusion']=='operation_unbound'
+            assert '未绑定' in row['reason_summary'] and '覆盖' in row['reason_summary']
+        else:
+            assert '缺少同名操作' in row['reason_summary']
+            assert row['comparison_exclusion']=='missing_operation'
+        matching=result['comparison_contract']['frame_matching']
+        assert matching['counts']['unmatched']==0
+        assert matching['counts']['excluded']==matching['target_jank_frames']==1
+        assert matching['comparable_frame_count']==0
+        assert matching['comparison_exclusions']=={row['comparison_exclusion']: 1}
+        assert not any((finding.get('frame_attribution_difference') or {}).get('status')=='new_frame'
+                       for finding in result['findings'])
+
+
+def test_catalog_repeated_action_needs_distinct_occurrence_evidence(tmp_path):
+    source=capture(tmp_path,'a',[marker(1,'滑动'),marker(3,'滑动','End')])
+    steps=[dict(side='target',test_case_name='QQ 启动',test_case_execution_id='007',
+                operation_name=f'{i}、滑动',operation_index=i,time_domain='trace',start_us=start,end_us=end)
+           for i,start,end in [(7,1000000,2000000),(8,2000000,3000000)]]
+    result=analyze(tmp_path,[source],steps)
+    row,=result['scenario_catalog']['scopes']
+    assert row['operation_index']==7 and row['operation_name']=='7、滑动'
+    assert row['marker_evidence']['start']['operation_name']=='滑动'
+    assert result['scenario_catalog']['unbound']==[1]
+    frame,=result['findings']
+    assert frame['scope']['operation_index']==7
+
+
 def test_boundary_repeated_name_and_unclosed_tail(tmp_path):
     s=capture(tmp_path,'one',[marker(1,'A'),marker(2,'A'),marker(3,'last')])
     result=analyze(tmp_path,[s])
@@ -92,6 +145,18 @@ def test_last_stepinfo_and_no_start(tmp_path):
     result=analyze(tmp_path,[end],[step])
     assert 'scenario_catalog' not in result
     assert result['findings'][0]['scope']['operation_name']=='A'
+
+
+def test_capture_prefix_preserves_the_same_step_at_the_first_start(tmp_path):
+    source=capture(tmp_path,'one',[marker(1,'A')])
+    step=dict(side='target',test_case_name='QQ 启动',test_case_execution_id='007',operation_name='A',
+              start_us=800000,end_us=2600000,time_domain='trace',operation_index=16)
+    result=analyze(tmp_path,[source],[step])
+    prefix,last=result['scenario_catalog']['scopes']
+    assert prefix['operation_index']==last['operation_index']==16
+    assert prefix['end_ns']==last['start_ns']==1000000000
+    assert last['operation_window_basis']=='stepinfo_end' and last['end_ns']==2600000000
+    assert result['findings'][0]['scope']['operation_index']==16
 
 
 @pytest.mark.parametrize('other',[{},dict(side='baseline'),dict(execution='008'),dict(aligned=False)])
@@ -259,6 +324,40 @@ def test_scenario_report_uses_effective_catalog_without_stepinfo(tmp_path):
     assert execution['operation_indices']==[1,2]
     row,=overview['operation_comparison']['rows']
     assert row['atom_scene_operation']=='A' and row['target_count']==1
+
+
+def test_report_retains_unbound_catalog_entry_without_claiming_trace_coverage(tmp_path,monkeypatch):
+    from perfsage.vnext import run_admission, tasks
+    from perfsage.vnext.result_store import read_result
+
+    folder=tmp_path/'PerformanceDynamic_DHDoujisu_0010_007'/'hitrace'
+    folder.mkdir(parents=True)
+    s=capture(folder,'one',[marker(1,'A'),marker(1.8,'C'),marker(3,'C','End')])
+    def catalog(run,sources,*args,**kwargs):
+        source,=sources
+        steps=[dict(side='target',test_case_name='PerformanceDynamic_DHDoujisu_0010',test_case_execution_id='007',
+                    operation_name=name,operation_index=index,time_domain='trace',start_us=begin,end_us=end,
+                    source_id=source['source_id'],data_directory=source['data_directory'])
+               for index,name,begin,end in [(16,'A',1000000,1300000),(17,'B',1300000,1750000),(20,'C',1800000,3000000)]]
+        return dict(scopes=steps,jank=[],status=dict(scope_catalog=dict(status='succeeded',records=len(steps))))
+    monkeypatch.setattr(run_admission,'collect_local_tools',catalog)
+    cfg=_config()
+    cfg.update(workers=1,frame_fact_window_ms=200)
+    cfg['thresholds']['frame_duration_ms']=33.3
+    task=tasks.submit_trace_task(tmp_path/'jobs','scenario',[s['path']],configuration=cfg)
+    saved=tasks.execute_task(tmp_path/'jobs',task['run_id'])
+    assert saved['status']=='completed',saved
+    result=read_result(Path(saved['artifacts']['analysis.json']))
+    scopes={s['operation_index']:s for s in result['effective_operation_scopes']}
+    assert set(scopes)=={16,17,20}
+    assert scopes[17]['operation_name']=='B' and scopes[17]['operation_window_basis']=='stepinfo_unbound'
+    assert 'start_us' not in scopes[17] and 'end_us' not in scopes[17]
+    assert scopes[17]['marker_evidence']['step']['start_us']==1300000
+    assert scopes[20]['operation_name']=='C' and scopes[20]['start_ns']==1800000000
+    execution,=result['overview']['operation_execution_coverage']['operation_index_coverage']
+    assert execution['operation_indices']==[16,17,20]
+    source,=result['sources']
+    assert {name for _,_,name in source['report_operations']}=={'A','C'}
 
 
 def test_unaligned_capture_keeps_its_own_stepinfo(tmp_path):

@@ -15,6 +15,17 @@ def test_repeated_operation_names_keep_execution_order_and_duplicate_identity():
     assert [r['operation_index'] for r in rows]==[3,1,2,2,1]
 
 
+def test_scope_catalog_preserves_explicit_ordinals_and_unbound_steps_are_not_windows(tmp_path):
+    from perfsage.vnext.local_tools import _ordered_scopes, _scope_rows, _source_matches
+    context=dict(side='baseline',data_directory=str(tmp_path),source_id='one')
+    rows=[dict(test_case_name='case',execution_id='01',operation_name='scroll',
+               start_us=i*10,end_us=i*10+8,**fields)
+          for i,fields in enumerate([dict(operation_index='16'),{},dict(operation_index=20)])]
+    scopes=_ordered_scopes(_scope_rows(rows,context))
+    assert [s['operation_index'] for s in scopes]==[16,17,20]
+    assert _source_matches(scopes[1],context)
+    assert not _source_matches(dict(scopes[1],operation_window_basis='stepinfo_unbound'),context)
+
 
 
 def test_scope_rows_preserve_explicit_source_id(tmp_path):

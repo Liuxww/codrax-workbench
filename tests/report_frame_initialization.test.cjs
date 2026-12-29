@@ -17,7 +17,7 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
   const nodes=new Map(['frFilterApplication','frFilterTestCase','frFilterAtomicOperation','frFilterRootCause',
     'frFilterMatchStatus','frFilterBaselineStatus','frFilterMechanism','frSearch','frFirstCauseOnly','frameSort','frameList',
     'frameResultCount','frTraceEvidenceOnly','frTraceEvidenceCount','frCodraxAnalysisOnly','frCodraxAnalysisCount','framePager',
-    'issueSearch','issueList','frViewSide','frameViewCount','frameViewCountLabel','frameObservedCount',
+    'issueSearch','issueList','frViewSide','frameViewCount','frameViewCountLabel','frameObservedCount','baselineExcludedCount',
     'frameViewDescription'].map(id=>[id,new Element()]));
   const tab=new Element();tab.dataset.pageTarget='frame';
   const item={frame_key:'saved-frame',app_name:'app',target:{frame_display_name:'doFrame 1234',
@@ -117,6 +117,11 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
     matchFilter.value='unmatched';matchFilter.listeners.change();
     assert.equal(nodes.get('frameResultCount').textContent,!match.matched&&!match.reference_only&&!match.not_applicable?1:0);
   }
+  item.baseline_match={matched:false,not_applicable:true,comparison_exclusion:'missing_case',reason:'缺少同一用例'};
+  matchFilter.value='unmatched';matchFilter.listeners.change();
+  assert.equal(nodes.get('frameResultCount').textContent,0);
+  matchFilter.value='excluded';matchFilter.listeners.change();
+  assert.equal(nodes.get('frameResultCount').textContent,1);
   item.baseline_match=originalMatch;
   matchFilter.value='';matchFilter.listeners.change();
   const search=(id,value)=>{const node=nodes.get(id);node.value=value;node.listeners.input({type:'input'});};
@@ -330,6 +335,11 @@ for(const jump of (sandboxed && initial==='#frame' && readyState==='complete' ? 
   side.listeners.change();
   assert.match(nodes.get('frameList').innerHTML,/未匹配目标/);
   assert.doesNotMatch(nodes.get('frameList').innerHTML,/按零记账/);
+  reverse.baseline_match={matched:false,not_applicable:true,comparison_exclusion:'missing_case',reason:'目标缺少相同测试用例'};
+  side.listeners.change();
+  assert.equal(nodes.get('baselineExcludedCount').textContent,reverse.frame_count+' 帧不参与匹配');
+  assert.match(nodes.get('frameList').innerHTML,/目标缺少相同测试用例/);
+  assert.doesNotMatch(nodes.get('frameList').innerHTML,/未匹配目标/);
   // Missing historical inventory is distinguishable from an empty baseline.
   context.REPORT_DATA.frame.baseline_items_available=false;
   context.REPORT_DATA.frame.baseline_items=[];

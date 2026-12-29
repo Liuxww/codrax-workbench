@@ -17,6 +17,7 @@
 #include "cpu_frequency_tracepoints.h"
 #include "frame_marker_prefix.h"
 #include "harmony_frame_marker.h"
+#include "package_identity.h"
 
 #include <algorithm>
 #include <array>
@@ -137,7 +138,7 @@ struct TextBlockIndex {
         std::vector<SourceLine> source_lines;
     };
     std::vector<Span> spans;
-    facts::Value lock_processes,lock_threads;
+    facts::Value lock_processes,lock_threads,process_names;
 };
 }
 
@@ -451,6 +452,7 @@ Value parser_identity(const Value& descriptor,const Value& policy,const Value& i
         identity["text_header_grammar"]="event-before-metadata/1";
         identity["atrace_preamble"]="capture-and-trace-header/1";
         identity["text_process_ownership"]="explicit-tgid-first/1";
+        identity["text_private_process_header"]="unique-main-comm-suffix/1";
         identity["text_ipa_limit_origin"]="adjacent-limit-write/1";
         identity["text_thermal_limit_evidence"]="same-writer-cap/1";
     }
@@ -977,6 +979,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     // One lookup per header. Canonical ordering is only needed at finish.
     struct HeaderIdentity {std::string name;I process=0;};
     std::unordered_map<I,HeaderIdentity> identities;
+    std::unordered_map<I,std::string> main_headers;
     std::map<std::int64_t,std::int64_t> fork_process_hints;
     std::map<I,ThermalFrequencyRequest> thermal_requests;
     std::uint64_t physical_line=1,event_count=0;
@@ -993,6 +996,11 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                 identity.name.assign(line.substr(std::size_t(row.name_start),std::size_t(row.name_length)));
             if(pid>0&&identity.process!=pid)
                 identity.process=identity.process==0?pid:-1; // A conflict stays ambiguous.
+            if(!builder.selected_windows&&pid>0&&pid==row.tid&&row.name_length>perfsage::facts::package_comm_length) {
+                const auto full=line.substr(std::size_t(row.name_start),std::size_t(row.name_length));
+                auto [it,added]=main_headers.try_emplace(pid,full);
+                if(!added&&it->second!=full)it->second.clear();
+            }
         }
         return pid;
     };
@@ -1491,6 +1499,22 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
         if(!ambiguous_process_tids.count(tid))processes.try_emplace(tid,parent);
     if(!event_count)throw NoUsableEvents("Trace contains no usable events");
     builder.finish(names,processes,ambiguous_process_tids);
+    // Keep the scheduler comm as recorded. A complete header can only
+    // corroborate a private process on its own, unambiguous main thread.
+    Object process_names;
+    for(auto& [tid,full]:main_headers) {
+        const auto* pid=builder.store.process_id(tid);
+        const auto* comm=builder.store.thread_name(tid);
+        if(!pid||*pid!=tid||!comm||!perfsage::facts::private_comm(*comm)||
+           !perfsage::facts::matches_package_comm_suffix(*comm,full))continue;
+        const auto key=std::to_string(tid);
+        const auto* lives=array(builder.store.metadata.at("thread_lifecycles").at(key));
+        if(lives&&lives->size()==1)process_names.emplace(key,std::move(full));
+    }
+    if(!process_names.empty())builder.store.metadata["process_names"]=std::move(process_names);
+    // A partial hydration cannot establish uniqueness across the recording.
+    if(builder.selected_windows&&window_index&&window_index->text_blocks&&!window_index->text_blocks->process_names.null())
+        builder.store.metadata["process_names"]=window_index->text_blocks->process_names;
     if(!event_window.null()) {
         builder.store.metadata["query_fences"]=std::move(fences);
         builder.store.metadata["query_counters"]=std::move(counters);
@@ -1508,9 +1532,11 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     auto result=std::make_shared<Store>(std::move(builder.store));
     result->metadata["source_format"]="text_ftrace";
     if(record_lines)window_index->text_complete=true;
+    if(record_lines&&!result->metadata.at("process_names").null())recording=std::make_shared<BlockIndex>();
     if(recording) {
         recording->lock_processes=result->metadata.at("lock_namespace_processes");
         recording->lock_threads=result->metadata.at("lock_namespace_threads");
+        recording->process_names=result->metadata.at("process_names");
         window_index->text_blocks=std::move(recording);
     }
     return result;

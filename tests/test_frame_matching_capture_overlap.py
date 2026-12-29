@@ -92,6 +92,19 @@ def test_capture_owner_controls_candidate_admission(tmp_path, platform, witness)
                            operation_name='tap', start_us=900_000, end_us=7_000_000, time_domain='trace'))
     matching, _, _ = _project_operation(tmp_path, platform, sources, scopes)
     row, = matching['rows']
+    if witness == 'other_run':
+        # A has a unique comm and a compatible peer. Removing execution B
+        # must leave both the selected pair and the local identity unchanged.
+        isolated, _, _ = _project_operation(tmp_path, platform, sources[1:], scopes[1:])
+        single, = isolated['rows']
+        assert row['status'] == single['status'] == 'baseline_normal'
+        assert row['baseline_frame_ref'] == single['baseline_frame_ref']
+        assert row['baseline_frame_ref']['source_id'] == 'peer'
+        assert row['target_thread_identity'] == single['target_thread_identity']
+        assert row['target_thread_identity']['source_id'] == 'late'
+        assert row['target_thread_identity']['thread_name'] == short
+        assert row['target_thread_identity']['process_name'] is None
+        return
     if witness not in ('same', 'main', 'suffix_without_dot'):
         assert row['status'] == 'unmatched'
         return

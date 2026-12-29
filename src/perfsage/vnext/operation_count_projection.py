@@ -10,10 +10,16 @@ def business_step_key(row):
 
 
 def business_step_keys(steps):
-    """Index both sources of each business step confirmed by the native comparison."""
-    return {(source, step['test_scene_name'], str(step['execution_id']), step['app_name'],
-             str(step['operation_index']), step['atom_scene_operation'].rstrip())
-            for step in steps for source in (step['source_id'], step['peer_source_id'])}
+    """Index the original occurrences of the two paired steps."""
+    bound = set()
+    for step in steps:
+        scene, execution, app = step['test_scene_name'], str(step['execution_id']), step['app_name']
+        name, index = step['atom_scene_operation'].rstrip(), str(step['operation_index'])
+        peer_name = step.get('peer_atom_scene_operation', name).rstrip()
+        peer_index = str(step.get('peer_operation_index', index))
+        bound.add((step['source_id'], scene, execution, app, index, name))
+        bound.add((step['peer_source_id'], scene, execution, app, peer_index, peer_name))
+    return bound
 
 
 def application_aliases(comparison):
@@ -23,17 +29,28 @@ def application_aliases(comparison):
             for row in (comparison or {}).get('rows',()) for alias in row.get('app_aliases',())}
 
 
-def operation_key(row,aliases=None):
+def numbered_step_aliases(steps):
+    """Only remap the exact baseline occurrence paired by the native catalogue."""
+    return {(p['peer_source_id'], str(p['execution_id']), str(p['peer_operation_index']),
+             p['app_name'], p['test_scene_name'], p['peer_atom_scene_operation'].rstrip()):
+            p['atom_scene_operation'].rstrip() for p in steps if 'peer_operation_index' in p}
+
+
+def operation_key(row,aliases=None,numbered_steps=None):
     from .legacy_report_adapter import _scope
     scope=_scope(row);card=row.get('frame_card') or {}
     key=(scope['app_name'] or card.get('app_name') or '未提供应用',
          scope['test_scene_name'] or card.get('test_scene_name') or '未提供用例',
          scope['atom_scene_operation'] or (card.get('atom_scene_operation') or '').rstrip() or '未提供操作')
+    if numbered_steps and row.get('side')=='baseline':
+        source=row.get('scope') or {}
+        recorded=(row.get('source_id'),str(source.get('test_case_execution_id')),str(source.get('operation_index')),*key)
+        if recorded in numbered_steps:key=(*key[:2],numbered_steps[recorded])
     return aliases.get(key,key) if aliases else key
 
 
 def operation_comparison(records, target_total, baseline_total, *, complete=True, threshold_counts=(), executions=None,
-                         alignment=(),application_keys=(),has_baseline=True):
+                         alignment=(),application_keys=(),has_baseline=True,numbered_steps=None):
     groups={};identities={};encoded=[];excluded={}
     executions=executions or {}
     unbound={};contexts={}
@@ -47,7 +64,7 @@ def operation_comparison(records, target_total, baseline_total, *, complete=True
             excluded[operation_key(row)]='invalid_observation_count'
             continue
         if not count:continue
-        key=operation_key(row)
+        key=operation_key(row,numbered_steps=numbered_steps)
         group=groups.setdefault(key,len(groups))
         event=identities.setdefault((side,row.get('source_id'),identity),len(identities))
         if key[2]=='未提供操作':

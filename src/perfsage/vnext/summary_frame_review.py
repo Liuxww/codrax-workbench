@@ -123,7 +123,8 @@ def review_index(overview):
 
 def project_frame_review(card, reviews):
     # A rejected operation has no eligible frame pair for a later review to restore.
-    if (card.get('baseline_match') or {}).get('operation_behavior'):
+    saved_match = card.get('baseline_match') or {}
+    if saved_match.get('operation_behavior') or saved_match.get('comparison_exclusion'):
         return card
     key = (card.get('frame_key'),) + tuple(card.get(k) for k in _SCOPE)
     saved = reviews.get(key)
@@ -131,7 +132,7 @@ def project_frame_review(card, reviews):
     if match := saved.get('operation_match'):
         candidates = match['candidates']
         original = card.get('baseline') or {}
-        old_match = card.get('baseline_match') or {}
+        old_match = saved_match
         same_frame = False
         if len(candidates)==1:
             candidate = candidates[0]

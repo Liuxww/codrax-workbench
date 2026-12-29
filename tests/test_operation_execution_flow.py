@@ -501,6 +501,20 @@ def test_matching_list_record_without_trace_is_a_collection_gap():
     assert shared['reason'] == 'operation_window_unavailable'
 
 
+def test_unbound_stepinfo_is_catalogue_evidence_without_duration_or_trace_window():
+    plan = make_plan()
+    del plan.rows['shared-baseline']
+    step = plan.operation_scopes[1]
+    declaration = {k:v for k,v in step.items() if k not in ('start_us','end_us','time_domain')}
+    plan.operation_scopes[1] = dict(declaration, operation_window_basis='stepinfo_unbound',
+                                    marker_evidence=dict(step=step))
+    shared = review_execution_flow(plan, aligned_events)['executions'][0]
+    assert shared['operation_records']['baseline'] == [plan.operation_scopes[1]]
+    assert shared['coverage_gaps']['baseline']['shared-baseline'] == 'operation_window_unavailable'
+    assert 'shared-baseline' not in shared['operation_windows']
+    assert 'duration_comparison' not in shared
+
+
 def test_other_operation_in_same_execution_leaves_current_operation_unpaired():
     plan = make_plan()
     del plan.rows['shared-baseline']

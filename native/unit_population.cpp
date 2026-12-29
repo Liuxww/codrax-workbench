@@ -5,6 +5,7 @@
 #include "unit_optional_evidence.h"
 #include "unit_history_differences.h"
 #include "unit_operations_detail.h"
+#include "unit_frame_matching_counts.h"
 #include "marker_semantics.h"
 #include "unit_json.h"
 #include "unit_reduction_inputs.h"
@@ -1288,6 +1289,7 @@ void merge_unit_frame_contracts(V& destination,const ReductionAnalyses& analyses
     for(const auto& row:rows) {const auto status=str(row,"status");if(!counts.count(status))throw std::invalid_argument("invalid frame correspondence status");counts[status]=counts[status].integer()+1;}
     A marker_profiles;for(const auto& key:profile_order)marker_profiles.push_back(profiles.at(key));
     matching["rows"]=V(std::move(rows));matching["counts"]=V(std::move(counts));matching["target_jank_frames"]=I(rows_by_id.size());
+    summarize_frame_routes(matching);
     matching["all_target_janks_attempted"]=attempted;matching["aligned_groups"]=aligned;
     matching["limitations"]=V(std::move(limitations));matching["baseline_references"]=V(std::move(references));
     matching["marker_profiles"]=V(std::move(marker_profiles));

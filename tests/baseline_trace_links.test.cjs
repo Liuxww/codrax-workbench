@@ -142,6 +142,13 @@ assert(single.includes('打开 Trace 1 · 目标帧') && single.includes('打开
 const missing={...saved,baseline:null,baseline_match:{matched:false,reason:'采集缺口'}};
 assert(context.frameCard(missing,0,0).includes(context.unmatchedPanel(missing.baseline_match,traces)));
 assert(context.frameCard(missing,0,0).includes('采集缺口'));
+for(const [comparison_exclusion,title] of [['business_step_only','仅对比业务步骤'],['missing_operation','数据缺口']]){
+  const match={matched:false,not_applicable:true,comparison_exclusion,reason:'核对明细'};
+  const card=context.frameCard({target:{},baseline_match:match},0,0);
+  assert(card.includes(title)&&card.includes('核对明细')&&card.includes('不参与匹配'));
+  assert(!card.includes('未找到可靠匹配帧')&&!card.includes('未匹配基线'));
+  assert(context.unmatchedPanel(match,traces).includes(urls[0]));
+}
 const alternative={...clue,frame_id:91,original_selection:true};
 delete alternative.rank;
 const group={...missing,operation_frame_match:{basis:'single_control',candidates:[clue],original_selection:alternative}};

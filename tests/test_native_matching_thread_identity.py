@@ -128,17 +128,73 @@ def test_text_tgid_precedes_fork_parent(tmp_path, headers, expected, platform):
     if platform=='aosp' and expected==101:
         asset = next(asset for asset in outcome['continuation']['assets'] if asset['source_id']=='target')
         assert asset['identity']['parser']['text_process_ownership']=='explicit-tgid-first/1'
+        assert asset['identity']['parser']['text_private_process_header']=='unique-main-comm-suffix/1'
         recovery = copy.deepcopy(request)
         recovery['input_assets'][0] = copy.deepcopy(asset)
         recovered = native_unit.execute(recovery)
         stored, = recovered['analysis']['comparison_contract']['frame_matching']['rows']
         assert stored['target_thread_identity']['process_id'] == 101
 
-        del recovery['input_assets'][0]['identity']['parser']['text_process_ownership']
-        rejected = native_unit.execute(recovery)
-        target_source = next(source for source in rejected['analysis']['sources'] if source['source_id']=='target')
-        assert target_source['status']=='failed'
-        assert 'identity does not match' in target_source['error']
+        for field in ('text_process_ownership', 'text_private_process_header'):
+            recovery['input_assets'][0] = copy.deepcopy(asset)
+            del recovery['input_assets'][0]['identity']['parser'][field]
+            rejected = native_unit.execute(recovery)
+            target_source = next(source for source in rejected['analysis']['sources'] if source['source_id']=='target')
+            assert target_source['status']=='failed'
+            assert 'identity does not match' in target_source['error']
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+@pytest.mark.parametrize('windowed', [False, True])
+def test_full_main_header_corroborates_private_comm(tmp_path, monkeypatch, platform, windowed):
+    import test_native_cleanup_matching_sync as sync
+    from test_operation_frame_owner import producer
+    full = 'org.example.viewer:canvas'
+    short = full[-15:]
+    write = sync.write_trace
+
+    def trace(path, frames, *args, **kwargs):
+        write(path, frames, *args, **kwargs)
+        # The scheduler records the same short comm on both context switches.
+        path.write_text(path.read_text('utf8').replace(short + '-', full + '-'), 'utf8')
+
+    monkeypatch.setattr(sync, 'write_trace', trace)
+    family = 'harmony' if platform == 'harmony' else 'aosp'
+    result = sync.execute(tmp_path, producer(short, 100, family), producer(short, 300, family),
+                          selected_platform=platform, application_name='', frame_cards=True, windowed=windowed)
+    profiles = result['analysis']['operation_frame_profiles']
+    assert {p['side']: (p['observed_application'], p['resolved_process']) for p in profiles} == {
+        'target': (short, full), 'baseline': (short, full)}
+    assert sync.match_for(result, 101)[1]['correspondence_use'] == 'matched'
+
+
+@pytest.mark.parametrize('case', ['no_tgid', 'worker', 'other_suffix', 'collision', 'reused_tid'])
+def test_private_comm_rejects_unverified_header(tmp_path, monkeypatch, case):
+    import test_native_cleanup_matching_sync as sync
+    from test_operation_frame_owner import owner, producer
+    full = 'org.example.viewer:canvas'
+    short = full[-15:]
+    write = sync.write_trace
+
+    def trace(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        lines = path.read_text('utf8').splitlines(keepends=True)
+        tid = 101 if case == 'worker' else 100
+        tgid = '' if case == 'no_tgid' else ' (100)'
+        name = full + '1' if case == 'other_suffix' else full
+        end = 'net.example.viewer:canvas' if case == 'collision' else name
+        lines[1:1] = [
+            f'{name}-{tid}{tgid} [000] .... 0.910000: print: B|100|work\n',
+            f'{end}-{tid}{tgid} [000] .... 0.920000: print: E\n',
+        ]
+        if case == 'reused_tid':
+            lines.insert(3, f'{short}-100 (100) [000] .... 0.930000: sched_process_exit: pid=100\n')
+        path.write_text(''.join(lines), 'utf8')
+
+    monkeypatch.setattr(sync, 'write_trace', trace)
+    result = sync.execute(tmp_path, producer(short), None, selected_platform='aosp',
+                          application_name='', frame_cards=True)
+    assert owner(result)['status'] == 'unknown'
 
 @pytest.mark.parametrize('windowed', [False, True])
 def test_same_comm_process_identity_precedes_main_thread_and_frame_count(tmp_path, windowed):

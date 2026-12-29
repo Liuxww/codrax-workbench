@@ -166,23 +166,27 @@ def test_cross_execution_never_borrows_a_frame_even_if_already_admitted(tmp_path
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
-def test_no_baseline_in_operation_counts_whole_target_ledger_as_new(tmp_path, platform):
+def test_missing_baseline_operation_preserves_target_without_claiming_a_new_frame(tmp_path, platform):
     lane = 'harmony' if platform == 'harmony' else 'aosp'
     result = execute(tmp_path,
         [frame(40, 1., .008, platform=lane), frame(41, 1.5, .08, platform=lane)],
         [frame(900, 1., .008, platform=lane), frame(901, 1.5, .01, platform=lane)],
         selected_platform=platform, baseline_operation='close', frame_cards=True)
-    _, match, baseline = match_for(result, 41)
+    matching, match, baseline = match_for(result, 41)
     assert match['status'] == 'unmatched' and baseline is None
+    assert match['comparison_exclusion'] == 'missing_operation'
+    assert matching['counts']['unmatched'] == 0
+    assert matching['comparison_exclusions'] == {'missing_operation': 1}
     target = next(f for f in result['analysis']['findings']
                   if f['observation_id'] == match['target_observation_id'])
     ledger = target['frame_attribution']
-    delta = target['frame_attribution_difference']
-    assert delta['status'] == 'new_frame'
-    assert delta['baseline_duration_us'] == delta['decrease_us'] == 0
-    assert delta['duration_us'] == delta['increase_us'] == ledger['duration_us']
-    assert delta['totals_us'] == ledger['totals_us']
-    assert delta['breakdown_us'] == ledger['breakdown_us']
+    # AOSP/guest cover the interval from the preceding callback end (1.008)
+    # to this end (1.580). Harmony covers the callback from 1.500 to 1.580.
+    duration = 80_000 if platform == 'harmony' else 572_000
+    assert ledger['duration_us'] == ledger['totals_us']['load'] == duration
+    assert ledger['breakdown_us']['load']['main'] == duration
+    assert target['comparison']['frame_match']['comparison_exclusion'] == 'missing_operation'
+    assert not target.get('frame_attribution_difference')
 
 
 def test_report_counts_selected_baseline_as_match(tmp_path):

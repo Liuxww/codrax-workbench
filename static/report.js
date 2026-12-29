@@ -1947,21 +1947,27 @@ const SHOW_OPTIMIZATION_SOLUTIONS = false;
     const label=document.getElementById('frameViewCountLabel'),count=document.getElementById('frameViewCount');
     if(label)label.textContent=baseline?'可展示 UI 基线帧':'可展示 UI 目标帧';
     if(count)count.textContent=baseline&&!frame.baseline_items_available?'不可用':items.length;
-    const counts={matched:0,unmatched:0};
+    const counts={matched:0,unmatched:0,excluded:0};
     if(baseline){
       for(const item of items){
         if(hasFrameMatch(item))counts.matched+=item.frame_count??1;
+        else if(item.baseline_match?.comparison_exclusion)counts.excluded+=item.frame_count??1;
         else if(!item.baseline_match?.not_applicable)counts.unmatched+=item.frame_count??1;
       }
     }
+    const excluded=document.getElementById('baselineExcludedCount');
+    if(excluded){
+      excluded.hidden=!counts.excluded;
+      excluded.textContent=counts.excluded+' 帧不参与匹配';
+    }
     const total=counts.matched+counts.unmatched;
-    const available=frame.baseline_items_available&&(!items.length||total>0);
+    const available=frame.baseline_items_available&&(!items.length||total>0||counts.excluded>0);
     document.querySelectorAll('[data-baseline-match]').forEach(card=>{
       card.hidden=!baseline;
       if(!baseline)return;
       const value=counts[card.dataset.baselineMatch];
       card.querySelector('.metric-value').textContent=available?value:'不可用';
-      card.querySelector('.metric-footnote').textContent=available?(total?value/total*100:0).toFixed(1)+'%':'';
+      card.querySelector('.metric-footnote').textContent=!available?'':counts.excluded&&!total?'无可比帧':(total?value/total*100:0).toFixed(1)+'%';
     });
     const observed=document.getElementById('frameObservedCount');
     if(observed){
@@ -3131,6 +3137,9 @@ function durationRange(bounds){
   }
   function unmatchedPanel(match,operationTraces=[],traceMissing=false,lane,reverse=false){
     const [own,peer]=reverse?['基线','目标']:['目标','基线'];
+    const exclusion=match?.comparison_exclusion;
+    const title=exclusion==='business_step_only'?'仅对比业务步骤':exclusion==='no_application_correspondence'?'应用未对应':
+      exclusion?'数据缺口':'未找到可靠匹配帧';
     const side=reverse?'target':'baseline';
     const evidence=match?.matching_conditions;
     const all=evidence?.baselines||[];
@@ -3164,15 +3173,15 @@ function durationRange(bounds){
     return `<article class="version-panel baseline">
       <div class="version-panel-header">
         <strong>${peer}版本</strong>
-        <span>未匹配</span>
+        <span>${exclusion?'不参与匹配':'未匹配'}</span>
         ${operationTraces.length?`<div class="version-panel-trace-action">${baselineTraceButtons(operationTraces)}</div>`:''}
       </div>
       <div class="unmatched-box">
         <div class="unmatched-icon">!</div>
-        <div class="unmatched-title">未找到可靠匹配帧</div>
+        <div class="unmatched-title">${title}</div>
         <div class="unmatched-reason">${esc(match?.reason||"没有满足匹配条件的"+peer+"帧")}</div>
-        ${conditions||(reverse?'<div class="unmatched-reason">当前报告未保存本帧的匹配条件，无法核对目标线程。</div>':'')}
-        ${operationTraces.some(trace=>trace.trace_url)?'':traceMissing
+        ${conditions||(reverse&&!exclusion?'<div class="unmatched-reason">当前报告未保存本帧的匹配条件，无法核对目标线程。</div>':'')}
+        ${exclusion||operationTraces.some(trace=>trace.trace_url)?'':traceMissing
           ?'<div class="unmatched-reason"><strong>'+peer+'中没有同一执行 ID、同一操作的 Trace。</strong></div>'
           :'<div class="unmatched-reason">当前报告未提供同一用例、同一执行 ID、同一操作的'+peer+' Trace 链接。</div>'}
       </div>
@@ -3969,7 +3978,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const reason=item.baseline_match?.reason;
     const explanation=reason==='Same key event: first subsequent frame'?'两侧都是同一关键事件后的首帧。':
       paired&&reverse?reason?.replace(/目标|基线/g,name=>name==='目标'?own:peer):reason;
-    const state=paired?'已匹配':'未匹配';
+    const state=paired?'已匹配':item.baseline_match?.comparison_exclusion?'不参与匹配':'未匹配';
     const selectedStages=lanes.map(({bands},j)=>bands.findIndex(s=>s.a<=binding.positions[j]&&binding.positions[j]<s.z));
     let selectedRelation='阶段对应不确定';
     const parts=[];
@@ -4281,7 +4290,8 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const execution=i.display_execution_id??i.unbound_operation?.display_execution_id;
     const capture=i.capture_label??i.unbound_operation?.capture_label;
     const executionLabel=execution!=null?'执行 ID '+execution:capture?'执行 ID 未提供（原始采集 '+capture+'）':'执行 ID 未提供';
-    const singleDataset=Boolean(i?.baseline_match?.not_applicable&&!i.baseline_traces?.some(trace=>trace.trace_url));
+    const excluded=i.baseline_match?.comparison_exclusion;
+    const singleDataset=Boolean(i?.baseline_match?.not_applicable&&!excluded&&!i.baseline_traces?.some(trace=>trace.trace_url));
     const matched=hasFrameMatch(i);
     const newFrame=side!=='baseline'&&framePairAttribution(i)?.status==='new_frame';
     const score=i?.baseline_match?.score;
@@ -4308,7 +4318,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
     const priority=reverse&&i.baseline_match?.baseline_priority==='jank'?'P1 目标丢帧':i.baseline_match?.baseline_priority&&baselinePriorityLabel[i.baseline_match.baseline_priority];
     const priorityBadge=priority&&!singleDataset&&!selectedBaseline&&!option?.preview
       ? '<span class="status-badge">'+priority+'</span>':'';
-    const badge=singleDataset?"":
+    const badge=singleDataset?"":excluded?'<span class="status-badge">不参与匹配</span>':
       (selectedBaseline&&activeBaseline)||(reverse&&option?.preview)?`<span class="status-badge status-unmatched">${peer}候选预览</span>`:
       independentOnly?'<span class="status-badge">基线仅供参考</span>':
       verified?.basis==='single_control'?'<span class="status-badge">单样本对照</span>':
@@ -4652,7 +4662,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         if(mechanisms.size&&![i.target,i.baseline].some(frame=>frame?.special_frame_tags?.some(tag=>mechanisms.has(tag.id))))return false;
         if(radarKinds.size&&!i.target?.harmony_radar_hits?.some(hit=>radarKinds.has(hit.kind)))return false;
         const matched=hasFrameMatch(i);
-        const matchState=matched?'matched':i.baseline_match?.not_applicable?null:'unmatched';
+        const matchState=matched?'matched':i.baseline_match?.comparison_exclusion?'excluded':i.baseline_match?.not_applicable?null:'unmatched';
         if(matchStates.size&&!matchStates.has(matchState))return false;
         if(peerStates.size){
           if(!matched)return false;
@@ -4688,7 +4698,12 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
   for(const [match,status,peer] of [[frm,frb,'基线'],[targetMatchFilter,targetStatusFilter,'目标']]){
     match?.addEventListener('change',renderFrames);
     status?.addEventListener('change',renderFrames);
-    if(match?.multiple)setOptions(match,['matched','unmatched'],[],0,state=>state==='matched'?'已匹配':'未匹配');
+    if(match?.multiple){
+      const states={matched:'已匹配',unmatched:'未匹配'};
+      const rows=match===frm?targetItems:frame.baseline_items||[];
+      if(rows.some(i=>i.baseline_match?.comparison_exclusion))states.excluded='不参与匹配';
+      setOptions(match,Object.keys(states),[],0,state=>states[state]);
+    }
     if(status?.multiple)setOptions(status,['jank','normal'],[],0,state=>peer+(state==='jank'?'丢帧':'未丢帧'));
   }
   frMechanism?.addEventListener('change',renderFrames);

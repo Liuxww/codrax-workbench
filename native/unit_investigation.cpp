@@ -5582,6 +5582,8 @@ void append_frame_differences(const ScopePlan& plan,ComparisonPlan& comparisons,
         // An excluded cross-runtime observation has no physical counterpart
         // against which a new-frame contribution could be measured.
         if(!member(member(row,"scope"),"frame_comparison_basis").null())continue;
+        // A missing comparison cannot establish a new frame.
+        if(!member(match,"comparison_exclusion").null())continue;
         if(status=="unmatched"&&!ledger.at("trace_truncation").null()&&row.at("side").text()=="target"&&
            value_text(member(row.at("comparison"),"status"))!="single_dataset") {
             row["frame_attribution_difference"]=Object{

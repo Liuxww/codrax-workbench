@@ -22,7 +22,7 @@ from .summary_agent import invoke_summary,policy_identity
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
-from .operation_count_projection import application_aliases, business_step_key, business_step_keys, operation_key
+from .operation_count_projection import application_aliases, business_step_key, business_step_keys, numbered_step_aliases, operation_key
 from .operation_artifact_names import operation_artifact_directory, operation_artifact_name
 
 SCHEMA='operation-agent-summary/21-strict-correspondence'
@@ -237,6 +237,7 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None,pai
     aliases=application_aliases(result['overview'].get('operation_comparison'))
     steps=result['overview'].get('business_step_pairs')
     bound=business_step_keys(steps) if steps is not None else None
+    numbered_steps=numbered_step_aliases(steps or ())
     names={source['source_id']:str(source.get('capture_name') or source.get('path') or '').replace('\\','/').rsplit('/',1)[-1]
         for source in result.get('sources',context.manifest.get('sources',[])) if source.get('source_id')}
     with ExitStack() as stack:
@@ -275,7 +276,7 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None,pai
             check()
             if bound is not None and business_step_key(row) not in bound:continue
             if single_facts is not None:single_facts.add(row)
-            scope_key=operation_key(row,aliases)
+            scope_key=operation_key(row,aliases,numbered_steps)
             key=stable_id('operation',scope_key)
             if key not in paths and version is None:continue
             value=version_summary._frame(row);app,case,operation=scope_key

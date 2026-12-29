@@ -7,6 +7,7 @@
 #include "unit_completion.h"
 #include "unit_finding_projection.h"
 #include "unit_business.h"
+#include <array>
 #include <mutex>
 #include "unit_optimization_advisor.h"
 #include "unit_investigation.h"
@@ -19,6 +20,7 @@
 #include "unit_tools.h"
 #include "unit_grouping.h"
 #include "unit_operations.h"
+#include "operation_name.h"
 #include "unit_android_baseline.h"
 #include "priority_semantics.h"
 #include "priority_rank.h"
@@ -653,6 +655,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     const auto& input_sources=manifest.at("sources").items();
     const bool has_baseline=std::any_of(input_sources.begin(),input_sources.end(),
         [](const Value& row){return row.at("side").text()=="baseline";});
+    if(request.at("unpaired_execution").integer())range_input["unpaired_execution"]=I(1);
     Value load_policy=config;
     const bool unpaired_execution=request.at("unpaired_execution").integer()!=0;
     if(unpaired_execution) {
@@ -1206,6 +1209,36 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
         android_groups.project(user_replays);
         if(auto* matching=operation_analysis::get(comparisons.contract,"frame_matching"))
             if(auto* lanes=operation_analysis::get(*matching,"operation_alignment"))android_groups.project(*lanes);
+    }
+    // Compare uniquely numbered actions across callback families without
+    // assigning a physical frame or replacing either side's catalogue label.
+    if(has_baseline&&operation_profiles.items().size()>1) {
+        using Action=std::tuple<std::string,std::string,std::string,std::string>;
+        std::map<Action,std::array<std::vector<Value*>,2>> steps;
+        for(auto& row:operation_profiles.items()) {
+            const auto label=row.at("atom_scene_operation").text();
+            const auto action=operation_analysis::operation_action_name(label);
+            const auto app=row.at("app_name").text(),scene=row.at("test_scene_name").text();
+            const auto execution=row.at("execution_id").text();
+            if(action==label||app.empty()||scene.empty()||execution.empty()||
+               row.at("operation_index").text().empty()||!row.at("identity_conflict").null())continue;
+            steps[{scene,execution,app,action}][row.at("side").text()=="baseline"].push_back(&row);
+        }
+        for(auto& [key,sides]:steps) {
+            if(sides[0].size()!=1||sides[1].size()!=1)continue;
+            const auto& a=*sides[0].front();
+            const auto& b=*sides[1].front();
+            if((a.at("platform").text()=="harmony")==(b.at("platform").text()=="harmony")||
+               a.at("atom_scene_operation").text()==b.at("atom_scene_operation").text())continue;
+            for(int side=0;side<2;++side) {
+                auto& row=*sides[side].front();
+                const auto& peer=*sides[1-side].front();
+                row["business_correspondence"]="same_execution_step_and_action";
+                row["peer_source_id"]=peer.at("source_id");
+                row["peer_operation_index"]=peer.at("operation_index");
+                row["peer_atom_scene_operation"]=peer.at("atom_scene_operation");
+            }
+        }
     }
     if(!scenario_catalog.null())analysis["scenario_catalog"]=std::move(scenario_catalog);
     if(!startup_states.items().empty())analysis["operation_startup_states"]=std::move(startup_states);

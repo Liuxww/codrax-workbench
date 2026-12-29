@@ -63,6 +63,23 @@ def test_published_matching_preserves_saved_process_and_thread_identity(service)
     assert all(response.json()['items'][0]['match'][key]==value for key,value in identities.items())
 
 
+def test_frame_matching_exclusions_are_published_with_their_reason(tmp_path):
+    from perfsage.vnext.result_store import write_result
+    from perfsage.workbench.frame_matching import _read_page, render_summary
+    path=tmp_path/'excluded.json'
+    gap=dict(matched=False,not_applicable=True,comparison_exclusion='missing_case',reason='基线缺少相同测试用例')
+    overview=dict(comparison_enabled=True,target_frame_count=1,comparable_frame_count=0,
+                  excluded_frame_count=1,matched_frame_count=0,unmatched_frame_count=0,match_ratio=None)
+    write_result(path,dict(frame_card_schema='frame-card-checkpoint/1',status='succeeded',
+        frame_page_overview=overview,findings=[dict(observation_id='one',side='target',
+        frame_card=dict(target={'vsync_id':7},baseline_match=gap))]))
+    result=_read_page(path,10,0)
+    assert result['items'][0]['match']==gap
+    html=render_summary(dict(result,job_id='test',job_status='completed'))
+    assert '不参与匹配的帧数' in html and '无可比帧' in html and gap['reason'] in html
+    assert '按新增问题记账' not in html
+
+
 @pytest.mark.parametrize('indexed',[False,True])
 def test_backend_submit_query_summary_integrity_and_auth(service,indexed,monkeypatch):
     from perfsage.workbench import frame_matching

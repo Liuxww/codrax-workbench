@@ -92,6 +92,11 @@ def _scope_rows(rows, source):
             test_case_name=str(values['test_case_name']).strip(),
             test_case_execution_id=str(values['execution_id']).strip(),
             operation_name=str(values['operation_name']).rstrip()))
+        ordinal=row.get('operation_index')
+        if ordinal is not None:
+            if not str(ordinal).isdecimal():
+                raise ValueError('scope_catalog.records[%d]: invalid operation_index' % index)
+            output[-1]['operation_index']=int(ordinal)
         source_id=row.get('source_id') or source.get('source_id')
         if source_id is not None:output[-1]['source_id']=source_id
         domain=row.get('time_domain', 'unix' if start>=UNIX_MIN_US else 'trace')
@@ -103,6 +108,7 @@ def _scope_rows(rows, source):
 
 def _ordered_scopes(rows):
     ordinal={}
+    last={}
     for row in sorted(rows,key=lambda item:(item['side'],item['test_case_name'],
                                               item['test_case_execution_id'],item['start_us'])):
         group=(row['side'],row.get('data_directory'),row['test_case_name'],row['test_case_execution_id'])
@@ -110,7 +116,10 @@ def _ordered_scopes(rows):
         # Repeated human actions (e.g. three scrolls) are distinct operations.
         # Duplicate catalog rows for the same interval retain the same index.
         identity=(row['start_us'],row['end_us'],row['operation_name'])
-        row['operation_index']=occurrences.setdefault(identity,len(occurrences)+1)
+        if 'operation_index' not in row:
+            row['operation_index']=occurrences.get(identity,last.get(group,0)+1)
+        occurrences[identity]=row['operation_index']
+        last[group]=max(last.get(group,0),row['operation_index'])
     return rows
 
 
@@ -443,7 +452,7 @@ _UNSET_IDENTITY = object()
 
 
 def _source_matches(record, source, *, identity=_UNSET_IDENTITY, root=None, resolve=_directory):
-    if record.get('_unresolved_source'):
+    if record.get('_unresolved_source') or record.get('operation_window_basis')=='stepinfo_unbound':
         return False
     if identity is _UNSET_IDENTITY:identity=from_source(source)
     if source.get('business_identity_required') and not identity:return False

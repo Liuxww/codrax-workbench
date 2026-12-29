@@ -1,4 +1,5 @@
 #include "unit_frame_matching.h"
+#include "unit_frame_matching_counts.h"
 #include "operation_name.h"
 #include "unit_operation_timeline.h"
 #include "unit_finding_source_lanes.h"
@@ -121,8 +122,10 @@ V matching_thread_identity(const V& frame) {
     return result;
 }
 std::string matching_application(const V& frame) {
-    if(const auto* alias=get(frame,"_matching_application"))return alias->text();
-    if(const auto* inferred=get(frame,"_frame_application"))return inferred->text();
+    for(const auto* field:{"_matching_application","_frame_application"}) {
+        if(const auto* v=get(frame,field))
+            if(const auto* name=std::get_if<std::string>(&v->data);name&&!name->empty())return *name;
+    }
     const auto process=str(frame,"process_name");
     if(facts::package_label(process))return process;
     const auto name=str(frame,"thread_name");
@@ -130,8 +133,14 @@ std::string matching_application(const V& frame) {
 }
 // Shared by light candidate discovery, sequence assignment and report diagnostics.
 const char* matching_thread_rejection(const V& target,const V& baseline,bool reverse=false) {
+    for(const auto* frame:{&target,&baseline}) {
+        if(truthy(get(*frame,"_matching_owner_conflict")))return "应用归属证据冲突";
+        if(truthy(get(*frame,"_matching_comm_ambiguous")))return "截断名称不能唯一对应两侧产帧线程";
+    }
     const auto a=matching_application(target),b=matching_application(baseline);
-    const bool attributed=get(target,"_frame_application")||get(baseline,"_frame_application");
+    const bool attributed=!str(target,"_frame_application").empty()||!str(baseline,"_frame_application").empty();
+    if(a.empty()&&b.empty()&&truthy(get(target,"_unresolved_producer"))&&truthy(get(baseline,"_unresolved_producer")))
+        return "两侧应用归属均未确定";
     if(attributed||!a.empty()||!b.empty()) {
         if(a.empty()||b.empty())return a.empty()&&b.empty()?"两侧应用归属均未确定":
             (a.empty()!=reverse)?"目标应用归属未确定":"基线应用归属未确定";
@@ -2690,11 +2699,11 @@ DrawingRuns drawing_runs(const A& selected,const ThreadRuns& scored,const Thread
     const auto expected=owner(head);
     // A known suffix collision cannot identify a producer. Threads without
     // an application label can still match by their exact raw identities.
-    if(std::get<0>(expected).empty()&&(get(head,"_frame_application")||!matching_application(head).empty()))
+    if(std::get<0>(expected).empty()&&(!str(head,"_frame_application").empty()||!matching_application(head).empty()))
         return {&selected};
     runs.erase(std::remove_if(runs.begin(),runs.end(),[&](const A* rows){
         const auto& row=rows->front();
-        return owner(row)!=expected||(std::get<0>(expected).empty()&&get(row,"_frame_application"));
+        return owner(row)!=expected||(std::get<0>(expected).empty()&&!str(row,"_frame_application").empty());
     }),runs.end());
     return runs;
 }
@@ -4856,6 +4865,15 @@ MatchingDemand matching_demand(const SourceSet& sources,const ScopePlan& plan,
             if(owner!=owners.end())found->second["_frame_application"]=owner->second.at("application");
             const auto alias=record.matching_aliases.find({frame.frame_platform,frame.tid});
             if(alias!=record.matching_aliases.end())found->second["_matching_application"]=alias->second;
+            if(owner!=owners.end()) {
+                const auto status=str(owner->second,"status");
+                if(status=="ambiguous_suffix")found->second["_matching_owner_conflict"]=true;
+                if(status=="unknown"&&alias==record.matching_aliases.end()) {
+                    if(str(owner->second,"recorded_name").size()==facts::package_comm_length)
+                        found->second["_matching_comm_ambiguous"]=true;
+                    else found->second["_unresolved_producer"]=true;
+                }
+            }
         }
         return found->second;
     };
@@ -6658,12 +6676,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
     const auto finish_audit=[&](){
         current=nullptr;
         step="operation_alignment";
-        O routes{{"aligned",0},{"unmatched",0}};
-        if(const auto* items=array(get(output.document,"rows")))for(const auto& row:*items) {
-            const auto route=str(row,"status")=="unmatched"?"unmatched":str(row,"matching_route");
-            const auto found=routes.find(route);if(found!=routes.end())found->second=found->second.integer()+1;
-        }
-        output.document["route_counts"]=std::move(routes);
+        summarize_frame_routes(output.document);
         if(prefer_longer) {
             output.document["algorithm"]="exact_operation_frame_correspondence/5-longer-no-gate";
             output.document["baseline_frame_preference"]="longer";
@@ -6722,6 +6735,10 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             auto seed=context_scope_seed(sources,scope,plan.frames.get(),operations,frame);
             auto context=normalized_trace_context(aligned_trace_context(seed),false);
             V row=O{{"target_observation_id",observation_id(scope.observation)},{"status","unmatched"},{"reason","trusted_execution_pair_unavailable"}};
+            if(truthy(get(input,"unpaired_execution"))) {
+                row["comparison_exclusion"]="missing_execution";
+                row["reason_summary"]="基线缺少对应执行，无法逐帧对比";
+            }
             if(!context.null())row["codrax_context"]=std::move(context);
             rows.push_back(row);output.by_target_scope[index]=std::move(row);
         }
@@ -7283,14 +7300,30 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             if(reverse)row["reason"]=diagnostic;
         }
         if(cleanup_policy||audit_budget.admit(rejection_cost,6))row["sub_reason"]=diagnostic;else ++omitted_rows;
-        const auto basis=str(*observation_scope(scope.observation),"frame_comparison_basis");
+        auto basis=str(*observation_scope(scope.observation),"frame_comparison_basis");
+        // A guest lane for a different app cannot supply a Harmony counterpart.
+        if(basis.empty()&&target_frames.count(s)) {
+            const auto f=target_frames.at(s);
+            const auto peers=baseline_producers.find(identities[f]);
+            if(peers!=baseline_producers.end()) {
+                const auto app=matching_application(prepared[f]);
+                bool same=false,other=false;
+                for(const auto& [producer,i]:peers->second) {
+                    if(app.empty()||!facts::same_application(app,matching_application(prepared[i])))continue;
+                    if(plan.frames->rows[i].frame_platform==plan.frames->rows[f].frame_platform)same=true;
+                    else other=true;
+                }
+                if(other&&!same)basis="business_step_only";
+            }
+        }
         if(!basis.empty()) {
             row["comparison_exclusion"]=basis;
-            row["reason_summary"]=basis=="business_step_only"?"鸿蒙与安卓仅对齐业务步骤，不做逐帧匹配":
+            row["reason_summary"]=basis=="business_step_only"?"目标与基线帧平台不同":
                 "两侧未确认对应应用，无法逐帧对比";
         } else if(diagnostic=="operation_behavior_mismatch") {
             const auto& evidence=failure->second.at("operation_behavior");
             row["operation_behavior"]=evidence;
+            if(str(evidence,"signal")=="coverage")row["comparison_exclusion"]="no_frame_coverage";
             if(str(evidence,"signal")=="short_tail"||str(evidence,"signal")=="continued_tail")
                 row["reason_summary"]=own_name+" "+fixed(value(evidence,"start_us")/1e6,2)+"–"+
                     fixed(value(evidence,"end_us")/1e6,2)+" 秒与"+peer_name+"绘制行为分离，"+
@@ -7307,12 +7340,15 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 (str(evidence,"signal")=="density"?"绘制稀疏":"绘制负荷低")+"），"+peer_name+" "+
                 fixed(value(evidence,"context_start_us")/1e6,2)+"–"+fixed(value(evidence,"context_end_us")/1e6,2)+
                 " 秒持续绘制，无对应阶段。";
-        } else if(diagnostic=="no_same_operation_baseline"&&cleanup_policy) {
+        } else if(cleanup_policy&&(diagnostic=="no_same_operation_baseline"||
+                  (diagnostic=="baseline_population_empty"&&target_frames.count(s)&&
+                   !identities[target_frames.at(s)].empty()))) {
             const auto f=target_frames.at(s);
             const auto& target=operations.operations.at(operations.frame_operation_keys.at(f));
             const auto& scope=target.scope;
             const auto execution=first_string(scope,{"test_case_execution_id","execution_id"});
             const auto name=first_string(scope,{"operation_name","atom_scene_operation","operation"});
+            const auto action=operation_action_name(name);
             int level=0;
             for(const auto& base:operations.operations)if(base.side==peer) {
                 if(first_string(base.scope,{"test_case_name","test_case","test_scene_name"})!=
@@ -7320,17 +7356,27 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 level=std::max(level,1);
                 if(first_string(base.scope,{"test_case_execution_id","execution_id"})!=execution)continue;
                 level=std::max(level,2);
-                if(first_string(base.scope,{"operation_name","atom_scene_operation","operation"})!=name)continue;
+                if(operation_action_name(first_string(base.scope,{"operation_name","atom_scene_operation","operation"}))!=action)continue;
                 level=std::max(level,3);
-                if(base.match_identity==target.match_identity){level=4;break;}
+                if(base.match_identity!=target.match_identity)continue;
+                if(base.status=="observed"){level=5;break;}
+                level=4;
             }
+            if(level==0)row["comparison_exclusion"]="missing_case";
+            else if(level==1)row["comparison_exclusion"]="missing_execution";
+            else if(level==2)row["comparison_exclusion"]="missing_operation";
+            else if(level==4)row["comparison_exclusion"]="operation_unbound";
+            else if(level==5)row["comparison_exclusion"]="no_frame_coverage";
             if(level==0)row["reason_summary"]=peer_name+"缺少相同测试用例";
             else if(level==1)row["reason_summary"]=peer_name+"同用例下缺少相同执行 ID（"+execution+"）";
             else if(level==2)row["reason_summary"]=peer_name+"同执行 ID 下缺少同名操作“"+name+"”";
             else if(level==3)row["reason_summary"]="同次执行的应用或操作身份不一致";
+            else if(level==4)row["reason_summary"]=peer_name+"操作“"+name+"”未绑定到有效 Trace 窗口，无法确认覆盖";
             else row["reason_summary"]=peer_name+"同次操作窗口内没有可用帧";
         } else {
             const auto label=labels.find(diagnostic);
+            if(diagnostic=="baseline_population_empty")row["comparison_exclusion"]="no_frame_coverage";
+            else if(diagnostic=="baseline_population_unavailable")row["comparison_exclusion"]="missing_trace";
             if(label!=labels.end())row["reason_summary"]=label->second;
             else if(cleanup_policy&&target_frames.count(s)&&identities[target_frames.at(s)].empty())
                 row["reason_summary"]=own_name+"帧未能唯一归属到有效操作窗口";
@@ -7348,7 +7394,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 if(plan.frames->rows[f].frame_platform!=plan.frames->rows[i].frame_platform)
                     reason="目标与基线帧平台不同";
                 else if(frame_family(f)!=frame_family(i))reason="目标与基线帧类型不同";
-                else if(application_for(f)!=application_for(i))reason="两侧操作的应用分组不同";
+                else if(!facts::same_application(application_for(f),application_for(i)))reason="两侧操作的应用分组不同";
                 else if(application_for(f).empty())reason="缺少操作应用分组";
                 else reason=matching_thread_rejection(prepared[f],prepared[i],reverse);
                 if(reason) {

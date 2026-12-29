@@ -23,6 +23,7 @@ V operation_frame_profiles(const SourceSet& sources,const ScopePlan& plan,const 
     using Location=std::tuple<std::size_t,I,I,I>;
     std::map<Location,int> correspondence;
     for(const auto& [index,row]:matches) {
+        if(!str(row,"comparison_exclusion").empty())continue;
         const auto& s=plan.scopes.at(index);
         const int kind=str(row,"status")=="unmatched"?1:0;
         if(s.frame_links.empty())correspondence[{s.source_index,s.tid,s.start_ns,s.end_ns}]=kind;
@@ -721,7 +722,8 @@ std::string operation_identity(const V& scope,const std::string& side,bool for_m
     identity["test_case_execution_id"]=scope_value(scope,{"test_case_execution_id","execution_id","execution","test_scene_trial_id"});
     identity["operation_id"]=scope_value(scope,{"operation_id"});
     identity["operation_index"]=scope_value(scope,{"operation_index","operation_ordinal"});
-    identity["operation_name"]=normalized_operation_name(scope_value(scope,{"operation_name","atom_scene_operation","operation"}));
+    const auto label=scope_value(scope,{"operation_name","atom_scene_operation","operation"});
+    identity["operation_name"]=for_matching?operation_action_name(label):normalized_operation_name(label);
     const auto case_name=string(&identity["test_case_name"]);
     const auto execution=string(&identity["test_case_execution_id"]);
     const auto name=string(&identity["operation_name"]);
@@ -771,7 +773,7 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
     std::map<std::pair<std::string,std::string>,Group> groups;
     for(std::size_t i=0;i<entries.size();++i)if(entries[i].store)
         groups[{source_side(sources,i),physical_execution_identity(entries[i].descriptor,V::object())}].push_back(i);
-    std::set<std::size_t> replaced;
+    std::set<std::size_t> replaced,bound;
     std::set<std::size_t> marker_sources;
     const auto owns_step=[&](std::size_t i,const V& row) {
         const auto& desc=entries[i].descriptor;
@@ -881,7 +883,7 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
             }
             marker_sources.insert(domain.begin(),domain.end());
             std::sort(observed.begin(),observed.end());
-            struct Step {std::size_t index;I start,end;};
+            struct Step {std::size_t index;std::string name,action;std::optional<I> start,end;};
             std::vector<Step> steps;
             for(std::size_t n=0;n<original.size();++n) {
                 const auto& row=original[n];
@@ -890,8 +892,9 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                     if(!owns_step(i,row))continue;
                     const auto& desc=entries[i].descriptor;
                     replaced.insert(n);
-                    auto a=normalized_bound_ns(row,&desc,"start_us"),b=normalized_bound_ns(row,&desc,"end_us");
-                    if(a&&b)steps.push_back({n,*a,*b});
+                    const auto label=normalized_operation_name(str(row,"operation_name"));
+                    steps.push_back({n,label,operation_action_name(label),
+                        normalized_bound_ns(row,&desc,"start_us"),normalized_bound_ns(row,&desc,"end_us")});
                     break;
                 }
             }
@@ -900,11 +903,17 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
             // Earlier files can start before the step and still contain it.
             const I first_start=starts.begin()->first;
             std::set<const V*> published;
+            std::map<std::string,std::size_t> label_counts,action_counts;
+            for(const auto& [stamp,point]:starts) {
+                const auto label=normalized_operation_name(str(point,"operation_name"));
+                ++label_counts[label];++action_counts[operation_action_name(label)];
+            }
             for(auto i:domain) {
                 const auto& entry=entries[i];
                 const I first=entry.store->first;
                 if(first>=first_start)continue;
                 const V* active=nullptr;
+                std::size_t active_index=0;
                 I begin=0;
                 for(auto n:replaced) {
                     const auto& row=original[n];
@@ -913,9 +922,10 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                     const auto b=normalized_bound_ns(row,&entry.descriptor,"end_us");
                     if(!a||!b||*a>first||*b<=first)continue;
                     if(active){active=nullptr;break;}
-                    active=&row;begin=*a;
+                    active=&row;active_index=n;begin=*a;
                 }
                 if(!active||!published.insert(active).second)continue;
+                bound.insert(active_index);
                 V row=*active;
                 row["source_id"]=source_id(sources,i);
                 row["catalog_origin"]="trace_scenarios/1";
@@ -931,6 +941,7 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                 check_cancelled(control);
                 const auto& [begin,point]=*it;
                 const auto name=normalized_operation_name(str(point,"operation_name"));
+                const auto action=operation_action_name(name);
                 const auto next=std::next(it);
                 ++ordinal;
                 V proof=O{{"start",point}};
@@ -947,18 +958,36 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                     break;
                 }
                 std::set<I> fallback;
-                for(const auto& [n,a,b]:steps) {
+                const Step* matched=nullptr;
+                int best=-1;
+                for(const auto& candidate:steps) {
+                    const auto& [n,step_name,step_action,a,b]=candidate;
                     const auto& step=original[n];
-                    const auto step_name=normalized_operation_name(str(step,"operation_name"));
-                    if(a>=begin&&finish&&a<*finish&&(a!=begin||b!=*finish||step_name!=name))
+                    if(a&&b&&*a>=begin&&finish&&*a<*finish&&(*a!=begin||*b!=*finish||step_name!=name))
                         conflicts.emplace_back(O{{"start",point},{"step",step}});
-                    if(!finish&&step_name==name&&a<=begin&&begin<b)fallback.insert(b);
+                    if(step_action!=action)continue;
+                    const bool contains=a&&b&&*a<=begin&&begin<*b;
+                    if(!finish&&step_name==name&&contains)fallback.insert(*b);
+                    // A capture prefix can be the same step as the first Start.
+                    if(published.count(&step)&&!(it==starts.begin()&&contains&&step_name==name))continue;
+                    // Never infer a repeated action's occurrence from marker order.
+                    if(!contains&&(step_name==name?label_counts.at(name):action_counts.at(action))>1)continue;
+                    const int rank=2*(step_name==name)+contains;
+                    if(rank>best){matched=&candidate;best=rank;}
+                    else if(rank==best)matched=nullptr;
                 }
                 if(!finish&&fallback.size()==1) {
                     finish=*fallback.begin();
                     proof["stepinfo_end_ns"]=*finish;
                 }
                 if(!finish){incomplete.push_back(point);continue;}
+                if(matched) {
+                    const auto& step=original[matched->index];
+                    bound.insert(matched->index);
+                    published.insert(&step);
+                    ordinal=int_at(step,"operation_index").value_or(ordinal);
+                    proof["step"]=step;
+                }
                 I covered=begin;
                 for(const auto& [a,b]:observed) {
                     if(a>covered)break;
@@ -971,7 +1000,7 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
                     const auto& desc=entry.descriptor;
                     O row{{"catalog_origin","trace_scenarios/1"},{"side",key.first},{"source_id",source_id(sources,i)},
                         {"test_case_name",str(desc,"test_case_name")},{"test_case_execution_id",str(desc,"test_case_execution_id")},
-                        {"operation_index",ordinal},{"operation_name",name},{"time_domain","trace"},
+                        {"operation_index",ordinal},{"operation_name",matched?matched->name:name},{"time_domain","trace"},
                         {"start_ns",begin},{"end_ns",*finish},{"start_us",begin%1000?V(begin/1000.0):V(begin/1000)},
                         {"end_us",*finish%1000?V(*finish/1000.0):V(*finish/1000)},
                         {"operation_window_basis",next!=starts.end()?"next_start":fallback.size()==1?"stepinfo_end":"marker_end"},
@@ -992,14 +1021,22 @@ V resolve_scenario_operations(const SourceSet& sources,V& input,const ControlVie
             if(marker_sources.count(i)||!owns_step(i,row))continue;
             scopes.push_back(row);
             scopes.back()["source_id"]=source_id(sources,i);
+            bound.insert(n);
         }
     }
-    A effective,removed;
-    for(std::size_t i=0;i<original.size();++i)
-        if(replaced.count(i))removed.emplace_back(I(i));else effective.push_back(original[i]);
+    A effective,removed,unbound;
+    for(std::size_t i=0;i<original.size();++i) {
+        if(!replaced.count(i)){effective.push_back(original[i]);continue;}
+        removed.emplace_back(I(i));
+        if(!bound.count(i)){
+            unbound.emplace_back(I(i));
+            effective.push_back(original[i]);
+            effective.back()["operation_window_basis"]="stepinfo_unbound";
+        }
+    }
     effective.insert(effective.end(),scopes.begin(),scopes.end());
     input["local_scopes"]=std::move(effective);
-    return O{{"scopes",std::move(scopes)},{"removed",std::move(removed)},
+    return O{{"scopes",std::move(scopes)},{"removed",std::move(removed)},{"unbound",std::move(unbound)},
              {"incomplete",std::move(incomplete)},{"conflicts",std::move(conflicts)}};
 }
 
@@ -1098,6 +1135,11 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
         const auto source=index?source_id(sources,*index):sid;
         auto identity=operation_identity(scope,side);
         if(identity.empty())identity="unresolved:"+source+":"+std::to_string(i);
+        if(str(scope,"operation_window_basis")=="stepinfo_unbound") {
+            result.operations.push_back(OperationRecord{index.value_or(sources.entries.size()),source,side,identity,
+                scope,std::nullopt,std::nullopt,"stepinfo_unbound"});
+            continue;
+        }
         auto start=normalized_bound_ns(raw,index?descriptor(sources,*index):nullptr,"start_us");
         if(!start)start=normalized_bound_ns(scope,index?descriptor(sources,*index):nullptr,"start_us");
         auto end=normalized_bound_ns(raw,index?descriptor(sources,*index):nullptr,"end_us");
@@ -1196,9 +1238,35 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     const bool comparison=has_operation&&std::any_of(sources.entries.begin(),sources.entries.end(),[](const auto& source) {
         return first_string(source.descriptor,{"side","role"})=="baseline";
     });
-    if(comparison)for(auto& operation:result.operations) {
-        operation.match_identity=operation_identity(operation.scope,operation.side,true);
-        if(operation.match_identity.empty())operation.match_identity=operation.identity;
+    if(comparison) {
+        // Normalize declarations only for comparison. The original application,
+        // ordinal and action survive in each side's operation catalogue.
+        const auto action=[](const V& scope) {
+            return std::make_tuple(scope_value(scope,{"test_case_name","test_case","test_scene_name"}),
+                scope_value(scope,{"test_case_execution_id","execution_id","execution","test_scene_trial_id"}),
+                operation_action_name(scope_value(scope,{"operation_name","atom_scene_operation","operation"})));
+        };
+        std::map<decltype(action(result.operations.front().scope)),facts::PackageIndex> declared;
+        for(const auto& op:result.operations) {
+            const auto app=scope_value(op.scope,{"application","application_name","app_name"});
+            if(app.size()>facts::package_comm_length)declared[action(op.scope)].add(app);
+        }
+        for(auto& op:result.operations) {
+            const auto app=scope_value(op.scope,{"application","application_name","app_name"});
+            if(app.size()==facts::package_comm_length&&!declared.empty()) {
+                const auto found=declared.find(action(op.scope));
+                if(found!=declared.end()) {
+                    const auto full=found->second.resolve(app);
+                    if(facts::matches_package_comm_suffix(app,full)) {
+                        auto scope=op.scope;
+                        scope["application"]=full;
+                        op.match_identity=operation_identity(scope,op.side,true);
+                    }
+                }
+            }
+            if(op.match_identity.empty())op.match_identity=operation_identity(op.scope,op.side,true);
+            if(op.match_identity.empty())op.match_identity=op.identity;
+        }
     }
     if(frame_subset)frame_order=*frame_subset;
     else for(std::size_t i=0;i<frame_count;++i)
@@ -1459,8 +1527,12 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
     // Only physical observations on the same side can witness a full name.
     if(comparison) {
         using CaptureKey=std::tuple<std::string_view,std::string_view,std::string,std::uint8_t,I>;
-        using Occurrence=std::tuple<std::string_view,std::string,std::uint8_t>;
-        std::map<Occurrence,std::array<facts::PackageIndex,2>> observed;
+        // Guest and AOSP doFrame use the same comparison family. Local ownership
+        // still requires a shared source platform and operation occurrence.
+        using MatchGroup=std::pair<std::string_view,std::uint8_t>;
+        std::map<MatchGroup,std::array<facts::PackageIndex,2>> observed;
+        using ShortName=std::tuple<std::string_view,std::uint8_t,std::string>;
+        std::map<ShortName,std::array<std::set<I>,2>> drawing_tids;
         struct Capture {OperationRecord* op;std::string name;};
         std::map<CaptureKey,std::vector<Capture>> captures;
         for(const auto& [family,population]:populations) {
@@ -1471,18 +1543,23 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
                 const auto owner=op.frame_owners.find({family.second,tid});
                 auto name=owner!=op.frame_owners.end()?str(owner->second,"recorded_name"):
                     code>=0?plan.frames->applications.at(code):std::string();
+                // Count main producers before resolving names or filtering normal frames.
+                // Repeated captures of the same TID do not compete with each other.
+                if(name.size()>=facts::package_comm_length)
+                    drawing_tids[{op.match_identity,family.second,name.substr(name.size()-facts::package_comm_length)}]
+                        [op.side=="baseline"].insert(tid);
                 if(owner!=op.frame_owners.end()&&str(owner->second,"status")=="resolved_process")
                     name=str(owner->second,"application");
                 if(name!="main"&&name.size()<facts::package_comm_length&&!facts::process_label(name))continue;
                 if((owner==op.frame_owners.end()&&name.size()>facts::package_comm_length)||
                    (owner!=op.frame_owners.end()&&str(owner->second,"status")=="resolved_process"))
-                    observed[{op.identity,platform,family.second}][op.side=="baseline"].add(name);
+                    observed[{op.match_identity,family.second}][op.side=="baseline"].add(name);
                 captures[{op.side,op.identity,platform,family.second,tid}].push_back({&op,std::move(name)});
             }
         }
         for(const auto& [key,parts]:captures) {
             const auto id=std::make_pair(std::get<3>(key),std::get<4>(key));
-            const auto peers=observed.find({std::get<1>(key),std::get<2>(key),id.first});
+            const auto peers=observed.find({parts.front().op->match_identity,id.first});
             facts::PackageIndex names;
             std::set<std::string> packages;
             for(const auto& part:parts) {
@@ -1503,17 +1580,30 @@ OperationBindings bind_jank_operations(const SourceSet& sources,const ScopePlan&
                 if(part.name=="main"&&packages.size()!=1)continue;
                 const auto full=part.name=="main"?*packages.begin():names.resolve(part.name);
                 if(full==part.name) {
-                    // The two sides may have different PIDs. Only compare an
-                    // undeclared comm with a unique, observed peer suffix.
-                    // Never infer ownership from the peer or override a named app.
+                    // An exact comm or a unique compatible full process permits
+                    // comparison only. Never infer an owner from the opposite side.
+                    if(part.name.size()==facts::package_comm_length&&local!=owners.end()&&
+                       str(local->second,"status")=="unknown") {
+                        const auto& tids=drawing_tids.at({part.op->match_identity,id.first,part.name});
+                        if(tids[0].size()==1&&tids[1].size()==1) {
+                            const auto group=peers==observed.end()?part.name:
+                                peers->second[part.op->side=="target"].resolve(part.name);
+                            if(facts::same_application(part.name,group))part.op->matching_aliases[id]=group;
+                        }
+                        continue;
+                    }
+                    // A declaration may itself be the recorded short name.
+                    // Do not replace a different declared app with a peer name.
                     if(part.name.size()!=facts::package_comm_length||peers==observed.end()||
                        facts::private_comm(part.name))continue;
                     const auto declared=first_string(part.op->scope,{"application","application_name","app_name"});
-                    if(!declared.empty()&&declared!="main")continue;
+                    if(!declared.empty()&&declared!="main"&&declared!=part.name)continue;
                     const auto& side=peers->second;
                     if(side[part.op->side=="baseline"].resolve(part.name)!=part.name)continue;
                     const auto peer=side[part.op->side=="target"].resolve(part.name);
-                    if(!peer.empty()&&peer!=part.name)part.op->matching_aliases[id]=peer;
+                    const auto& tids=drawing_tids.at({part.op->match_identity,id.first,part.name});
+                    if(tids[0].size()==1&&tids[1].size()==1&&facts::matches_package_comm_suffix(part.name,peer))
+                        part.op->matching_aliases[id]=peer;
                     continue;
                 }
                 if(local!=owners.end()) {

@@ -79,7 +79,7 @@ def _read_page(path, limit, cursor, observation_id=None):
             scope=finding.get('scope') or {},target=_frame(card.get('target')),
             baseline=_frame(card.get('baseline')),
             match={key:value for key,value in (card.get('baseline_match') or {}).items()
-                   if key in ('matched','reference_only','not_applicable','reason','score',
+                   if key in ('matched','reference_only','not_applicable','comparison_exclusion','reason','score',
                               'target_thread_identity','baseline_thread_identity')}))
         position+=1
     overview=metadata.get('overview') or {}
@@ -90,7 +90,9 @@ def _read_page(path, limit, cursor, observation_id=None):
         version_comparison=overview.get('version_comparison') or {},
         operation_comparison=overview.get('operation_comparison') or {},
         items=items,limit=limit,cursor=cursor,next_cursor=next_cursor,
-        accounting='所有选定基线的目标帧统一计入匹配。未匹配目标帧按新增问题记账。匹配评分不是准确率。')
+        accounting=('匹配比例只统计可比帧。数据缺口和不适用的帧保留明细，未计入匹配比例。匹配评分不是准确率。'
+                    if metadata['frame_page_overview'].get('excluded_frame_count') else
+                    '所有选定基线的目标帧统一计入匹配。未匹配目标帧按新增问题记账。匹配评分不是准确率。'))
 
 
 def render_summary(result):
@@ -107,17 +109,21 @@ def render_summary(result):
                 ('frame_duration_ms','耗时（ms）'),('frame_status','帧状态'))
         return '；'.join(label+'：'+str(frame[key]) for key,label in fields if key in frame) or '未提供'
     def match_label(match):
-        status=('不适用' if match.get('not_applicable') else '已匹配' if match.get('matched') or match.get('reference_only') else
+        status=('不参与匹配' if match.get('comparison_exclusion') else '不适用' if match.get('not_applicable') else
+                '已匹配' if match.get('matched') or match.get('reference_only') else
                 '未匹配' if 'matched' in match else '未提供')
         return status+'；'+str(match.get('reason') or '')+('；评分：'+str(match['score'])
                                                        if match.get('score') is not None else '')
     summary=dict(result['summary'])
     if 'reference_frame_count' in summary:
         summary['matched_frame_count']+=summary.pop('reference_frame_count')
-        summary['match_ratio']=round(100*summary['matched_frame_count']/max(1,summary['target_frame_count']),1)
+        comparable=summary.get('comparable_frame_count',summary['target_frame_count'])
+        if comparable:summary['match_ratio']=round(100*summary['matched_frame_count']/comparable,1)
     labels={'comparison_enabled':'启用基线对比','target_frame_count':'目标帧记录数',
+        **({'comparable_frame_count':'可比帧数','excluded_frame_count':'不参与匹配的帧数'} if summary.get('excluded_frame_count') else {}),
         'matched_frame_count':'已匹配帧数',
         'unmatched_frame_count':'未匹配帧数','match_ratio':'匹配比例（%）'}
+    if summary.get('comparable_frame_count')==0:summary['match_ratio']='无可比帧'
     metrics=''.join('<tr><th>'+text(label)+'</th><td>'+text(summary.get(key))+'</td></tr>'
                     for key,label in labels.items())
     matches=table(['目标身份','应用／用例／操作','目标帧','基线帧','匹配结果'],(

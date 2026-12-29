@@ -876,7 +876,7 @@ struct WindowPackage {
     std::vector<perfsage::unit::FrameDirectory::WindowClaim> changes;
     std::map<std::string,I,std::less<>> first_draw;
     bool last_input=false;
-    void observe(std::string_view s,bool main,I stamp) {
+    void observe(std::string_view s,bool main,I stamp,bool private_main) {
         constexpr std::string_view message="receiveMessage(inputChannel=",
             capture="notifyContentCapture(START) for {",surface="DrawFrames setSurfaceName ";
         const bool rx=main&&s.substr(0,message.size())==message;
@@ -905,7 +905,8 @@ struct WindowPackage {
             else it->second=std::min(it->second,stamp);
             return;
         }
-        if(changes.empty()||changes.back().package!=package)
+        // Private process witnesses must be present in the operation itself.
+        if(private_main||changes.empty()||changes.back().package!=package)
             changes.push_back({stamp,std::string(package),false});
         else if(last_input!=rx&&!changes.back().confirmed)
             changes.push_back({stamp,std::string(package),true});
@@ -983,6 +984,8 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
     const bool collect_animation=(harmony_platform(platform)||guest)&&(kind.empty()||kind=="trace");
     for(const auto& thread:store.function_threads()) {
         const auto pid=store.process_id(thread.first);if(!pid)continue;
+        const auto* comm=private_names&&thread.first==*pid?store.thread_name(thread.first):nullptr;
+        const bool private_main=comm&&perfsage::facts::private_comm(*comm);
         const bool renderer=collect_animation&&perfsage::unit::render_service_name(store.thread_name(*pid));
         std::set<std::string_view> pending_focus;
         const auto& harmony_receive=receive_pattern(pid);
@@ -995,7 +998,7 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                 if((main&&((marker.front()=='r'&&marker.substr(0,15)=="receiveMessage(")||
                            (marker.front()=='n'&&marker.substr(0,20)=="notifyContentCapture")))||
                    (marker.front()=='D'&&marker.substr(0,25)=="DrawFrames setSurfaceName"))
-                    clients[{*pid,fn.pid}].observe(marker,main,fn.start());
+                    clients[{*pid,fn.pid}].observe(marker,main,fn.start(),private_main);
                 else if(marker.front()=='p'){
                     const auto focus=perfsage::window_markers::input_focus(marker);
                     if(focus.gained)window_owners.focus.push_back({fn.start(),0,std::string(focus.package)});
@@ -1224,11 +1227,20 @@ std::vector<FrameRef> collect_frames(const SourceSet& sources,std::size_t source
                 std::uint8_t(kind=="aosp"?1:2),application_main,linked_render});
             found.push_back({row_index,thread.first,identity,fn.start(),fn.end(),std::int64_t(index),pid?*pid:-1,fn.name(),kind});
         }
-        if(!application_main||marker_pid<=0||app.find(':')!=app.npos||
-           (perfsage::facts::package_label(app)&&app.size()!=perfsage::facts::package_comm_length))continue;
+        if(!application_main||marker_pid<=0||
+           (app.size()!=perfsage::facts::package_comm_length&&
+            (app.find(':')!=app.npos||perfsage::facts::package_label(app))))continue;
         const auto client=clients.find({thread.first,marker_pid});
         if(client==clients.end())continue;
-        const auto& w=client->second;
+        auto& w=client->second;
+        if(perfsage::facts::private_comm(app)){
+            // A client package can corroborate the host. It cannot replace
+            // the child process or override conflicting launch evidence.
+            for(auto& e:w.changes)
+                launches.emplace(e.stamp,perfsage::unit::FrameDirectory::ProcessLaunch{
+                    1,thread.first,std::move(e.package)});
+            continue;
+        }
         if(w.changes.empty())continue;
         auto& history=window_owners.clients[thread.first];
         const bool anonymous=app.empty()||app=="main"||app=="<...>";
