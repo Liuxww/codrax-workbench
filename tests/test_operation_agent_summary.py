@@ -969,6 +969,38 @@ def test_prepare_publishes_operation_and_version_inputs_in_original_order(tmp_pa
         assert records[1:]==[row for row in version_records[1:] if row['operation_id']==identity]
 
 
+@pytest.mark.parametrize('android_side', ['baseline', 'target'])
+def test_business_step_investigation_only_reads_confirmed_occurrences(tmp_path, android_side):
+    context,result=setup(tmp_path,[1])
+    records=result['findings'].rows
+    for row in list(records):
+        row['scope'].update(test_case_execution_id=7,operation_index=2,operation_name='Op0  ',
+                            application_environment='aosp' if row['side']==android_side else 'harmony')
+        for key,value in [('operation_index',3),('test_case_execution_id',8),('source_id','another-capture')]:
+            extra=copy.deepcopy(row)
+            extra['observation_id']+='-'+key
+            (extra if key=='source_id' else extra['scope'])[key]=value
+            records.append(extra)
+    result['overview']['business_step_pairs']=[dict(app_name='App',test_scene_name='Case',execution_id='7',
+        operation_index='2',atom_scene_operation='Op0',source_id='source-target',peer_source_id='source-baseline')]
+    context.manifest['sources']=[dict(source_id='source-'+side,side=side,test_case_name='Case',
+        test_case_execution_id='7',trace_start_ns=0,trace_end_ns=5000) for side in ('target','baseline')]
+    context.manifest['local_scopes']=[dict(source,operation_index=index,operation_name='Op0',
+        time_domain='trace',start_us=start,end_us=start+1)
+        for source in context.manifest['sources'] for index,start in ((2,0),(3,3))]
+    operations=ops.select(result['overview'],statistics_only=True)
+    paths,(version,version_count)=ops._prepare(context,result,operations,lambda:None,include_version=True)
+    assert len(records)==8
+    for path,count in (*paths.values(),(version,version_count)):
+        facts=[json.loads(line) for line in path.read_text('utf-8').splitlines()]
+        assert count==len(facts)==3
+        assert [row['observation_id'] for row in facts[1:]]==['target-0','baseline-0']
+    saved=ops._attach_statistics(context,result,operations,paths,lambda:None,behavior_only=True,html_operations=set())
+    operation,=saved['overview']['operation_comparison']['rows']
+    execution,=operation['operation_evidence']['execution_flow']['executions']
+    assert execution['operation_windows']=={'source-target':(0,1000),'source-baseline':(0,1000)}
+
+
 def test_prepare_cancellation_during_streaming_keeps_previous_inputs(tmp_path):
     context,result=setup(tmp_path,[1])
     operations=ops.select(result['overview'],statistics_only=True)

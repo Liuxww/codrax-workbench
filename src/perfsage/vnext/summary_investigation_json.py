@@ -283,8 +283,8 @@ def rank_investigations(frames, *, compare):
 def _paired_annotation(witness):
     left, right = witness['target'], witness['baseline']
     if witness['mechanism'] == 'priority_insufficiency':
-        note = (f"代表帧等待调度期间占时最长的优先级分别为 {left['selected_priority']} 和 "
-                f"{right['selected_priority']}，仅说明优先级与等待时间同时有差异。")
+        from .paired_frame_evidence import priority_change_text
+        note = priority_change_text(witness)+'仅说明优先级与等待时间同时有差异。'
     elif witness['baseline_status'] != 'measured':
         # Go uses zero operands to bound the local amount. They are not baseline observations.
         if witness['impact_kind'] == 'counterfactual_estimate':

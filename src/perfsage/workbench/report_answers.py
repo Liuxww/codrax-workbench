@@ -8,6 +8,8 @@ from html.parser import HTMLParser
 from itertools import zip_longest
 from .contracts import WorkbenchError
 
+PLATFORM_LABELS={'harmony':'鸿蒙','guest':'卓易通','aosp':'安卓','unassigned':'安卓 · 未对应'}
+
 
 def report_explanation_requested(message):
     """Explain saved conclusions/decision evidence without reopening Trace."""
@@ -195,7 +197,7 @@ class ReportExcerpts(HTMLParser):
         self.collector=collector;self.heading_anchor='';self.block_anchor=''
         self.skip=0;self.block=None;self.parts=[];self.length=0;self.heading='';self.serial=0;self.candidates=[];self.metric_depth=0
         self.script_prefix=None;self.overview_parser=None;self.platform=None;self.platform_payload=False
-        self.overview=[];self.summary=is_summary_question(question)
+        self.overview=[];self.platform_overviews=[];self.summary=is_summary_question(question)
         self.terms=set(re.findall(r'[a-zA-Z0-9_#]{2,}',question.lower()))
         for word in re.findall(r'[\u4e00-\u9fff]+',question):
             self.terms.update(word[i:i+2] for i in range(len(word)-1) if word[i:i+2] not in {'为什么','为什','什么','这个','报告','分析','结果','问题','原因'})
@@ -282,10 +284,10 @@ class ReportExcerpts(HTMLParser):
 
     def _add_overview(self, overview):
         rows=_format_overview(overview)
-        platform={'harmony':'鸿蒙','guest':'卓易通'}.get(self.platform)
+        platform=PLATFORM_LABELS.get(self.platform)
         if platform:
-            rows=[row+'；报告平台：'+platform for row in rows]
-            self.overview=[row for pair in zip_longest(self.overview,rows) for row in pair if row is not None]
+            self.platform_overviews.append([row+'；报告平台：'+platform for row in rows])
+            self.overview=[row for group in zip_longest(*self.platform_overviews) for row in group if row is not None]
         else:
             self.overview=rows
         self.overview_parser=None

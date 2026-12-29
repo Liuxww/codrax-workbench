@@ -37,7 +37,7 @@
   </nav>
 </header>
 {% if platform_view %}
-{% set platform_names = {'harmony':'鸿蒙','guest':'卓易通'} %}
+{% set platform_names = {'harmony':'鸿蒙','guest':'卓易通','unassigned':'安卓 · 未对应'} %}
 <nav class="application-platform-tabs" aria-label="应用平台"><span>应用平台</span>
   {% for key in platform_view['keys'] %}<button type="button" class="tab" data-app-platform="{{ key }}">{{ platform_names[key] }}</button>{% endfor %}
 </nav>

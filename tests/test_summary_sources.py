@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
 
@@ -94,3 +95,68 @@ def test_summary_borrow_rejects_unbounded_or_unknown_sources(tmp_path,identities
     owner=inputs(tmp_path)
     with pytest.raises(ValueError):
         with owner.borrow(identities,lambda:None):pass
+
+
+@pytest.mark.parametrize('page', ['harmony', 'guest'])
+@pytest.mark.parametrize('cached', [False, True])
+@pytest.mark.parametrize('android', ['target', 'baseline'])
+def test_auto_operation_reads_use_android_source_on_both_report_pages(tmp_path, monkeypatch, page, cached, android):
+    from types import SimpleNamespace
+    from perfsage.vnext import operation_agent_summary, summary_framewise
+    from perfsage.vnext.platform_scope import source_platform
+    from perfsage.vnext.summary_sources import load_frame_catalogues
+
+    raw = inputs(tmp_path).sources
+    peer = 'target' if android == 'baseline' else 'baseline'
+    sources = [raw[peer], raw[android], dict(raw[android], source_id='other')]
+    config = dict(frame_platform='auto', summary_architecture=summary_framewise.ARCHITECTURE)
+    context = SimpleNamespace(manifest=dict(config=config, sources=sources), report_platform=page, run=tmp_path)
+    receipts = [dict(source_id=peer, analysis_platform='all'),
+                dict(source_id=android, analysis_platform='aosp'),
+                dict(source_id='other', analysis_platform='all',
+                     application_platform_detection=dict(android_application_environment='guest'))]
+    requests = []
+
+    def scan(request, cancelled):
+        requests.append((request['source']['source_id'], request['configuration']['frame_platform'],
+                         request['source'].get('platform')))
+        return {}
+
+    def investigate(*args, source_inputs, **kwargs):
+        assert [source_platform(source_inputs.configuration, row) for row in source_inputs.sources.values()] == [
+            page, 'aosp', page]
+        load_frame_catalogues(source_inputs, 'app', [(sid, 1, 3) for sid in source_inputs.sources], {}, lambda: None)
+        return True
+
+    monkeypatch.setenv('PERFSAGE_SUMMARY_FACT_REUSE', '1' if cached else '0')
+    monkeypatch.setattr(native_unit, 'execute', scan)
+    monkeypatch.setattr(native_unit, 'summary_fact_cache', lambda directory: nullcontext(scan))
+    monkeypatch.setattr(operation_agent_summary, '_add_summaries', investigate)
+    assert operation_agent_summary.add_summaries(context, dict(overview={}, sources=receipts)) is True
+    assert requests == [(peer, page, 'guest' if page == 'guest' else None),
+                        (android, 'aosp', 'aosp'), ('other', page, 'guest' if page == 'guest' else None)]
+    assert config['frame_platform'] == 'auto' and all('frame_platform' not in row for row in sources)
+
+
+@pytest.mark.parametrize('side', ['target', 'baseline'])
+def test_auto_harmony_page_scans_android_source_in_native_catalogue(tmp_path, side):
+    from zipfile import ZipFile
+    from perfsage.vnext.summary_sources import load_frame_catalogues
+    from test_native_parallel_1_sources_scopes import _config
+
+    owner = inputs(tmp_path)
+    owner.configuration = dict(_config(), frame_platform='auto')
+    archive = tmp_path / (side + '.zip')
+    with ZipFile(archive, 'w') as bundle:
+        bundle.writestr('trace.ftrace',
+            'com.app-100 (100) [000] .... 1.000000: tracing_mark_write: B|100|Choreographer#doFrame 39\n'
+            'com.app-100 (100) [000] .... 1.001000: tracing_mark_write: E|100\n')
+    owner.sources[side].update(path=str(archive), format='zip_text_ftrace')
+    owner.bind_report_platform('harmony', [dict(source_id=side,
+        application_platform_detection=dict(android_application_environment='aosp'))])
+    bounds = (side, 990_000_000, 1_010_000_000)
+    catalogues = {}
+    load_frame_catalogues(owner, 'com.app', [bounds], catalogues, lambda: None)
+    sequence, = catalogues[bounds]['sequences']
+    assert sequence['thread_id'] == 100
+    assert [(frame[0], frame[6]) for frame in sequence['frames']] == [(39, 1)]

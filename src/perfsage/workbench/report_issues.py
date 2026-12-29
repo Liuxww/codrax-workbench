@@ -10,6 +10,8 @@ import ijson
 from .artifact_reads import verified_file
 from .contracts import WorkbenchError, fields
 from .report_document import _blocks
+from .report_frame_table import frame_platform_label
+from .report_references import CARD_SECTIONS
 from .storage import audit, encode, identity
 
 CATEGORIES = ('根因分析', '帧匹配', '操作归属', 'Trace 跳转', '报告展示', '其他')
@@ -31,7 +33,7 @@ def _frame(path, locator):
     keys = ('section','side','index','key')
     fields(locator, keys, keys)
     section, side, index, key = (locator[k] for k in keys)
-    if (section not in ('report','harmony','guest') or side not in ('target','baseline')
+    if (section not in CARD_SECTIONS or side not in ('target','baseline')
             or type(index) is not int or index < 0 or not isinstance(key,str) or not key):
         raise WorkbenchError('invalid_frame',message='帧定位信息不完整。')
     # Stream only as far as the requested card. Never trust labels supplied by the iframe.
@@ -55,7 +57,7 @@ def _frame(path, locator):
                         trace_name=PurePath(unquote(urlsplit(url).path)).name
                     return dict(locator,app=card.get('app_name'),case=card.get('test_scene_name'),
                                 operation=card.get('atom_scene_operation'),execution=card.get('execution_id'),
-                                platform=target.get('platform'),label=target.get('frame_display_name'),
+                                platform=frame_platform_label(target,section),label=target.get('frame_display_name'),
                                 vsync=target.get('vsync_id'),source=target.get('source_id'),trace_name=trace_name,
                                 cause=target.get('root_cause'),baseline_vsync=(card.get('baseline') or {}).get('vsync_id'))
                 index-=len(rows)

@@ -705,8 +705,24 @@ ComparisonPlan plan_comparisons(const SourceSet& sources,const ScopePlan& scopes
         bindings.emplace_back(std::move(binding));
         if(side!="target")continue;
 
-        auto baseline_indices=matching_baseline_scopes(scopes,index,comparison_basis,&scope_operations);
         const auto current_kind=scope_kind(descriptor);
+        // A shared test step is an operation boundary, never a measured
+        // baseline frame. Do not turn an inapplicable frame into a new one.
+        if(current_kind=="jank") {
+            const auto basis=str(*scope_of(observation),"frame_comparison_basis");
+            if(!basis.empty()) {
+                ComparisonItem item;
+                item.target_scope=index;
+                item.comparison=O{{"status","unpaired"},{"basis",basis},
+                    {"target_observation_id",observation_id(observation)},{"baseline_observation_ids",V::array()},
+                    {"measurement_status","unavailable"},{"causal_claim",false},{"paired_frames",false}};
+                if(const auto match=frames.by_target_scope.find(index);match!=frames.by_target_scope.end())
+                    item.comparison["frame_match"]=match->second;
+                result.items.push_back(std::move(item));
+                continue;
+            }
+        }
+        auto baseline_indices=matching_baseline_scopes(scopes,index,comparison_basis,&scope_operations);
         bool startup_paired=false;
         std::string startup_endpoint;
         if(current_kind=="startup"&&baseline_indices.size()==1) {

@@ -7,10 +7,17 @@ import re
 import ijson
 
 from .report_document import _blocks, _PRIVATE
+from .report_references import CARD_SECTIONS
 
 
 def card_reference(revision, section, side, index):
-    return f"{revision}:-5{int(side == 'baseline')}{('report','harmony','guest').index(section)}{index:010d}"
+    return f"{revision}:-5{int(side == 'baseline')}{CARD_SECTIONS.index(section)}{index:010d}"
+
+
+def frame_platform_label(frame, section):
+    # A platform tab groups comparisons, not the runtime of both observations.
+    labels={'guest':'卓易通客体','harmony':'鸿蒙','aosp':'安卓','unassigned':'安卓'}
+    return labels.get(frame.get('application_environment')) or labels.get(section) or frame.get('platform') or '未知'
 
 
 def comparison_grade(card):
@@ -30,7 +37,7 @@ def validate_card(value):
     keys=('revision','section','side','index')
     card=fields(value,keys,keys)
     if (not isinstance(card['revision'],str) or not re.fullmatch('[a-f0-9]{64}',card['revision'])
-            or card['section'] not in ('report','harmony','guest') or card['side'] not in ('target','baseline')
+            or card['section'] not in CARD_SECTIONS or card['side'] not in ('target','baseline')
             or type(card['index']) is not int or not 0<=card['index']<10**10):
         raise WorkbenchError('invalid_frame',message='帧定位信息不完整，请刷新报告。')
     return card_reference(**card)
@@ -101,7 +108,7 @@ def _card_span(data, start, end, collection, index, check):
 def _cards(data, side, check, charge, section=None, position=None, span_cache=None):
     collection = 'items' if side == 'target' else 'baseline_items'
     for root, kind, start, end in _blocks(data, check):
-        if kind != 'json' or root not in ('report', 'guest', 'harmony'):
+        if kind != 'json' or root not in CARD_SECTIONS:
             continue
         if section and root != section:
             continue
@@ -165,7 +172,7 @@ def query_cards(path, report, query, excerpt_id, check, charge, *, span_cache=No
     if excerpt_id:
         locator = excerpt_id.split(':')[1]
         side = 'baseline' if locator[2] == '1' else 'target'
-        section = ('report','harmony','guest')[int(locator[3])]
+        section = CARD_SECTIONS[int(locator[3])]
         position = int(locator[4:])
     metric = query.get('metric', 'impact_ms')
     sort = query.get('sort', 'value')
@@ -186,7 +193,7 @@ def query_cards(path, report, query, excerpt_id, check, charge, *, span_cache=No
                 frame = card['target']
                 causes = frame.get('analysis_results') or []
                 cause = (causes[0].get('root_cause') if causes else frame.get('root_cause')) or '未知'
-                platform = {'guest':'卓易通客体', 'harmony':'鸿蒙'}.get(root, frame.get('platform') or '未知')
+                platform = frame_platform_label(frame, root)
                 fields = dict(cause=cause, platform=platform, operation=card.get('atom_scene_operation') or '未知',
                               application=card.get('app_name') or '未知', case=card.get('test_scene_name') or '未知',
                               source=frame.get('source_id') or '未知')
@@ -208,6 +215,8 @@ def query_cards(path, report, query, excerpt_id, check, charge, *, span_cache=No
                 label = '目标' if side == 'target' else '基线'
                 text = f"{platform} {fields['application']} {fields['operation']}｜{cause}"
                 peer_label = '匹配基线' if paired else '仅供参考的基线'
+                if visible and baseline.get('application_environment'):
+                    peer_label += ' · ' + frame_platform_label(baseline, root)
                 for name, item in [(label, frame)] + ([(peer_label, baseline)] if visible else []):
                     if name == peer_label:
                         evidence, values = _measurements(item, cause)

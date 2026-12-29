@@ -734,7 +734,8 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
     unlabelled=(context.config.get('jank_detection',{}).get('mode')=='external' and
                 context.config.get('inputs',{}).get('unlabelled_fallback') is not False and
                 any(not batch_metrics(metric_records,[source],index=metric_index) for source in admitted))
-    if not any(row.get('side')=='baseline' for row in admitted):
+    has_baseline=any(row.get('side')=='baseline' for row in admitted)
+    if not has_baseline:
         batches=[dict(batch, sources=batch['sources'][offset:offset+context.workers])
                  for batch in batches if not batch['case_identities']
                  for offset in range(0, len(batch['sources']), context.workers)] + [
@@ -801,6 +802,9 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                           **marker_history)
                 if fragment_plan is not None:part['fragment_plan']=fragment_plan
                 request=_request(part, unit_id, fingerprint, implementation,output_profile='report')
+                if (has_baseline and context.config.get('frame_platform')=='auto' and
+                        len({source['side'] for source in batch['sources']})==1):
+                    request['unpaired_execution']=1
                 # Each bounded case finishes native producers before its
                 # completed frame records are transported and published.
                 request['final_frame_results']=True

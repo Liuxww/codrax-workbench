@@ -1,4 +1,5 @@
 #include "scenario_investigation.h"
+#include "priority_rank.h"
 #include "interval_sets.h"
 #include <array>
 #include <memory>
@@ -83,8 +84,9 @@ PERFSAGE_KERNEL int perfsage_analyze_scenarios(const PerfsageScenarioScope* inpu
         std::array<Spans,5> attributed;std::array<int64_t,5> totals{};
         for (size_t state=0;state<5;++state) {attributed[state]=intersect(bounds,states[i][state]);totals[state]=duration(attributed[state]);}
         const auto* priority=input->priorities+i*6;
-        const bool lower=priority[0]&&priority[2]&&priority[4]&&
-            (priority[5]==1?priority[3]>priority[1]:priority[5]==2?priority[3]<priority[1]:false);
+        const auto waiting=perfsage::analysis::priority_rank(priority[5],priority[1]);
+        const auto worker=perfsage::analysis::priority_rank(priority[5],priority[3]);
+        const bool lower=priority[0]&&priority[2]&&priority[4]&&waiting>=0&&worker>waiting;
         for (auto state:{0,1,4,3}) emit(*result,index,10+state,input->start,input->end,attributed[state],input->minimum,lower?1:0);
     }
     *output=result.release();return 0;

@@ -578,6 +578,32 @@ def test_shared_window_and_scheduler_competitor_are_bound_independently(paired_r
     assert 'paired_differences.0' in bind()['frame_evidence_gaps']
 
 
+@pytest.mark.parametrize('target,baseline,ranks',[
+    (('aosp',130),('guest',20),(130,120)),
+    (('guest',10),('aosp',120),(130,120)),
+    (('aosp',120),('guest',20),None),
+    (('aosp',110),('guest',20),(110,120)),
+    (('guest',20),('aosp',20),(120,20)),
+    (('harmony',10),('aosp',120),None),
+])
+def test_priority_changes_use_common_ranks_only_between_android_runtime_frames(paired_receipt,target,baseline,ranks):
+    request,final,bind=paired_receipt
+    for role,(platform,value) in (('target',target),('baseline',baseline)):
+        request[role]['platform']=final[role]['platform']=platform
+        final['paired_priority'][role].update(selected_priority=value,
+            semantics='linux_sched_lower_number_is_higher' if platform=='aosp' else 'higher_number_is_higher')
+    data=bind()
+    assert 'paired_differences.0' in data['frame_evidence_gaps']
+    if ranks is None:
+        assert 'paired_priority' in data['frame_evidence_gaps']
+    else:
+        witness=data['workbench_frame']['paired_priority']
+        assert tuple(witness[side]['priority_rank'] for side in ('target','baseline'))==ranks
+        from perfsage.vnext.paired_frame_evidence import priority_change_text
+        assert witness['target_lower']==(ranks[0]>ranks[1])
+        assert ('目标优先级较低' if witness['target_lower'] else '目标优先级较高') in priority_change_text(witness)
+
+
 def test_guest_priority_cannot_use_host_even_with_same_encoding(paired_receipt):
     request, final, bind = paired_receipt
     for role, platform in (('target', 'guest'), ('baseline', 'harmony')):

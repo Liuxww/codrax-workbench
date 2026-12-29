@@ -350,7 +350,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
     evidence_gate = None
     frame_databases = {}
     draft_lock = asyncio.Lock()
-    from .report_references import ReportReferences, startup_endpoint_differences
+    from .report_references import EXCERPT_ID, ReportReferences, startup_endpoint_differences
     references = ReportReferences()
     previous = {row['reference']: row['excerpt_id'] for row in (workspace or {}).get('references', [])
                 if row['job_id'] == workspace['selected_job_id']}
@@ -1171,7 +1171,8 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
         if not mechanism_sample and 'request_frame_investigation' not in handlers:
             prompt+=('\nread_report 的普通关键词、选帧和摘要只覆盖部分字段。仅在结构化工具无法取得所需的报告原文时，'
                      '用 read_report(search="原文短词") 全文查已发布报告，支持执行编号、帧号、函数名等字面量。'
-                     '返回 点分路径=值，数组从0开始，report 为单平台根，多平台根为 harmony、guest、aosp。'
+                     '返回 点分路径=值，数组从0开始，report 为单平台根，多平台根为 harmony、guest、aosp、unassigned。'
+                     'unassigned 收录未对应的安卓帧，不作版本归因。帧所属平台以各侧 application_environment 为准。'
                      '按返回路径用 path 读父级、任意子树或延迟加载的 codrax-* 数据块，* 匹配一级。'
                      '不熟悉结构时先用 browse=true，每个直接子项只取一个示例，例如 path="*.frame.items.0.baseline_match" 可查对应状态、分数及理由。'
                      '可同时给 search 和 path，按 next_offset 用原条件和 offset 翻页。不要和 filters 或 excerpt_id 混用。'
@@ -1468,7 +1469,7 @@ async def reply(configuration, model_settings, message, history, mode, handlers,
                         request=request.override(tools=[tool for tool in request.tools if tool.name not in
                             ('inspect_saved_frame','verify_mechanism','inspect_trace')])
                     if (workspace and not workspace['attachment_count'] and not needs_investigation(message)
-                            and (references.tables or any(re.search(r':-5[01][012]\d{10}$', key) for key in previous.values()))):
+                            and (references.tables or any((ref:=EXCERPT_ID.fullmatch(key)) and ref['card'] for key in previous.values()))):
                         request=request.override(tools=[tool for tool in request.tools
                             if tool.name not in ('inspect_saved_frame','verify_mechanism','inspect_trace')])
                     if trace_first:

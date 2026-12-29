@@ -10772,8 +10772,8 @@ causes、state_deltas_ns、state_order、minimum_difference_ns 与配对观察�
 纳秒差异；不要求所有状态都劣化或整帧净耗时差大于某比例。Running 先对目标完整墙钟
 做满供给反事实，包含非 Running 时间，只以该帧真实 threshold_ms 判定是否仍丢帧；
 基线缺频率点不否定目标供给事实。不能消除丢帧时按同名完整函数的排他 Running 正差
-选择最大者，排除帧外壳与 Binder 传输包装。Runnable 优先比较同优先级语义下实际
-优先级变化，否则比较 Runnable 期间竞争线程的 Running 增量；不使用整个帧窗口负载
+选择最大者，排除帧外壳与 Binder 传输包装。Runnable 仅在两侧调度方向已知且目标
+优先级确实降低时选择优先级不足，否则比较 Runnable 期间竞争线程的 Running 增量；不使用整个帧窗口负载
 代替。Sleep 比较锁等待及已验证唤醒依赖的阻塞贡献；IO 按文件，D 按 caller 对比。
 结论名称复用单帧模板，时长和次数进入详情。
 
@@ -14007,14 +14007,40 @@ codrax agent 的 `workbench-frame/1` 最终结果可携带 `workbench_frame.repl
 ### 普通 Trace 自动识别的平台页签
 
 普通 Trace 任务选择 `frame_platform=auto` 时，原生检测器以每条有效帧的绘制来源写入
-`scope.report_platform`。鸿蒙帧记为 `harmony`，Android 绘制链上的帧记为 `guest`（卓易通）。
+`scope.report_platform`。有 `render_service` 的宿主中，应用的 `ReceiveVsync` 归鸿蒙，
+`doFrame` 归卓易通。自动对比时，观察到 Android 运行时且无鸿蒙宿主证据的来源归安卓。
+原生加载沿用进程名、回调和采集头，检测结果保存在 `application_platform_detection`。
+缺少宿主证据的推断标记为 `android_runtime_without_harmony_host`，无有效应用事件时不凭缺失推断。
 帧耗时模式按实际 doFrame 或鸿蒙帧的起止和既有阈值计数。
 自动模式先应用线程与所属进程的准入规则，再按绘制来源分组。所属进程名为 `ohos.sceneboard` 的帧参与统计。
 启动画面线程、其他桌面进程、shell 助手及被排除的系统进程沿用现有过滤规则。Android 绘制链沿用应用线程筛选。
 `render_service` 进程的 `ReceiveVsync name:rs` 携带 vsyncId 时，外层回调可作为鸿蒙帧；
 内层合成事件保留为同一帧的工作证据。
 同一 Trace 可同时贡献两个平台。物理采集环境与调度证据继续使用各自的来源字段。
-比较在同一帧平台内选择基线。`frame_count_summary` 按平台、版本侧、来源和应用累计去重观察值。
+当一侧为独立安卓，另一侧为鸿蒙或卓易通时，帧耗时、帧间隔和雷达模式共用原生帧目录，
+按用例、执行编号、应用生产者确定安卓统计归属，方向由来源决定。包含正常帧的目录用于区分
+对应侧零丢帧和缺少对应应用。两侧各一个来源时可在没有用例名的情况下按应用分组。
+`android_comparison_groups` 保存来源、应用、用例、各平台帧数和对应状态。
+安卓找不到唯一平台时进入 `unassigned`，保留原始计数，缺失或歧义不形成版本差值。
+`frame_count_summary` 按报告平台、版本侧、来源和应用累计去重观察值。
+`scope.application_environment` 保留真实取证环境，安卓在两个方向都使用 `aosp`。
+鸿蒙与安卓以同应用、同用例、同次执行中的步骤序号和规范化业务动作唯一对应，
+原生操作画像写入 `business_correspondence` 和 `peer_source_id`，报告投影为 `business_step_pairs`。
+步骤对应只用于业务统计，不能产生逐帧匹配或相似候选。卓易通与安卓仍使用 Android 绘制链的帧匹配。
+按执行拆批时，`unpaired_execution` 标识另一侧没有同次执行。缺少对应应用、执行或仅可对应
+业务步骤时，帧比较不写基线观察值或新增帧差值。未对应的零丢帧后台回调不影响可比应用的增减。
+
+调度优先级继续按来源解析。为比较优先级顺序，本项目按既有 99/100 和 41/40 分界对齐，
+安卓 0 至 139 使用原值，鸿蒙及卓易通宿主 1 至 139 使用 140 减原值，序位越小越优先。
+原始调度点原样保留，未知方向、缺失或超出该范围的值不可比较。序位相同只说明排序位置相同。
+`native-priority-comparison/1` 接受双方 `semantics` 和 `selected_priority`，返回
+`target_rank`、`baseline_rank` 和 `target_lower`，不可比较的序位为 -1。
+已匹配的卓易通与安卓帧使用同一原生规则，优先级不足的差异详情保留两侧原值、方向和统一序位。
+鸿蒙与安卓仍不做物理帧比较。
+
+阻塞方与等待方在同一来源内比较。优先级反转只覆盖已确认阻塞关系中，阻塞方处于 Runnable
+且其优先级低于等待方的可观测分段。双方调度点变化均切分时段，保留各段原值和贡献。
+主线程自身供给不足沿用原先分界。归因时段与依赖链裁决各自保留准入条件。
 Python 基于同一批完成记录生成各平台的总览、根因、操作及帧详情。
 `detected_frame_counts_by_platform` 来自过滤后的原生帧目录。检测到帧的平台保留页签。鸿蒙或卓易通的丢帧统计完整且目标和基线均为零（单版本仅看目标）时，正文仅提示该平台无丢帧数据，另一平台有丢帧时提供切换入口。仅目标为零但基线有丢帧时仍展示完整对比。
 `platform_reports` 保存各平台统计，HTML 使用原单平台模板和离线证据，在“总览”和“帧分析”中均可切换平台。

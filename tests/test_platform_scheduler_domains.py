@@ -25,12 +25,35 @@ def test_natural_language_cross_platform_draft_order():
     from perfsage.workbench.assistant import requested_frame_platform, requested_side_platforms, validate_plan
     assert requested_side_platforms('对比卓易通和安卓应用的丢帧')==dict(target='guest',baseline='aosp')
     assert requested_side_platforms('比较AOSP和卓易通应用')==dict(target='aosp',baseline='guest')
+    assert requested_side_platforms('对比卓易通（鸿蒙宿主）和安卓应用')==dict(target='guest',baseline='aosp')
     assert requested_side_platforms('卓易通应用丢帧分析') is None
     assert requested_frame_platform('丢帧分析，自动识别鸿蒙应用和卓易通应用') == 'auto'
     assert requested_frame_platform('丢帧分析，自动识别应用平台') == 'auto'
     assert requested_frame_platform('卓易通应用丢帧分析') == 'guest'
     draft = validate_plan({'action': 'submit_analysis'}, '丢帧分析，自动识别应用平台', {})
     assert draft['parameters']['frame_platform'] == 'auto'
+
+
+@pytest.mark.parametrize('message', [
+    '对比丢帧，目标版本是鸿蒙+卓易通应用，基线是安卓应用',
+    '对比丢帧，目标版本是鸿蒙帧+卓易通帧，基线是安卓',
+    '鸿蒙对比安卓，分析丢帧',
+    '安卓对比鸿蒙，分析丢帧',
+    '对比丢帧，目标是安卓应用，基线版本是卓易通和鸿蒙原生应用',
+    '对比鸿蒙原生应用和卓易通应用与安卓基线的丢帧',
+    '自动识别应用平台，对比卓易通和安卓应用的丢帧',
+    '自动识别应用平台，对比这两份 Trace 的卓易通与安卓丢帧问题。',
+])
+def test_automatic_comparison_does_not_force_guest_side(message):
+    from perfsage.workbench.assistant import plan, validate_plan
+
+    edit = plan({},message,context=dict(semantic_intent=dict(intent='operation',draft_action='edit')))
+    suggested = validate_plan(dict(action='submit_analysis',parameters=dict(
+        frame_platform_by_side=dict(target='guest',baseline='aosp'))),message)
+    for draft in (edit['plan'], suggested):
+        assert draft['parameters']['frame_platform']=='auto'
+        assert 'frame_platform_by_side' not in draft['parameters']
+        assert 'application_name' not in draft['parameters']
 
 
 @pytest.mark.parametrize('capture_kind, applications, expected', [
@@ -212,8 +235,11 @@ def test_auto_frame_matching_stays_within_runtime_on_the_same_thread(tmp_path):
         'Choreographer#doFrame 20', 'H:ReceiveVsync name:WM_Window vsyncId:20'), encoding='utf8')
     result = _native(tmp_path,target,baseline,raw=True,config_overrides={'frame_platform':'auto'})['analysis']
     findings = [row for row in result['findings'] if row.get('metric_kind')=='jank']
-    assert {(row['side'],row['scope']['report_platform']) for row in findings} == {
-        ('target','guest'),('baseline','harmony')}
+    # Android contributes to the corresponding Harmony app's count, while
+    # the physical runtimes remain separate even at identical timestamps.
+    assert {(row['side'],row['scope']['report_platform'],row['scope']['application_environment'])
+            for row in findings} == {('target','harmony','aosp'),('baseline','harmony','harmony')}
+    assert result['android_comparison_groups'][0]['android_side']=='target'
     assert all(not (row.get('comparison') or {}).get('baseline_observation_ids')
                for row in findings if row['side']=='target')
 

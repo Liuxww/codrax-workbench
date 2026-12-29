@@ -449,6 +449,7 @@ Value parser_identity(const Value& descriptor,const Value& policy,const Value& i
     const auto suffix=extension(descriptor.at("path").text());
     if(text_trace(format,descriptor.at("path").text())||text_trace(prepared_format,"")) {
         identity["text_header_grammar"]="event-before-metadata/1";
+        identity["atrace_preamble"]="capture-and-trace-header/1";
         identity["text_process_ownership"]="explicit-tgid-first/1";
         identity["text_ipa_limit_origin"]="adjacent-limit-write/1";
         identity["text_thermal_limit_evidence"]="same-writer-cap/1";
@@ -979,6 +980,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     std::map<std::int64_t,std::int64_t> fork_process_hints;
     std::map<I,ThermalFrequencyRequest> thermal_requests;
     std::uint64_t physical_line=1,event_count=0;
+    bool atrace_capture=false;
     std::uint64_t payload_count=0,skipped_window=0;
     I first_observed=-1,last_observed=0;
     const auto remember_header=[&](const NativeTraceLine& row,std::string_view line) {
@@ -1104,6 +1106,10 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
         // existing malformed-line integrity gate, including these same texts.
         const bool atrace_preamble=event_count==0&&
             (raw_line=="capturing trace... done"||raw_line=="TRACE:");
+        if(atrace_preamble) {
+            if(raw_line=="capturing trace... done")atrace_capture=true;
+            else if(atrace_capture)builder.store.metadata["atrace_preamble"]=I(1);
+        }
         if(recording) {
             if(!span_record||line_start-span_record->start>=span_bytes) {
                 seal_span();
@@ -2851,7 +2857,8 @@ void SummaryFactCache::save(const std::string& key,const SourceEntry& entry,cons
 
 // Runtime markers identify the application. Host facts distinguish a guest
 // Android runtime from Android on an independently declared Android source.
-void detect_application_platform(SourceEntry& entry,const std::string& format,const ControlView& control) {
+void detect_application_platform(SourceEntry& entry,const std::string& format,const ControlView& control,
+                                 bool comparison) {
     auto& descriptor=entry.descriptor;
     const auto declared=descriptor.at("platform").text();
     const auto trace_platform=descriptor.at("trace_platform").text();
@@ -2863,6 +2870,10 @@ void detect_application_platform(SourceEntry& entry,const std::string& format,co
     const bool android_host=declared=="aosp"||declared=="android"||
         trace_platform=="android"||trace_flavor=="android_atrace";
     const bool by_frame=descriptor.at("auto_frame_groups").integer()!=0;
+    const auto& names=entry.store->thread_names();
+    const bool render_service=by_frame&&std::any_of(names.begin(),names.end(),
+        [](const auto& thread){return render_service_name(&thread.second);});
+    if(render_service)oh_host=true;
     bool harmony=false,android=false;
     static const std::regex aosp_frame(R"(^\s*(?:H:)?(?:Choreographer[#.]doFrame|doFrame)\s+[0-9]+\b)",std::regex::icase);
     static const std::regex oh_callback(R"(^OnVsyncEvent\b)",std::regex::icase);
@@ -2894,18 +2905,30 @@ void detect_application_platform(SourceEntry& entry,const std::string& format,co
         }
         if(android&&harmony)break;
     }
-    const auto android_environment=oh_host&&!android_host?"guest":android_host&&!oh_host?"aosp":"unknown";
+    // A guest also has doFrame and SurfaceFlinger. Never let an atrace
+    // envelope override a recorded Harmony host or a conflicting declaration.
+    const bool atrace=android&&!oh_host&&entry.store->metadata.at("atrace_preamble").integer();
+    // Missing host markers alone never identify an Android application.
+    const bool android_only=by_frame&&comparison&&
+        android&&!oh_host&&!harmony&&!android_host&&!atrace;
+    const auto android_environment=render_service||(oh_host&&!android_host)?"guest":
+        (android_host||atrace||android_only)&&!oh_host?"aosp":"unknown";
     const std::string selected=harmony&&!android?"harmony":
         android&&!harmony&&std::string_view(android_environment)!="unknown"?android_environment:"all";
     descriptor["application_platform_detection"]=Object{
         {"selected",selected},{"harmony_observed",harmony},{"android_runtime_observed",android},
         {"android_application_environment",android_environment}};
+    if(render_service)descriptor["application_platform_detection"]["host_evidence"]="render_service";
+    else if(atrace)descriptor["application_platform_detection"]["host_evidence"]="atrace_preamble";
+    else if(android_only)descriptor["application_platform_detection"]["host_evidence"]="android_runtime_without_harmony_host";
 }
 
 SourceSet load_sources(const Value& descriptors,const Value& input_assets,
     const Value& requested_policy,const ControlView& control) {
     const auto* rows=array(descriptors);
     if(!rows)throw std::runtime_error("source descriptors must be an array");
+    const bool comparison=requested_policy.at("_unpaired_execution").integer()||std::any_of(rows->begin(),rows->end(),
+        [](const auto& row){return row.at("side").text()=="baseline";});
     const auto* assets=array(input_assets);
     if(!assets)throw std::runtime_error("prepared input assets must be an array");
     if(!object(requested_policy))throw std::runtime_error("parser policy must be an object");
@@ -3193,7 +3216,7 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                 const auto& detections=parser_policy.at("_frame_application_platforms");
                 const auto& catalogue_detection=object(detections)?
                     detections.at(entry.descriptor.at("source_id").text()):Value();
-                if(catalogue_detection.null())detect_application_platform(entry,actual_format,control);
+                if(catalogue_detection.null())detect_application_platform(entry,actual_format,control,comparison);
                 else entry.descriptor["application_platform_detection"]=catalogue_detection;
                 const auto resolved=entry.descriptor.at("application_platform_detection").at("selected").text();
                 entry.descriptor["frame_platform"]=resolved;

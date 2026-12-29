@@ -688,10 +688,11 @@ assert.equal(filled.map(r=>r.impact_us).join(','),'1400,1300,1200,1100,1000');
 assert.equal(filled[0].share,1400);
 const invPairs=[{main_tid:100,main_priority:0,blocker_tid:200,blocker_priority:120,duration_us:1000},
  {main_tid:100,main_priority:null,blocker_tid:200,blocker_priority:115,duration_us:500}];
-const inversion=context.targetFrameAnalysis({frame_attribution:{duration_us:1500,totals_us:{sleep:1500},
+const inversion=context.targetFrameAnalysis({frame_attribution:{duration_us:1500,priority_direction:1,totals_us:{sleep:1500},
  breakdown_us:{sleep:{blocker_priority_inversion:1500}},wait_rows:{sleep:[{...busyWorker,
   part:'blocker_priority_inversion',thread_id:200,impact_us:1500,priority_pairs:invPairs}]}}},'单帧分析',[]);
 assert(inversion.includes('主线程优先级 0（TID 100）')&&inversion.includes('阻塞线程优先级 120（TID 200）'));
+assert(inversion.includes('调度优先级数值越小越高'));
 assert(inversion.includes('主线程优先级 未记录')&&inversion.includes('累计 0.500 ms'));
 const multi=context.frameAttributionRows({frame_attribution:{
   duration_us:100000,totals_us:{load:60000,supply:30000,io:10000},

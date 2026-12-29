@@ -22,7 +22,7 @@ from .summary_agent import invoke_summary,policy_identity
 from .contracts import stable_id
 from .execution_control import check_cancelled
 from .importer import digest
-from .operation_count_projection import application_aliases, operation_key
+from .operation_count_projection import application_aliases, business_step_key, business_step_keys, operation_key
 from .operation_artifact_names import operation_artifact_directory, operation_artifact_name
 
 SCHEMA='operation-agent-summary/21-strict-correspondence'
@@ -235,6 +235,8 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None,pai
     root.mkdir(parents=True,exist_ok=True)
     records=result['findings'];summary=getattr(records,'summary_records',None)
     aliases=application_aliases(result['overview'].get('operation_comparison'))
+    steps=result['overview'].get('business_step_pairs')
+    bound=business_step_keys(steps) if steps is not None else None
     names={source['source_id']:str(source.get('capture_name') or source.get('path') or '').replace('\\','/').rsplit('/',1)[-1]
         for source in result.get('sources',context.manifest.get('sources',[])) if source.get('source_id')}
     with ExitStack() as stack:
@@ -271,6 +273,7 @@ def _prepare(context,result,selected,check,*,include_version=False,root=None,pai
                 analysis_fingerprint=result['analysis_fingerprint']),ensure_ascii=False)+'\n')
         for row in summary() if summary else records:
             check()
+            if bound is not None and business_step_key(row) not in bound:continue
             if single_facts is not None:single_facts.add(row)
             scope_key=operation_key(row,aliases)
             key=stable_id('operation',scope_key)
@@ -619,15 +622,10 @@ def _run(context,operation,path,count,config,stopped,scans=None,investigations=N
     return analysis
 
 
-def operation_sources(context):
+def operation_sources(context,source_summaries=()):
     from .summary_sources import SummarySourceInputs
     inputs=SummarySourceInputs.for_context(context)
-    # In automatic mode the publisher has already partitioned results.
-    # The original manifest still says auto, not the observed report layer.
-    platform=getattr(context,'report_platform',None)
-    if (platform in ('guest','aosp','harmony') and inputs.configuration.get('frame_platform')=='auto'
-            and not inputs.configuration.get('frame_platform_by_side')):
-        inputs.configuration=dict(inputs.configuration,frame_platform=platform)
+    inputs.bind_report_platform(getattr(context,'report_platform',None),source_summaries)
     return inputs
 
 
@@ -686,7 +684,7 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
                 result.get('kind')!='fence-gap'):
             forecast=getattr(context,'operation_forecast',None)
             platform=getattr(context,'report_platform',None)
-            inputs=operation_sources(context)
+            inputs=operation_sources(context,result.get('sources',()))
             with inputs.cached(workers=_statistics_workers(context)):
                 completed=_add_summaries(context,result,cancelled=cancelled,on_progress=on_progress,source_inputs=inputs,
                                          resume_investigation=resume_investigation,recovery=recovery)
@@ -893,6 +891,14 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                      for source in source_summaries if source.get('startup_bind_evidence')}
     catalog_status = (context.manifest.get('local_tool_status') or {}).get('scope_catalog')
     executions=ExecutionCatalog(catalog.sources,source_summaries,catalog_status)
+    step_pairs=result['overview'].get('business_step_pairs')
+    steps_by_operation=defaultdict(dict)
+    if step_pairs:
+        aliases=application_aliases(result['overview']['operation_comparison'])
+        for step in step_pairs:
+            key=step['app_name'],step['test_scene_name'],step['atom_scene_operation'].rstrip()
+            identity=stable_id('operation',aliases.get(key,key))
+            steps_by_operation[identity].setdefault(str(step['execution_id']),[]).append(step)
     @cache
     def case_catalog(case):
         return executions.bind(case,catalog.by_case.get(case,()))
@@ -907,6 +913,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
     def prepare_operation(operation, *, lightweight=True, reuse=False, plan_queries=False, behavior_receipts=None):
         check()
         identity=operation['operation_id'];path,_=paths[identity]
+        steps=steps_by_operation.get(identity,{}) if step_pairs is not None else None
         operation_sources=sources if behavior_operations is None or identity in behavior_operations else None
         flow=evidence.get(identity, {}).get('execution_flow') if reuse else None
         if reuse and (identity not in statistics or
@@ -962,7 +969,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                         queries[sid,start,end]=pending.get(sid)
 
                 review_execution_flow(plan,plan_capture=collect_windows,case_catalog=case_catalog(operation['test_scene_name']),
-                    catalog_status=catalog_status,high_level_behavior=True)
+                    catalog_status=catalog_status,high_level_behavior=True,business_steps=steps)
                 for sid,frames in pending.items():
                     if sid not in plan.sources:
                         continue
@@ -1036,6 +1043,7 @@ def _attach_statistics(context,result,operations,paths,check,*,investigate=False
                                         collect_captures=collect if operation_sources is not None else None,
                                         case_catalog=case_catalog(operation['test_scene_name']),catalog_status=catalog_status,
                                         high_level_behavior=operation_sources is not None, source_inputs=operation_sources,
+                                        business_steps=steps,
                                         **({'review_applications':review_applications}
                                            if application_settings and operation_sources is not None else {}))
                   if operation.get('has_baseline',True) else None)

@@ -56,11 +56,22 @@ int main(){
     result=frame_difference(target,base,control);assert(first(result).at("mechanism").text()=="cpu_supply");
     target=facts(0,10);base=facts(0,9);
     target["native_scheduler_selection"]["branches"]=Array{Object{{"state","runnable"},{"priority_detail",Object{
-        {"selected_priority",130},{"semantics","aosp_sched_priority"}}}}};
+        {"selected_priority",130},{"semantics","linux_sched_lower_number_is_higher"}}}}};
     base["native_scheduler_selection"]["branches"]=Array{Object{{"state","runnable"},{"priority_detail",Object{
-        {"selected_priority",120},{"semantics","aosp_sched_priority"}}}}};
+        {"selected_priority",120},{"semantics","linux_sched_lower_number_is_higher"}}}}};
     target["resource_context"]=Object{{"runnable_running_threads",Array{Object{{"thread_name","worker"},{"running_ns",10}}}}};
     result=frame_difference(target,base,control);assert(first(result).at("mechanism").text()=="priority_insufficiency");
+    // Harmony host 20 corresponds to Linux 120. Matching or higher target
+    // priority cannot explain an increase in Runnable time.
+    base["native_scheduler_selection"]["branches"]=Array{Object{{"state","runnable"},{"priority_detail",Object{
+        {"selected_priority",20},{"semantics","higher_number_is_higher"}}}}};
+    result=frame_difference(target,base,control);assert(first(result).at("mechanism").text()=="priority_insufficiency");
+    assert(first(result).at("priority_detail").at("baseline_priority_rank").integer()==120);
+    for(const I priority:{120,110}){
+        target["native_scheduler_selection"]["branches"]=Array{Object{{"state","runnable"},{"priority_detail",Object{
+            {"selected_priority",priority},{"semantics","linux_sched_lower_number_is_higher"}}}}};
+        result=frame_difference(target,base,control);assert(first(result).at("mechanism").text()=="cpu_scheduling_delay");
+    }
     base["native_scheduler_selection"]=target.at("native_scheduler_selection");
     result=frame_difference(target,base,control);assert(first(result).at("mechanism").text()=="cpu_scheduling_delay");
     assert(first(result).at("priority_detail").at("competitors").items().front().at("thread_name").text()=="worker");

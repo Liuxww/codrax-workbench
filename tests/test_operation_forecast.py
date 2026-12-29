@@ -35,6 +35,14 @@ def test_draft_limit_grows_with_distinct_operations(operations,limit):
     assert forecast.draft_limit(operations)==limit
 
 
+def test_android_lane_is_ranked_in_its_target_report_partition():
+    lane = dict(test_scene_name='case', atom_scene_operation='open', app_name='com.app',
+                platform='aosp', report_platform='harmony')
+    rows = forecast.OperationForecast.project(dict(operation_alignment=[lane], findings=[]))
+    assert rows == [('case', 'harmony', 'com.app', 'open')]
+    assert lane['platform'] == 'aosp'
+
+
 def test_forecast_keeps_only_own_layer_names_from_zero_jank_batches(tmp_path):
     session=forecast.OperationForecast(context_for(tmp_path),None,None)
     batches=[dict(cases=[case],sources=[dict(side=side)]) for case,side in

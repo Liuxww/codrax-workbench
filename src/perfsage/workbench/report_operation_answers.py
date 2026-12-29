@@ -5,6 +5,7 @@ from ..vnext.result_store import ResultReadBudgetExceeded, ResultReader
 from ..vnext.finding_evidence import operation_counts
 from .agent_queries import MAX_REPORT_BYTES
 from .artifact_reads import verified_file
+from .report_answers import PLATFORM_LABELS
 
 
 def asks_for_regressed_operations(focus):
@@ -79,7 +80,7 @@ def published_regressed_operations(store, job):
         platforms = saved.get('platform_reports') or {}
         if platforms:
             return '\n\n'.join(f'**{label}**\n\n' + _comparison_text(platforms[key]['overview'])
-                               for key, label in (('harmony', '鸿蒙'), ('guest', '卓易通'), ('aosp', '安卓'))
+                               for key, label in PLATFORM_LABELS.items()
                                if key in platforms)
         return _comparison_text(overview)
 

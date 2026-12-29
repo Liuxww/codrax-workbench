@@ -2959,7 +2959,7 @@ function updateAssistantComposer() {
   if(inReport){
     const pin=conversation?.reportFrame, scope=$('assistant-scope');
     const current=state.selectedJob===reportJob;
-    const platform={guest:'卓易通客体 · ',harmony:'鸿蒙 · '}[pin?.frame.section] || '';
+    const platform={guest:'卓易通客体 · ',harmony:'鸿蒙 · ',aosp:'安卓 · ',unassigned:'安卓 · 未对应 · '}[pin?.application_environment || pin?.frame.section] || '';
     scope.textContent=pin?platform+pin.label:current?'当前报告 · '+reportJob.slice(-8):'关联当前报告';
     scope.title=pin?scope.textContent+' · 点击返回报告对话':current?'取消关联，开始普通对话':'返回当前报告对话';
     $('assistant-attach').hidden=Boolean(pin);

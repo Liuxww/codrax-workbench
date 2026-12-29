@@ -2761,6 +2761,11 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
             (d.process_name||d.surface)+'（PID '+d.pid+'） '+measured(d.running_us)).join('、');
         }
         const pairs=row[side+'priority_pairs']||[];
+        if(pairs.length){
+          const ledger=side==='target_'?frame.targetLedger:side==='baseline_'?frame.baselineLedger:data;
+          const order=ledger?.priority_direction;
+          if(order===1||order===2)row.evidence+='；'+prefix+'调度优先级数值越'+(order===1?'小':'大')+'越高';
+        }
         for(const pair of pairs){
           const detail='阻塞线程优先级 '+(pair.blocker_priority??'未记录')+'（TID '+pair.blocker_tid+'），'+
             '主线程优先级 '+(pair.main_priority??'未记录')+'（TID '+pair.main_tid+'）';

@@ -3,6 +3,19 @@ from ..analysis.decision_kernel import project_counts
 from .operation_coverage import unbound_operation
 
 
+def business_step_key(row):
+    scope = row.get('scope') or {}
+    return (row.get('source_id'), scope.get('test_case_name'), str(scope.get('test_case_execution_id')),
+            scope.get('application'), str(scope.get('operation_index')), (scope.get('operation_name') or '').rstrip())
+
+
+def business_step_keys(steps):
+    """Index both sources of each business step confirmed by the native comparison."""
+    return {(source, step['test_scene_name'], str(step['execution_id']), step['app_name'],
+             str(step['operation_index']), step['atom_scene_operation'].rstrip())
+            for step in steps for source in (step['source_id'], step['peer_source_id'])}
+
+
 def application_aliases(comparison):
     """Reuse the native decision for this partition, case and operation only."""
     return {(alias,row['test_scene_name'],row['atom_scene_operation']):

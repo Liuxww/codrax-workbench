@@ -88,18 +88,37 @@ def _bind_witness(row, priority, frame, request, measured):
         result[role] = bound
     left, right = result['target'], result['baseline']
     domains = {'aosp': 'android', 'openharmony': 'harmony'}
-    if domains.get(left['platform'], left['platform']) != domains.get(right['platform'], right['platform']):
+    platforms={domains.get(s['platform'],s['platform']) for s in (left,right)}
+    if len(platforms)>1 and not (priority and platforms=={'guest','android'}):
         raise ValueError('paired witnesses belong to different platform layers')
     if priority:
-        if (left['semantics'] != right['semantics'] or left['selected_priority'] == right['selected_priority']
-                or result['impact_duration_ns'] != delta['delta_ns']):
+        from .. import native_unit
+        comparison=native_unit.execute(dict(schema='native-priority-comparison/1',target=left,baseline=right))
+        # The handoff records an observed change in either direction. Only
+        # the native difference analysis can admit a degradation as a cause.
+        if (min(comparison['target_rank'],comparison['baseline_rank'])<0 or
+                comparison['target_rank']==comparison['baseline_rank'] or
+                result['impact_duration_ns'] != delta['delta_ns']):
             raise ValueError('paired priority disagrees with Runnable delta')
+        result['target_lower']=comparison['target_lower']
+        left['priority_rank']=comparison['target_rank']
+        right['priority_rank']=comparison['baseline_rank']
     elif (left['identity'] != right['identity'] or type(row['state_delta_ns']) is not int
             or row['state_delta_ns'] != delta['delta_ns'] or type(row['contribution_delta_ns']) is not int
             or row['contribution_delta_ns'] != left['amount_ns'] - right['amount_ns']
             or not 0 < result['impact_duration_ns'] == min(row['state_delta_ns'], row['contribution_delta_ns'])):
         raise ValueError('paired contribution disagrees with measured state or witness')
     return state, result
+
+
+def priority_change_text(witness):
+    target,baseline=witness['target'],witness['baseline']
+    if 'target_lower' in witness and target['semantics']!=baseline['semantics']:
+        direction='低' if witness['target_lower'] else '高'
+        return (f"基线优先级原值 {baseline['selected_priority']}，目标原值 {target['selected_priority']}。"
+                f"按安卓调度口径从 {baseline['priority_rank']} 变为 {target['priority_rank']}，目标优先级较{direction}。")
+    return (f"等待期间占时最长的优先级从 {baseline['selected_priority']} 变为 "
+            f"{target['selected_priority']}。")
 
 
 def bind_paired_evidence(final, frame, request, measured, gaps, *, allow_partial):

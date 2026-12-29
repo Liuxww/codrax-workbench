@@ -3353,6 +3353,18 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
             if((i&4095u)==0)check_cancelled(control);
             const auto& fn=thread.second[i];if(!fn.closed||fn.end()<=fn.start())continue;
             std::smatch match;if(!std::regex_search(fn.name(),match,frame_timeline))continue;
+            if(by_frame) {
+                // A timeline annotation inside ReceiveVsync belongs to that
+                // callback. Do not also count it as an Android submission.
+                auto parent=fn.parent;
+                while(parent>=0) {
+                    const auto& call=thread.second[parent];
+                    if(perfsage::unit::maybe_raw_aosp_frame(call.name()))break;
+                    if(perfsage::unit::maybe_frame_marker(call.name(),"receivevsync"))break;
+                    parent=call.parent;
+                }
+                if(parent>=0&&perfsage::unit::maybe_frame_marker(thread.second[parent].name(),"receivevsync"))continue;
+            }
             I frame_number=0,vsync=0;if(!parse_decimal(match[1].str(),frame_number)||!parse_decimal(match[2].str(),vsync))continue;
             by_tid[{thread.first,false}].push_back({FrameRef{0,thread.first,frame_number,fn.start(),fn.end(),
                 std::int64_t(i),-1,fn.name(),"aosp"},frame_number,vsync});

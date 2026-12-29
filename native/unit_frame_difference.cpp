@@ -5,6 +5,8 @@
 #include "function_load_identity.h"
 #include "unit_grouping.h"
 #include "marker_semantics.h"
+#include "priority_rank.h"
+#include "priority_semantics.h"
 #include <algorithm>
 #include <array>
 #include <map>
@@ -460,12 +462,14 @@ static Value local_frame_difference(const Value& target,const Value& baseline,co
             const auto& priority=f(raw,"priority_detail");
             const auto& base_priority=f(branch(baseline,state),"priority_detail");
             const auto& p=f(priority,"selected_priority");const auto& b=f(base_priority,"selected_priority");
-            const bool changed=!p.null()&&!b.null()&&p.json()!=b.json()&&
-                f(priority,"semantics").text()!="unknown"&&
-                !f(priority,"semantics").text().empty()&&f(priority,"semantics").json()==f(base_priority,"semantics").json();
-            if(changed&&!excluded(target,"priority_insufficiency")){
+            const auto rank=analysis::priority_rank(analysis::priority_direction(f(priority,"semantics").text()),p.integer(-1));
+            const auto base_rank=analysis::priority_rank(analysis::priority_direction(f(base_priority,"semantics").text()),b.integer(-1));
+            if(base_rank>=0&&rank>base_rank&&!excluded(target,"priority_insufficiency")){
                 selected=cause(raw,state,"priority_insufficiency",number(f(target,"states_ns"),state),number(f(baseline,"states_ns"),state),delta);
                 selected["priority_detail"]["baseline_selected_priority"]=b;
+                selected["priority_detail"]["baseline_semantics"]=f(base_priority,"semantics");
+                selected["priority_detail"]["selected_priority_rank"]=rank;
+                selected["priority_detail"]["baseline_priority_rank"]=base_rank;
                 selected["priority_detail"]["priority_changed"]=true;
             }else if(!excluded(target,"cpu_scheduling_delay")){
                 I base=0,increase=0;

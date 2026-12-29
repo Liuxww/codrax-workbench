@@ -5,7 +5,7 @@ from ..vnext.result_store import ResultReader, ResultReadBudgetExceeded
 from ..vnext.finding_evidence import count_summary, operation_counts, with_supplemental_operations
 from .agent_queries import MAX_REPORT_BYTES
 from .artifact_reads import verified_file
-from .report_answers import ReportExcerpts
+from .report_answers import PLATFORM_LABELS, ReportExcerpts
 
 
 def compact_overview(reader,check):
@@ -29,8 +29,8 @@ def compact_overview(reader,check):
              for k in ('comparable_frame_count_delta','common_executions','excluded_test_execution_frames')]
     fields+=['supplemental_operations.item.'+key[len(row):] for key in fields if key.startswith(row)]
     fields.append('supplemental_operations.item.operation_id')
-    paths=[prefix+'overview.'+key for prefix in ('','platform_reports.harmony.','platform_reports.guest.',
-                                                'platform_reports.aosp.') for key in fields]
+    prefixes=['']+['platform_reports.'+key+'.' for key in PLATFORM_LABELS]
+    paths=[prefix+'overview.'+key for prefix in prefixes for key in fields]
     return reader.read_projection(['report_layout.has_baseline',*paths],check=check)
 
 
@@ -83,8 +83,7 @@ def paragraphs(html):
 
 def project(reader,saved):
     platforms=saved.get('platform_reports') or {}
-    views=[(label,platforms[key]['overview']) for key,label in (
-        ('harmony','鸿蒙'),('guest','卓易通'),('aosp','安卓')) if key in platforms]
+    views=[(label,platforms[key]['overview']) for key,label in PLATFORM_LABELS.items() if key in platforms]
     if not platforms:views=[('',saved.get('overview') or {})]
     # Resolve featured examples first, then use the remaining byte budget for other saved keys.
     examples={}

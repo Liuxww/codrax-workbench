@@ -316,8 +316,8 @@ def with_paired_evidence(review, analysis, operation_id):
         target, baseline = witness['target'], witness['baseline']
         line = f'主线程{label}时间从 {ms(state["baseline"]["value"])} 增至 {ms(state["current"]["value"])}。'
         if witness['mechanism'] == 'priority_insufficiency':
-            line += (f'等待期间占时最长的优先级从 {baseline["selected_priority"]} 变为 '
-                     f'{target["selected_priority"]}，尚不能确定优先级变化导致等待增加。')
+            from .paired_frame_evidence import priority_change_text
+            line += priority_change_text(witness)+'尚不能确定优先级变化导致等待增加。'
         elif witness['mechanism'] == 'function_load':
             line += f'其中 {target["identity"]} 的运行时间增加了 {ms(witness["contribution_delta_ns"])}。'
         elif witness['mechanism'] == 'cpu_scheduling_delay':

@@ -61,6 +61,9 @@ def _native_difference_row(cause, reverse):
     if priority.get('priority_changed'):
         detail += f'；{peer}优先级 %s，{own}优先级 %s' % (
             priority.get('baseline_selected_priority'), priority.get('selected_priority'))
+        if 'baseline_priority_rank' in priority and priority['baseline_semantics']!=priority['semantics']:
+            detail += (f"。按安卓调度口径，{peer}为 {priority['baseline_priority_rank']}，"
+                       f"{own}为 {priority['selected_priority_rank']}，{own}优先级较低")
     for thread in priority.get('competitors') or []:
         if 'running_delta_ns' in thread:
             detail += f'；竞争线程 %s：{own} %.3f ms，{peer} %.3f ms，增量 %+.3f ms' % (

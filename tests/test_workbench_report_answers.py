@@ -77,7 +77,7 @@ def test_summary_reads_dynamic_overview_without_executing_scripts():
 def test_summary_preserves_platforms_in_shared_report():
     import json
     parser=ReportExcerpts('主要性能问题是什么')
-    for platform,cause in [('harmony','鸿蒙绘制'),('guest','客体布局')]:
+    for platform,cause in [('harmony','鸿蒙绘制'),('guest','客体布局'),('unassigned','安卓绘制')]:
         payload=json.dumps(dict(overview=dict(core_issues=[dict(root_cause=cause,affected_frames=12)])))
         html=(f'<template data-platform-report="{platform}"><template><p>概要</p></template>'
               f'<script type="application/json" data-platform-payload>{payload}</script></template>')
@@ -85,6 +85,7 @@ def test_summary_preserves_platforms_in_shared_report():
     rows=parser.excerpts()
     assert '鸿蒙绘制' in rows[0]['text'] and rows[0]['text'].endswith('报告平台：鸿蒙')
     assert '客体布局' in rows[1]['text'] and rows[1]['text'].endswith('报告平台：卓易通')
+    assert '安卓绘制' in rows[2]['text'] and rows[2]['text'].endswith('报告平台：安卓 · 未对应')
 
 
 def test_report_questions_use_citations_and_never_dispatch_mutations():

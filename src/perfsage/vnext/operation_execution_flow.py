@@ -164,7 +164,7 @@ def _execution_catalog(case, sources, case_scopes, catalog_directories):
 
 def review_execution_flow(plan, align_events=None, *, source_summaries=(), catalog_status=None, case_catalog=None,
                           high_level_behavior=False, source_inputs=None, collect_captures=None,
-                          review_applications=None, plan_capture=None):
+                          review_applications=None, plan_capture=None, business_steps=None):
     operation = plan.operation
     case = operation['test_scene_name']
     if case_catalog is None:
@@ -205,6 +205,19 @@ def review_execution_flow(plan, align_events=None, *, source_summaries=(), catal
                           for side in _SIDES}
     not_reached = {side: set() for side in _SIDES}
     def operation_instances():
+        if business_steps is not None:
+            # A native business pair fixes the two captures and the step. A
+            # repeated action can occur in a different order on either side.
+            for execution, steps in business_steps.items():
+                for order, step in enumerate(steps, 1):
+                    sides = dict(target=[step['source_id']], baseline=[step['peer_source_id']])
+                    records = {side: [scope for scope in scopes_by_source.get(sid, ())
+                                      if str(scope['test_case_execution_id']) == execution
+                                      and str(scope.get('operation_index')) == str(step['operation_index'])
+                                      and scope['operation_name'].rstrip() == name]
+                               for side, (sid,) in sides.items()}
+                    yield execution, sides, records, order if len(steps) > 1 else None
+            return
         for execution, sides in runs.items():
             records = {side: [scope for scope in catalog.get((execution, side), ()) if
                               scope['operation_name'] == name]

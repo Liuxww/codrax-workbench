@@ -14,6 +14,7 @@ from perfsage import native_unit
 from perfsage.native_trace_text import export_frame_window, export_window
 
 from .case_working_set import release_batch, remove_owned
+from .platform_scope import source_platform
 from .run_pipeline import summary_worker
 from .source_preparation import prepare_sources, native_raw_format
 from .source_snapshot import _source_location_error, _source_snapshot_error
@@ -47,7 +48,6 @@ def map_summary_queries(inputs, query, items):
 
 def load_frame_catalogues(inputs, application, ranges, catalogues, check):
     """Fill the caller's per-application cache in first-request order."""
-    from .platform_scope import source_platform
 
     def scan(bounds):
         sid, lo, hi = bounds
@@ -93,6 +93,31 @@ class SummarySourceInputs:
         self._query = None
         self._receipts = {'frame_profile': {}, 'targeted_resource': {}, 'workbench_frame': {}}
         self._receipt_bytes = dict.fromkeys(self._receipts, 0)
+
+    def bind_report_platform(self, platform, summaries):
+        """Keep standalone Android scans on their native runtime in both comparison directions."""
+        if (platform not in ('guest','aosp','harmony') or self.configuration.get('frame_platform') != 'auto'
+                or self.configuration.get('frame_platform_by_side')):
+            return
+        android = {s['source_id'] for s in summaries if s.get('analysis_platform') == 'aosp'
+                   or (s.get('application_platform_detection') or {}).get('android_application_environment') == 'aosp'}
+        if not android:
+            self.configuration = dict(self.configuration, frame_platform=platform)
+            return
+        for sid, source in self.sources.items():
+            self.sources[sid] = (dict(source, platform='aosp', analysis_platform='aosp', frame_platform='aosp')
+                                 if sid in android else dict(source, frame_platform=platform))
+
+    def _scan_request(self, request):
+        if request.get('schema') != 'native-summary-frame-scan-request/1':
+            return request
+        config = request['configuration']
+        if config.get('frame_platform') == 'auto' and not config.get('frame_platform_by_side'):
+            source = self.sources.get(request['source']['source_id'], request['source'])
+            platform = source_platform(config, source)
+            if platform != 'auto':
+                return dict(request, configuration=dict(config, frame_platform=platform))
+        return request
 
     @contextmanager
     def cached(self, *, workers=None, reuse_facts=True):
@@ -163,7 +188,7 @@ class SummarySourceInputs:
         waiting=perf_counter()
         with permit:
             acquired=perf_counter()
-            receipt = self._query(request, cancelled=cancelled)
+            receipt = self._query(self._scan_request(request), cancelled=cancelled)
         LOG.info('stage=summary_native_query source=%s permit_wait_s=%.6f execute_s=%.6f',
                  (source or {}).get('source_id'),acquired-waiting,perf_counter()-acquired)
         cacheable = receipt_kind and (frame_profile or receipt.get('status') != 'unavailable')
@@ -180,7 +205,7 @@ class SummarySourceInputs:
         return receipt
 
     def execute_uncached(self, request, *, cancelled):
-        return execute_summary_native(request,cancelled=cancelled,admission=self.compute_admission)
+        return execute_summary_native(self._scan_request(request),cancelled=cancelled,admission=self.compute_admission)
 
     def execute_catalogue(self, request, *, cancelled):
         return self.execute(dict(request,operation_scoped_facts=True),cancelled=cancelled)
@@ -274,7 +299,13 @@ class SummarySourceInputs:
                         trace_conversion=configuration.get('trace_conversion'),
                         trace_streamer=configuration.get('trace_streamer'),
                         cancelled=cancelled)
-                    assets.extend(prepared)
+                    # Container conversion returns file identities only. Restore
+                    # the source's side and callback layer before dispatch.
+                    for asset in prepared:
+                        bound = self.sources[asset['source_id']]
+                        asset.update({key:bound[key] for key in ('side','platform','frame_platform','analysis_platform')
+                                      if key in bound})
+                        assets.append(asset)
                 check()
                 for source in assets:
                     if source.get('status') not in ('observed', 'discovered'):

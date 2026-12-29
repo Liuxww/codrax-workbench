@@ -294,7 +294,9 @@ class ReportReferences:
         return result
 
 
-EXCERPT_ID = re.compile(r'[a-f0-9]{64}:(?:-?\d{1,10}|(?P<document>-4\d{24})|(?P<card>-5[01][012]\d{10}))')
+# Card references persist the section number across report and chat sessions.
+CARD_SECTIONS = ('report','harmony','guest','unassigned')
+EXCERPT_ID = re.compile(r'[a-f0-9]{64}:(?:-?\d{1,10}|(?P<document>-4\d{24})|(?P<card>-5[01][0123]\d{10}))')
 MAX_REFERENCE = 24 * WINDOW_TOOL_LIMIT
 
 

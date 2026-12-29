@@ -156,7 +156,7 @@ window.addEventListener('message',async event => {
   }
   if(data.type==='perfsage.frame-chat' && data.frame && typeof data.label==='string'){
     const {section,side,index}=data.frame;
-    pendingFrame={frame:{revision,section,side,index},label:data.label,preview:data.preview,vsync:data.vsync};
+    pendingFrame={frame:{revision,section,side,index},label:data.label,preview:data.preview,vsync:data.vsync,application_environment:data.application_environment};
     expandAssistant(true);
     if(assistantReady)sendReportContext();
     return;
@@ -171,7 +171,7 @@ window.addEventListener('message',async event => {
   }
   if (data.type === 'perfsage.report-platform') {
     // The parent must navigate the sandbox so the Strict session cookie is sent.
-    if (['harmony','guest'].includes(data.platform) && ['overview','frame'].includes(data.page)) {
+    if (['harmony','guest','unassigned'].includes(data.platform) && ['overview','frame'].includes(data.page)) {
       loadReport(data.page,data.platform);
     }
     return;

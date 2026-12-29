@@ -14,6 +14,32 @@ from perfsage.vnext.operation_radar import align_operation_events, investigate_c
 from perfsage.vnext.summary_trace_intervals import IntervalInputs, plan_interval_groups
 
 
+def test_business_steps_use_paired_sources_and_indices_even_when_chronology_differs():
+    plan = make_plan()
+    del plan.rows['target-only-target']
+    a, b = 'shared-target', 'shared-baseline'
+    plan.sources['duplicate'] = dict(plan.sources[a], source_id='duplicate')
+    for scope in list(plan.operation_scopes):
+        scope.update(operation_index=1, operation_name='启动操作 ')
+        scope['end_us'] = scope['start_us'] + 5
+        offset = 10 if scope['side']=='target' else -10
+        if offset < 0:
+            scope['start_us'] += 10
+            scope['end_us'] += 10
+        plan.operation_scopes.extend([
+            dict(scope, operation_index=2, start_us=scope['start_us']+offset, end_us=scope['end_us']+offset),
+            dict(scope, operation_index=3, start_us=scope['start_us']+20, end_us=scope['end_us']+20)])
+    plan.operation_scopes.append(dict(plan.operation_scopes[0],source_id='duplicate'))
+    steps={'shared':[dict(source_id=a,peer_source_id=b,operation_index=str(index)) for index in (1,2)]}
+    captures=[]
+    review_execution_flow(plan, business_steps=steps, plan_capture=captures.append)
+    assert captures==[{a:(1000,6000),b:(111000,116000)}, {a:(11000,16000),b:(101000,106000)}]
+    flow=review_execution_flow(plan, business_steps=steps)
+    assert [item['operation_windows'] for item in flow['executions']]==captures
+    assert [item['source_ids'] for item in flow['executions']]==[dict(target=[a],baseline=[b])]*2
+    assert review_execution_flow(plan, business_steps={})['windows']=={}
+
+
 def make_plan():
     case, name = '启动用例', '启动操作'
     operation = dict(test_scene_name=case, atom_scene_operation=name, operation_id='op',

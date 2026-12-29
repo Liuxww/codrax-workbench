@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="guide-source-sha256" content="32f317ea312484c42a9f8bfddff423d1bb4c2c7b260ea5e1e5ed5b4155198813">
+<meta name="guide-source-sha256" content="dc1577fbb220e4f10e315e9dbd2329f9dbd681dfb99f8c65b46c24ec5c0ccb36">
 <title>codrax workbench 使用手册</title>
 <link rel="icon" href="/web/codrax.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guide/manual.css">
@@ -342,7 +342,7 @@
 <li>核对<a href="#options">平台和识别方式</a>，在同一个任务里提交两份数据。</li>
 </ol>
 <figure><a href="guide/compare.png" target="_blank" rel="noopener"><img src="guide/compare.png" width="790" height="277" alt="两行都要勾选，右侧分别为“目标”和“基线”" loading="lazy"></a><figcaption>两行都要勾选，右侧分别为“目标”和“基线” · 点击图片放大</figcaption></figure>
-<p>跨平台丢帧对比时，按实际方向选“目标卓易通 · 基线安卓”或“目标安卓 · 基线卓易通”。阅读结果时先看平台和匹配状态。仅供参考的帧不能当作确认匹配，卓易通缺少宿主或客体证据时也不能用另一侧推断。</p>
+<p>一侧同时包含鸿蒙原生和卓易通应用、另一侧是安卓应用时，选“自动识别应用平台”。安卓版本既可以作为目标，也可以作为基线。只对比卓易通与安卓应用时，还可以按实际方向选“目标卓易通 · 基线安卓”或“目标安卓 · 基线卓易通”。</p>
 <h2 id="options">平台和分析选项</h2>
 <h3 id="section-2">按采集来源选分析范围</h3>
 <table>
@@ -365,9 +365,15 @@
 <td>卓易通应用和安卓对比</td>
 <td>卓易通是新版本时选“目标卓易通 · 基线安卓”，反向测试选相反方向。核对两侧应用、操作、输入事件和帧阶段，分别检查宿主与客体的线程和事件。缺少一侧记录或时间无法对齐时，标注缺口，保留可见侧的结论。</td>
 </tr>
+<tr>
+<td>鸿蒙原生和卓易通应用一起与安卓应用对比</td>
+<td>选“自动识别应用平台”，按实际版本设置目标和基线。工作台分别识别两侧的应用平台。</td>
+</tr>
 </tbody>
 </table>
-<p>同批包含鸿蒙原生和卓易通应用时可选自动识别。阅读报告时先确认所在平台，再比较同一操作。已确认配对的帧可核查增量；仅可参考的候选用于寻找线索；缺少对应阶段时无法判断是否新增。</p>
+<p>自动识别时，同一份 Trace 中可以同时出现鸿蒙原生和卓易通应用。检测到 <code>render_service</code> 等鸿蒙宿主证据时，工作台把应用的 <code>ReceiveVsync</code> 帧归到鸿蒙，把 <code>doFrame</code> 帧归到卓易通。在这类对比中，另一侧的 Trace 有安卓绘制链且没有鸿蒙宿主证据时，按安卓处理。</p>
+<p>工作台按应用、用例和对应执行目录确定安卓侧的帧归入哪一组，正常帧也用于确认归属。没有对应项或归属冲突时，报告单独提示。安卓侧的帧不会在两个平台重复计数。</p>
+<p>各平台按自己的规则判定丢帧。统计归属不能证明鸿蒙帧与安卓帧一一对应。查看同一操作的帧耗时增量时，先确认配对状态。仅供参考的候选只用于寻找线索，缺少对应阶段时无法判断是否新增。卓易通缺少宿主或客体证据时，不能用另一侧推断。</p>
 <h3 id="section-3">选择平台和分析类型</h3>
 <table>
 <thead>
@@ -391,7 +397,7 @@
 </tr>
 <tr>
 <td>自动识别应用平台</td>
-<td>同一任务分析鸿蒙原生和卓易通应用，报告按平台标注应用结果。缺少宿主证据时保留待核实状态</td>
+<td>同一任务分析鸿蒙原生和卓易通应用，也可与安卓应用双向对比。报告按平台标注应用结果，平台证据不足时保留待核实状态</td>
 </tr>
 <tr>
 <td>目标卓易通 · 基线安卓</td>

@@ -19,6 +19,9 @@
 #include "unit_tools.h"
 #include "unit_grouping.h"
 #include "unit_operations.h"
+#include "unit_android_baseline.h"
+#include "priority_semantics.h"
+#include "priority_rank.h"
 #include "unit_source_projection.h"
 #include "unit_source_probe.h"
 #include "unit_summary_scan.h"
@@ -547,7 +550,7 @@ Value finalize_owned_frames(Value outcome,const Value& manifest,const ControlVie
                 "groups","comparison_contract","jank_detection","analysis_mode","analysis_execution_contract",
                 "problem_aggregation_version","overview_conclusion_basis","frame_result_schema","frame_card_schema",
             "frame_results_reused","analysis_pruning","scenario_catalog","operation_startup_states","operation_threshold_counts","operation_frame_profiles","user_operation_replays",
-                "detected_frame_counts_by_platform"})
+                "detected_frame_counts_by_platform","android_comparison_groups"})
             if(!analysis.at(key).null())page.emplace(key,std::move(analysis[key]));
         if(!analysis.at("frame_count_summary").null())page.emplace("frame_count_summary",std::move(analysis["frame_count_summary"]));
         analysis=std::move(page);
@@ -651,6 +654,11 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     const bool has_baseline=std::any_of(input_sources.begin(),input_sources.end(),
         [](const Value& row){return row.at("side").text()=="baseline";});
     Value load_policy=config;
+    const bool unpaired_execution=request.at("unpaired_execution").integer()!=0;
+    if(unpaired_execution) {
+        load_policy["_unpaired_execution"]=I(1);
+        range_input["unpaired_execution"]=I(1);
+    }
     load_policy["_frame_application_platforms"]=Value();
     if(windowed) {
         for(const auto& asset:request.at("input_assets").items())
@@ -664,6 +672,26 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     }
     enter(windowed?"frame_catalogue_scan":"load_sources");
     auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),load_policy,control);check(control);
+    operation_analysis::AndroidComparisonGroups android_groups;
+    std::string android_side;
+    if((has_baseline||unpaired_execution)&&config.at("_auto_frame_groups").integer()&&
+       (threshold_mode=="frame_duration"||threshold_mode=="frame_interval"||threshold_mode=="jank_event_sync")) {
+        std::set<std::string> android,host;
+        for(const auto& source:sources.entries) {
+            const auto& desc=source.descriptor;
+            if(desc.at("status").text()!="observed")continue;
+            const auto& detection=desc.at("application_platform_detection");
+            const auto side=desc.at("side").text();
+            if(desc.at("analysis_platform").text()=="aosp")android.insert(side);
+            else if(desc.at("analysis_platform").text()=="harmony"||
+                    detection.at("android_application_environment").text()=="guest")host.insert(side);
+        }
+        if(android.size()==1&&host.size()==1&&*android.begin()!=*host.begin())android_side=*android.begin();
+        if(unpaired_execution) {
+            if(!android.empty()&&host.empty())android_side=*android.begin();
+            else if(!host.empty()&&android.empty())android_side=*host.begin()=="target"?"baseline":"target";
+        }
+    }
     Value scenario_catalog;
     if(request.at("kind").text()=="trace"&&planning_mode.null())
         scenario_catalog=operation_analysis::resolve_scenario_operations(sources,range_input,control);
@@ -702,8 +730,9 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
             subtiming.next("bind_observation_identities");bind_observation_identities(plan,sources);
             if(!has_baseline&&plan.frames) {
                 subtiming.next("operation_startup_states");
-                startup_states=operation_analysis::operation_startup_states(sources,plan,
-                    operation_analysis::bind_jank_operations(sources,plan,range_input,control,false),control);
+                const auto bindings=operation_analysis::bind_jank_operations(sources,plan,range_input,control,!android_side.empty());
+                if(!android_side.empty())android_groups.assign(sources,plan,bindings,control,android_side);
+                startup_states=operation_analysis::operation_startup_states(sources,plan,bindings,control);
             }
             if(operation_thresholds) {
                 subtiming.next("operation_threshold_counts");
@@ -725,6 +754,7 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
             // These three projections see the same complete catalogue. Threshold
             // samples and hydrated windows keep their own frame assignments.
             const auto bindings=operation_analysis::bind_jank_operations(sources,plan,range_input,control);
+            if(!android_side.empty())android_groups.assign(sources,plan,bindings,control,android_side);
             startup_states=operation_analysis::operation_startup_states(sources,plan,bindings,control);
             projecting("plan_comparisons");
             Value discovery_budget=budget;
@@ -875,8 +905,9 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     // Keep the comparison's complete frame bindings through projection. A
     // scope-only rebind loses secondary producers and repeats catalogue work.
     const bool paired_replay=!windowed&&has_baseline&&replay_enabled;
-    if(paired_replay)
+    if(paired_replay||(!windowed&&!android_side.empty()))
         comparison_bindings.emplace(operation_analysis::bind_jank_operations(sources,plan,range_input,control));
+    if(!windowed&&!android_side.empty())android_groups.assign(sources,plan,*comparison_bindings,control,android_side);
     auto comparisons=operation_analysis::plan_comparisons(sources,plan,evidence,range_input,config,budget,control,
         windowed?&catalogue_matches:nullptr,comparison_bindings?&*comparison_bindings:nullptr,
         !windowed&&has_baseline&&operation_thresholds?&operation_profiles:nullptr);check(control);
@@ -1167,6 +1198,15 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     Value analysis=std::move(population.analysis_fields);object(analysis,"population analysis fields");
     if(const auto* counts=operation_analysis::get(plan.frame_inventory,"detected_frame_counts_by_platform"))
         analysis["detected_frame_counts_by_platform"]=*counts;
+    if(const auto* groups=operation_analysis::get(plan.frame_inventory,"android_comparison_groups")) {
+        analysis["android_comparison_groups"]=*groups;
+        android_groups.project(operation_profiles);
+        android_groups.bind_progress(operation_profiles);
+        android_groups.project(threshold_projection["counts"]);
+        android_groups.project(user_replays);
+        if(auto* matching=operation_analysis::get(comparisons.contract,"frame_matching"))
+            if(auto* lanes=operation_analysis::get(*matching,"operation_alignment"))android_groups.project(*lanes);
+    }
     if(!scenario_catalog.null())analysis["scenario_catalog"]=std::move(scenario_catalog);
     if(!startup_states.items().empty())analysis["operation_startup_states"]=std::move(startup_states);
     if(!user_replays.items().empty())analysis["user_operation_replays"]=std::move(user_replays);
@@ -1895,6 +1935,15 @@ int bounded_analysis_unit_boundary(const char* bytes,std::size_t size,const std:
             publish(grouping::investigation_candidates(request,control));
         else if(request.at("schema").text()=="native-frame-problem-index-request/1")
             publish(grouping::frame_problem_index(request,control));
+        else if(request.at("schema").text()=="native-priority-comparison/1") {
+            const auto rank=[](const Value& side) {
+                return analysis::priority_rank(analysis::priority_direction(side.at("semantics").text()),
+                                               side.at("selected_priority").integer(-1));
+            };
+            const auto target=rank(request.at("target")),baseline=rank(request.at("baseline"));
+            publish(Object{{"target_rank",target},{"baseline_rank",baseline},
+                           {"target_lower",baseline>=0&&target>baseline}});
+        }
         else if(request.at("schema").text()=="native-report-projection-request/1")publish(project_saved_report_conclusions(request,control));
         else if(request.at("schema").text()=="native-summary-frame-scan-request/1")publish(scan_summary_frames(request,control));
         else if(request.at("schema").text()=="native-operation-evidence-comparison-request/1")

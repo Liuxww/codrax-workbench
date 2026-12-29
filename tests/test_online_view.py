@@ -129,8 +129,8 @@ def test_published_trace_and_download(tmp_path):
 
 def test_mixed_platform_ids_are_local(tmp_path):
     path = tmp_path/'report.html'
-    keys = ['harmony','guest']
-    path.write_bytes(b''.join(render(k,dict(key=k,keys=keys,first=i==0,last=i==1))
+    keys = ['harmony','guest','unassigned']
+    path.write_bytes(b''.join(render(k,dict(key=k,keys=keys,first=i==0,last=i==len(keys)-1))
                               for i,k in enumerate(keys)))
     store = Store(tmp_path)
     for key in keys:

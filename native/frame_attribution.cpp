@@ -7,6 +7,7 @@
 #include "analysis_core.h"
 #include "analysis_dependencies.h"
 #include "priority_semantics.h"
+#include "priority_rank.h"
 #include "interval_sets.h"
 #include "function_compute.h"
 #include "unit_conclusion_impact.h"
@@ -294,12 +295,14 @@ void Ledger::ready(const std::string& entry,Amounts& parts,I tid,const facts::St
     if(woke&&w!=wp.end()&&w->stamp==state.start()&&w->line()==state.line())priority=w->a();
     auto it=std::lower_bound(priorities.begin(),priorities.end(),state.start(),
         [](const auto& p,I t){return p.stamp<t;});
-    auto charge=[&](I end) {
+    auto charge_part=[&](I end,I waiting) {
         const I us=end/1000-a/1000;
         if(us<=0)return;
-        const bool known=direction==1?(priority>=0&&priority<=139):direction==2&&priority>=1&&priority<=139;
-        const bool low=known&&(direction==1?priority>=100:priority<41);
-        const std::string reason=!known?"unknown_priority":low?(entry=="supply"?"priority_insufficient":"priority_inversion"):
+        const I rank=analysis::priority_rank(direction,priority);
+        const I waiting_rank=analysis::priority_rank(direction,waiting);
+        const bool known=rank>=0&&(!inversion||waiting_rank>=0);
+        const bool low=known&&(inversion?rank>waiting_rank:rank>=100);
+        const std::string reason=!known?"unknown_priority":low?(inversion?"priority_inversion":"priority_insufficient"):
             next>0?"preempted":woke?"wake_queue":"other_ready";
         // The switch reason stays on the evidence; only disjoint cause intervals are charged.
         const auto& states=store.state_rows(tid);
@@ -316,21 +319,7 @@ void Ledger::ready(const std::string& entry,Amounts& parts,I tid,const facts::St
         record["entry"]=entry;record["reason"]=reason;record["source_line"]=state.line();
         record["ready_start_us"]=state.start()/1000;record["start_us"]=a/1000;record["end_us"]=end/1000;
         record["priority"]=priority>=0?Value(priority):Value();
-        if(reason=="priority_inversion"&&inversion) {
-            // The main thread can be asleep while the renderer waits. Use its
-            // own switch-out / PI samples, never the blocker's resume priority.
-            const auto& points=store.point_rows("priorities",main_tid);
-            auto pos=std::upper_bound(points.begin(),points.end(),a,[](I t,const auto& p){return t<p.stamp;});
-            I value=-1,left=a;
-            if(pos!=points.begin()&&incarnation(store,main_tid,(pos-1)->stamp)==incarnation(store,main_tid,a))
-                value=(pos-1)->a();
-            for(;pos!=points.end()&&pos->stamp<end;++pos) {
-                inversion->durations[{value,priority}]+=pos->stamp/1000-left/1000;
-                left=pos->stamp;
-                value=pos->a();
-            }
-            inversion->durations[{value,priority}]+=end/1000-left/1000;
-        }
+        if(inversion&&low)inversion->durations[{waiting,priority}]+=us;
         if(prior&&prior->kind==1&&prior->end()==state.start())record["switch_cpu"]=prior->cpu();
         if(resume&&resume->kind==1&&resume->start()==state.end()) {
             record["resume_cpu"]=resume->cpu();record["resume_us"]=resume->start()/1000;
@@ -372,6 +361,23 @@ void Ledger::ready(const std::string& entry,Amounts& parts,I tid,const facts::St
             if(!peers.empty())record["observed_peers"]=std::move(peers);
         }
         scheduler.push_back(std::move(record));
+    };
+    auto charge=[&](I end) {
+        if(!inversion){charge_part(end,-1);return;}
+        // A PI change while the waiter sleeps can start or end an
+        // inversion. Charge only the overlap with a lower-ranked blocker.
+        const auto& points=store.point_rows("priorities",main_tid);
+        auto pos=std::upper_bound(points.begin(),points.end(),a,[](I t,const auto& p){return t<p.stamp;});
+        I waiting=-1;
+        if(pos!=points.begin()&&incarnation(store,main_tid,(pos-1)->stamp)==incarnation(store,main_tid,a))
+            waiting=(pos-1)->a();
+        for(;pos!=points.end()&&pos->stamp<end;++pos) {
+            if(pos->a()==waiting)continue;
+            charge_part(pos->stamp,waiting);
+            a=pos->stamp;
+            waiting=pos->a();
+        }
+        charge_part(end,waiting);
     };
     for(;it!=priorities.end()&&it->stamp<b;++it) {
         if(it->kind==0&&it->line()!=state.line())continue;

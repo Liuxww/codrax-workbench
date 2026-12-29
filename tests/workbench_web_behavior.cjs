@@ -198,6 +198,10 @@ async function checkReportPlatform() {
   await receiveReportMessage(ask);
   assert(!panel.classList.collapsed);
   assert.deepEqual(sent.pop(),{type:'codrax.report-context',job:'job',selection:{frame:{revision:'saved',section:'harmony',side:'baseline',index:12},label:message.label}});
+  await receiveReportMessage({...ask,application_environment:'aosp'});
+  assert.equal(sent.pop().selection.application_environment,'aosp');
+  await receiveReportMessage({...switchPlatform,load_id:harmonyReportUrl.searchParams.get('load_id'),platform:'unassigned'});
+  assert.equal(new URL(reportFrame.src,viewer.location.origin).searchParams.get('app_platform'),'unassigned');
   assert.equal(toggle.attrs['aria-expanded'],'true');
   toggle.listeners.click();
   toggle.listeners.click();

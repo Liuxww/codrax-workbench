@@ -169,7 +169,7 @@ def _project_case(source,index):
     with PhaseProgress('frame_card_case',heartbeat_seconds=None,
             unit=source.references[index]['unit_identity'],phase='read_metadata',records=0) as progress:
         meta,records=source.read_case(index,['status','sources','overview_conclusion_basis','frame_card_schema',
-            'frame_count_summary','detected_frame_counts_by_platform','operation_startup_states','operation_frame_profiles',
+            'frame_count_summary','detected_frame_counts_by_platform','android_comparison_groups','operation_startup_states','operation_frame_profiles',
             'operation_threshold_counts','operation_radar_threshold_counts','scenario_catalog','drawing_series','operation_alignment','user_operation_replays'])
         if meta.get('frame_card_schema')!=SCHEMA:
             raise NativeUnitRejected('committed case does not contain final frame-page records')
@@ -289,6 +289,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             applications=defaultdict(lambda:[0,0])
             platform_counts=defaultdict(Counter)
             detected_platform_frames=Counter()
+            android_groups=[]
             platform_apps=defaultdict(lambda:defaultdict(lambda:[0,0]))
             startup_states=[]
             scenario_catalogs=[]
@@ -327,6 +328,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     for platform in {(row.get('scope') or {}).get('report_platform') for row in rows}:
                         records.platform_units[platform].append(index)
                     detected_platform_frames.update(meta.get('detected_frame_counts_by_platform') or {})
+                    android_groups.extend(meta.get('android_comparison_groups') or ())
                     records.baseline_summaries.update(baseline_summaries)
                     states.append(meta['status'])
                     if meta.get('scenario_catalog'):
@@ -418,21 +420,72 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         baseline_statistics_complete=False,
                         baseline_analyzed=any(row.get('side')=='baseline' and row.get('status')=='observed' for row in sources),
                         frame_count_delta=None,frame_count_delta_ratio=None)
-                from .operation_count_projection import operation_comparison
+                from .operation_count_projection import business_step_key,business_step_keys,operation_comparison
                 progress.observe(dict(phase='operation_comparison'))
                 if executions:
                     data['overview']['operation_execution_coverage']=coverage
                 profiles=[r for r in operation_profiles if platform is None or r['report_platform']==platform]
+                business_only=bool(android_groups) and platform=='harmony'
+                if android_groups:
+                    selected=[]
+                    for g in android_groups:
+                        if platform is None:
+                            if g['status']=='paired' or g['target_count'] or g['baseline_count']:selected.append(g)
+                        elif g['status']=='paired':
+                            if g['report_platform']==platform:selected.append(g)
+                        else:
+                            # Unpaired background callbacks with no jank do not
+                            # participate in the comparison's observed counts.
+                            android=platform=='unassigned'
+                            n=g['android_count' if android else platform+'_count']
+                            if not n:continue
+                            target=(g['android_side']=='target')==android
+                            selected.append(dict(g,target_count=n if target else 0,baseline_count=0 if target else n))
+                    data['overview']['android_comparison_groups']=selected
+                    # Keep observed counts and individual cards when the peer
+                    # is absent. An unmatched population must not generate a
+                    # delta, an operation ranking or a version regression.
+                    unmatched=[g for g in selected if g['status']!='paired']
+                    if unmatched:
+                        data['overview']['version_comparison'].update(count_comparison_available=False,
+                            frame_count_delta=None,frame_count_delta_ratio=None)
+                    if platform is None or len(unmatched)==len(selected):
+                        # The combined view is an inventory. Each platform
+                        # projects its own operation comparisons below.
+                        if selected and platform:
+                            android_side=selected[0]['android_side']
+                            missing=android_side if platform!='unassigned' else (
+                                'baseline' if android_side=='target' else 'target')
+                            data['overview']['version_comparison']['unpaired_side']=missing
+                        data['overview']['operation_comparison']=dict(status='unavailable',rows=[],
+                            count_comparison_available=False)
+                        return data
+                    if unmatched:
+                        paired={(source,g['application']) for g in selected if g['status']=='paired'
+                                for source in g['source_ids']}
+                        by_id={k:r for k,r in by_id.items() if (r['source_id'],r['scope'].get('application')) in paired}
+                        profiles=[p for p in profiles if (p['source_id'],p['app_name']) in paired]
+                if business_only:
+                    profiles=[p for p in profiles if p.get('business_correspondence')=='same_execution_step_and_action']
+                    steps=[{key:profile[key] for key in ('app_name','test_scene_name','execution_id',
+                        'operation_index','atom_scene_operation','source_id','peer_source_id')}
+                        for profile in profiles if profile['side']=='target']
+                    data['overview']['business_step_pairs']=steps
+                    # Only observations of the two bound occurrences may enter
+                    # an operation comparison. Keep every card in the census.
+                    bound=business_step_keys(steps)
+                    by_id={key:row for key,row in by_id.items() if business_step_key(row) in bound}
                 comparison=data['overview']['operation_comparison']=operation_comparison(
                     by_id.values(),target,baseline,executions=executions,has_baseline=has_baseline,
                     application_keys=((r['app_name'],r['test_scene_name'],r['atom_scene_operation']) for r in profiles),
-                    alignment=(lane for lane in operation_alignment if platform is None or lane['platform']==platform),
+                    alignment=() if business_only else (lane for lane in operation_alignment
+                        if platform is None or lane.get('report_platform',lane['platform'])==platform),
                     complete=not excluded and
                     all(state in ('succeeded','completed','pass') for state in states) and
                     not any(row.get('analysis_skipped') or row.get('status')=='failed' for row in sources),
-                    threshold_counts=(row for row in threshold_counts
+                    threshold_counts=() if business_only else (row for row in threshold_counts
                                       if platform is None or row['report_platform']==platform))
-                if comparison['status']=='available' and app_rows:
+                if comparison['status']=='available' and app_rows and not business_only:
                     owners=ApplicationCounts(data['overview'],platform)
                     for observation in by_id.values():
                         owners.add(observation)
@@ -448,7 +501,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                         screen=native_unit.execute(dict(schema='native-operation-screen-request/1',
                             records=profiles),cancelled=cancelled)
                     attach_screen(comparison,screen['reviews'],by_id.values())
-                if startup_states and active:
+                if startup_states and active and not business_only:
                     progress.observe(dict(phase='startup_state_comparison'))
                     from perfsage import native_unit
                     aliases=application_aliases(comparison)
@@ -479,7 +532,8 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             save_source_operations(sources,manifest)
             data=assemble(by_id,summaries,counts,applications)
             platform_reports={}
-            for platform in ('harmony','guest'):
+            for platform in ('harmony','guest','unassigned'):
+                if platform=='unassigned' and platform not in platform_counts:continue
                 if platform not in platform_counts and not detected_platform_frames[platform]:continue
                 rows={key:row for key,row in by_id.items() if (row.get('scope') or {}).get('report_platform')==platform}
                 cards=[row['frame_card'] for row in rows.values() if row.get('side')=='target' and row.get('frame_card')]
@@ -712,7 +766,7 @@ def render_chunks(path,transform=None,projection=None,*,gap_collection_status=No
     platforms=meta.get('platform_reports') or {}
     if platforms:
         from .summary_publication import empty_jank_scope
-        ordered=[key for key in ('harmony','guest') if key in platforms]
+        ordered=[key for key in ('harmony','guest','unassigned') if key in platforms]
         counts={key:platforms[key]['overview']['version_comparison'] for key in ordered}
         for index,key in enumerate(ordered):
             view=dict(key=key,keys=ordered,first=index==0,last=index==len(ordered)-1)

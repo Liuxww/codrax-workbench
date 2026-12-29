@@ -364,6 +364,8 @@ def prepare(outcome,manifest):
                 # Renderer fallback may borrow a cached physical frame view.
                 # Context belongs only to this exact observation's saved facts.
                 page[name]=dict(page[name])
+                if analysis.get('android_comparison_groups') and (environment:=(finding.get('scope') or {}).get('application_environment')):
+                    page[name]['application_environment']=environment
                 context=finding.get('summary_context') or ((finding.get('frame_card') or {}).get('target') or {}).get('summary_context')
                 if context:page[name]['summary_context']=context
                 else:page[name].pop('summary_context',None)
@@ -392,7 +394,7 @@ def prepare(outcome,manifest):
         record['scope']={key:value for key,value in (row.get('scope') or {}).items()
             if key in ('application','frame_application','test_case_name','test_case_execution_id','operation_name','operation_index',
                 'operation_type','operation_start_us','operation_end_us','operation_binding_reason','frame_type','frame_types','page_name','platform',
-                'application_environment','report_platform','detector','frame_window_status','analysis_window_basis','analysis_start_ns',
+                'application_environment','report_platform','frame_comparison_basis','detector','frame_window_status','analysis_window_basis','analysis_start_ns',
                 'analysis_end_ns','analysis_end_basis','do_frame_start_ns','do_frame_end_ns',
                 'on_vsync_start_ns','previous_do_frame_end_ns','frame_window_reason',
                 'marker_start_ns','marker_end_ns','declared_jank_frames','jank_frame_period_ms',
@@ -442,6 +444,8 @@ def prepare(outcome,manifest):
         page_metadata['frame_count_summary']=analysis['frame_count_summary']
     if 'detected_frame_counts_by_platform' in analysis:
         page_metadata['detected_frame_counts_by_platform']=analysis['detected_frame_counts_by_platform']
+    if 'android_comparison_groups' in analysis:
+        page_metadata['android_comparison_groups']=analysis['android_comparison_groups']
     if 'scenario_catalog' in analysis:
         page_metadata['scenario_catalog']=analysis['scenario_catalog']
     if 'operation_startup_states' in analysis:

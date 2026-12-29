@@ -132,7 +132,8 @@ class OperationForecast:
         # drawing lane, even when that capture has no jank. Keep names only.
         names = {}
         for lane in analysis.get('operation_alignment', ()):
-            names[lane['test_scene_name'], lane['platform'], lane['app_name'], lane['atom_scene_operation']] = None
+            platform = lane.get('report_platform', lane['platform'])
+            names[lane['test_scene_name'], platform, lane['app_name'], lane['atom_scene_operation']] = None
         for profile in analysis.get('operation_frame_profiles', ()):
             names[profile['test_scene_name'], profile['report_platform'], profile['app_name'], profile['atom_scene_operation']] = None
         for count in analysis.get('operation_threshold_counts') or analysis.get('operation_radar_threshold_counts') or ():
@@ -266,8 +267,7 @@ class OperationForecast:
                 local = replace(context, manifest=manifest, workers=1, report_platform=platform, source_lifecycle=lifecycle)
                 inputs = SummarySourceInputs(context.run, manifest, lifecycle, compute_admission=context.compute_admission,
                                              source_locks=self.source_locks)
-                if platform and context.config.get('frame_platform') == 'auto' and not context.config.get('frame_platform_by_side'):
-                    inputs.configuration = dict(context.config, frame_platform=platform)
+                inputs.bind_report_platform(platform, result.get('sources', ()))
                 with TemporaryDirectory(dir=context.run, prefix='draft-') as tmp, inputs.cached(workers=1):
                     draft.scratch = Path(tmp)
                     _add_summaries(local, result, cancelled=cancelled, source_inputs=inputs, draft=draft)

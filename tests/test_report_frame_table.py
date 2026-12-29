@@ -110,6 +110,35 @@ def test_pinned_card_bills_only_selected_card_in_selected_section(tmp_path):
     assert billed==[len(json.dumps(card(10,8),ensure_ascii=False).encode())]
 
 
+def test_mixed_report_frame_identity_and_environment(tmp_path):
+    from perfsage.workbench.report_frame_table import query_cards, validate_card
+    from perfsage.workbench.report_references import EXCERPT_ID
+    from perfsage.workbench.report_issues import _frame
+    path=tmp_path/'report.html'
+    report=dict(job_id='job-sample',sha256='a'*64)
+    payload=[]
+    for number,section in enumerate(('report','harmony','guest','unassigned')):
+        item=dict(card(10+number,8),frame_key=section)
+        item['target']['application_environment']='aosp'
+        for code,side in enumerate(('target','baseline')):
+            locator=dict(section=section,side=side,index=0)
+            key=validate_card(dict(locator,revision=report['sha256']))
+            assert key==report['sha256']+f':-5{code}{number}0000000000'
+            assert EXCERPT_ID.fullmatch(key)['card']
+        data=json.dumps(dict(frame=dict(items=[item],baseline_items=[item])))
+        payload.append(f'<template data-platform-report="{section}"><script data-platform-payload>{data}</script></template>')
+    path.write_text(''.join(payload),encoding='utf8')
+    assert not EXCERPT_ID.fullmatch(report['sha256']+':-5040000000000')
+    for side in ('target','baseline'):
+        result=query_cards(path,report,dict(side=side,platform='安卓'),None,lambda:None,lambda _:None)
+        assert [row['vsync'] for row in result['frame_page']['rows']]==[10,11,12,13]
+        key=result['excerpts'][-1]['excerpt_id']
+        pinned=query_cards(path,report,{},key,lambda:None,lambda _:None)
+        assert pinned['vsync_id']==13 and pinned['card_path'].startswith('unassigned.frame.')
+        issue=_frame(path,dict(section='unassigned',side=side,index=0,key='unassigned'))
+        assert issue['platform']=='安卓'
+
+
 def test_pinned_card_does_not_shift_past_a_broken_row_or_swallow_cancel(tmp_path):
     from perfsage.workbench.contracts import WorkbenchError
     from perfsage.workbench.report_frame_table import card_reference,query_cards

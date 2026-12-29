@@ -22,6 +22,16 @@ def without_filenames(message,context=None):
     return message
 
 
+def automatic_platform_requested(text):
+    if '自动识别应用平台' in text or '自动识别平台' in text:return True
+    if '鸿蒙' not in text:return False
+    if '卓易通' not in text:
+        return (any(word in text.lower() for word in ('安卓','aosp','android')) and
+                ('对比' in text or '比较' in text or ('目标' in text and '基线' in text)))
+    join = r'(?:应用|帧)?\s*(?:[+＋、/和与及]|以及)\s*'
+    return '自动' in text or bool(re.search(rf'鸿蒙(?:原生)?{join}卓易通|卓易通{join}鸿蒙',text))
+
+
 def requested_application(message,context=None):
     """Extract a literal application selector, without guessing from a dataset."""
     literal=message.strip().strip('`“”"')
@@ -55,6 +65,8 @@ def requested_application(message,context=None):
         if not match:continue
         name=match.group(1) if match.lastindex else match.group()
         if name.endswith('的'):name=name[:-1]
+        if name in ('对比','比较') or automatic_platform_requested(name):continue
+        if '卓易通' in name and ('安卓' in name or 'aosp' in name.lower()) and pattern!=patterns[0]:continue
         if name.lower() in ('安卓','android','aosp','东湖','双框架','鸿蒙','harmony','harmonyos','卓易通','guest','ios','linux','windows'):continue
         # A displayed dataset handle identifies the input, never the app.
         name=re.sub(rf'^(?:{DATASET_ID}|[a-f0-9]{{8}})的','',name,flags=re.I)

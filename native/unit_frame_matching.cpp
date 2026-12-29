@@ -6928,6 +6928,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         const auto& scope=plan.scopes[s];
         if(first_string(sources.entries.at(scope.source_index).descriptor,{"side","role"})!=owner)continue;
         if(reverse&&result.by_target_scope.count(s))continue;
+        if(!str(*observation_scope(scope.observation),"frame_comparison_basis").empty())continue;
         if(cleanup_policy&&identities[f].empty())continue;const auto app=application_for(f);if(app.empty())continue;if(!identities[f].empty()){const Group group_key{app,identities[f],thread_for(f),frame_family(f)};groups[group_key].scopes.push_back(s);if(scheduled_groups.insert(group_key).second)group_order.push_back(group_key);continue;}
         std::vector<std::size_t> paired_scopes;
         if(!reverse)paired_scopes=matching_baseline_scopes(plan,s,input);
@@ -7182,6 +7183,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 backward_plan.by_target_scope.emplace(counterpart,std::move(mirror));
             }
             V reference_scope=copy(observation_scope(plan.scopes[target->second].observation));
+            if(source.descriptor.at("auto_frame_groups").integer()&&frame.frame_platform==1)
+                reference_scope["application_environment"]=source.descriptor.at("application_platform_detection").at("android_application_environment");
             if(auto* fields=std::get_if<O>(&reference_scope.data)) {
                 fields->erase("frame_application");
                 fields->erase("rs_attribution_cycle");
@@ -7280,7 +7283,12 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
             if(reverse)row["reason"]=diagnostic;
         }
         if(cleanup_policy||audit_budget.admit(rejection_cost,6))row["sub_reason"]=diagnostic;else ++omitted_rows;
-        if(diagnostic=="operation_behavior_mismatch") {
+        const auto basis=str(*observation_scope(scope.observation),"frame_comparison_basis");
+        if(!basis.empty()) {
+            row["comparison_exclusion"]=basis;
+            row["reason_summary"]=basis=="business_step_only"?"鸿蒙与安卓仅对齐业务步骤，不做逐帧匹配":
+                "两侧未确认对应应用，无法逐帧对比";
+        } else if(diagnostic=="operation_behavior_mismatch") {
             const auto& evidence=failure->second.at("operation_behavior");
             row["operation_behavior"]=evidence;
             if(str(evidence,"signal")=="short_tail"||str(evidence,"signal")=="continued_tail")
@@ -7349,8 +7357,8 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 }
                 details.push_back(std::move(info));
             }
-            if(diagnostic=="baseline_thread_or_frame_type_unavailable_or_ambiguous"||
-               diagnostic=="compatible_thread_sequence_unavailable") {
+            if(basis.empty()&&(diagnostic=="baseline_thread_or_frame_type_unavailable_or_ambiguous"||
+               diagnostic=="compatible_thread_sequence_unavailable")) {
                 if(!reasons.empty())row["reason_summary"]=join(reasons);
             }
             row["matching_conditions"]=O{{"target",producer_info(f)},{"baselines",std::move(details)}};

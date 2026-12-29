@@ -5579,6 +5579,9 @@ void append_frame_differences(const ScopePlan& plan,ComparisonPlan& comparisons,
         const auto status=value_text(member(match,"status"));
         const auto& ledger=row.at("frame_attribution");
         if(ledger.null())continue;
+        // An excluded cross-runtime observation has no physical counterpart
+        // against which a new-frame contribution could be measured.
+        if(!member(member(row,"scope"),"frame_comparison_basis").null())continue;
         if(status=="unmatched"&&!ledger.at("trace_truncation").null()&&row.at("side").text()=="target"&&
            value_text(member(row.at("comparison"),"status"))!="single_dataset") {
             row["frame_attribution_difference"]=Object{

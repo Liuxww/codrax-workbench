@@ -299,7 +299,7 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
     reports=dict(result['platform_reports'])
     config=context.manifest['config']
     scheduled=[key for key,meta in reports.items()
-               if not empty_jank_scope(result['report_layout'],meta['overview'])]
+               if key!='unassigned' and not empty_jank_scope(result['report_layout'],meta['overview'])]
     publication=SummaryPublication(context,result,rows,cancelled,total=len(scheduled))
     if not scheduled:
         return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),

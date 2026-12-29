@@ -231,8 +231,12 @@ def validate_parameters(action, value, message, context):
     validate_intensity(value.get('analysis_intensity','medium'))
     if 'frame_platform_by_side' in value:
         from ..vnext.platform_scope import validate_side_platforms
+        from .assistant_intents import automatic_platform_requested
         validate_side_platforms(value['frame_platform_by_side'])
-        if not ('卓易通' in message and any(word in message.lower() for word in ('安卓','aosp'))):
+        if automatic_platform_requested(message):
+            output.pop('frame_platform_by_side')
+            output['frame_platform']='auto'
+        elif not ('卓易通' in message and any(word in message.lower() for word in ('安卓','aosp'))):
             raise ValueError('cross-platform comparison must be explicitly requested')
     if 'relative_path' in value:
         path = value['relative_path']

@@ -824,6 +824,8 @@
       "kind": "cpp",
       "members": [
         "resolve(selection): ScopeBatch",
+        "AndroidComparisonGroups.assign(FrameDirectory, OperationBindings) projects android_comparison_groups by case, execution and producer in both directions. report_platform partitions counts while application_environment retains physical ownership.",
+        "AndroidComparisonGroups.bind_progress(operation_frame_profiles) links unique Harmony and Android steps by application, case, execution, operation index and business action without adding frame pairs.",
         "FrameDirectory.harmony_animations[source] keeps closed UI and RS intervals including normal scenes. ScopePlanner and the frame matcher share these intervals. Animation start and end use operation key event alignment.",
         "Frame card projection reads the physical callback start and source-local closed intervals. finding.animation_coverage keeps UI thread or RS process ownership. Guest host_rs means concurrent host activity only. Target and baseline retain independent evidence. Standalone AOSP omits this field.",
         "HarmonyRadarIndex in ScopePlanner: UI/RS stall and per-side animation maximum -> callback identity + actual_frame_ns + harmony_radar_hits; one analysis per physical callback",
@@ -922,6 +924,7 @@
       "members": [
         "evaluate(scope, facts, policy): DecisionSet",
         "choose_priority_rows(raw_durations, policy): PriorityChoices",
+        "priority_rank(direction, raw): Android order or unknown. native-priority-comparison/1 and frame differences compare source-local values on that scale. Inversion charges only runnable blocker segments below the simultaneous waiter.",
         "measure_scope_diagnostics(stack flags, states): DiagnosticCounts",
         "evaluate_state_verdicts(nodes, exclusions): FiveStateVerdicts",
         "conclusion_identity(id, lock_kind, participant, dependency): RootIdScope",

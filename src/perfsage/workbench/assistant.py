@@ -206,9 +206,9 @@ def requested_time_range(message):
 
 def requested_frame_platform(message):
     """Translate business aliases without changing detection modes or scope."""
+    from .assistant_intents import automatic_platform_requested
     text=message.lower()
-    if any(phrase in text for phrase in ('自动识别应用平台','自动识别平台')) or (
-            '自动' in text and '鸿蒙' in text and '卓易通' in text):return 'auto'
+    if automatic_platform_requested(text):return 'auto'
     if '卓易通' in text:return 'guest'
     aosp=('aosp' in text or '安卓' in text or
           '丢帧' in text and any(alias in text for alias in ('东湖','双框架')))
@@ -220,7 +220,7 @@ def requested_frame_platform(message):
 def requested_side_platforms(message):
     text=message.lower()
     if ('卓易通' not in text or not any(word in text for word in ('安卓','aosp'))
-            or not any(word in text for word in ('对比','比较'))):return None
+            or not any(word in text for word in ('对比','比较')) or requested_frame_platform(text)=='auto'):return None
     # Order is a draft default, visibly editable in the confirmation dialog.
     android=min((text.find(word) for word in ('安卓','aosp') if word in text))
     return dict(target='guest',baseline='aosp') if text.find('卓易通')<android else dict(target='aosp',baseline='guest')

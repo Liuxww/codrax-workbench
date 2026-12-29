@@ -1,4 +1,5 @@
 #include "analysis_core.h"
+#include "priority_rank.h"
 #include "running_api_family.h"
 #include "interval_sets.h"
 #include <algorithm>
@@ -531,8 +532,9 @@ PERFSAGE_KERNEL int perfsage_blocker_priority(const int64_t* states,int64_t dura
     if (!states || !flags || !output || !std::isfinite(waiting) || !std::isfinite(blocker)) return 2;
     int64_t other=0;for (size_t i=0;i<5;++i) if (i!=1) other=std::max(other,states[i]);
     const bool dominant=states[1]>other;
-    const bool lower=flags[0] && flags[1] && flags[2] &&
-        (flags[3]==1?blocker>waiting:flags[3]==2?blocker<waiting:false);
+    const auto waiting_rank=perfsage::analysis::priority_rank(flags[3],waiting);
+    const auto blocker_rank=perfsage::analysis::priority_rank(flags[3],blocker);
+    const bool lower=flags[0] && flags[1] && flags[2] && waiting_rank>=0 && blocker_rank>waiting_rank;
     const bool has_runnable=states[1]>0;
     output[0]=flags[2] && has_runnable && duration>0 && lower?1:has_runnable && !flags[4]?2:0;
     output[1]=lower?1:0;output[2]=dominant?1:0;

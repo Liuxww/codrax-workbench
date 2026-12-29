@@ -16,6 +16,7 @@ import zlib
 from fastapi.responses import FileResponse, StreamingResponse
 
 from .contracts import WorkbenchError
+from .report_references import CARD_SECTIONS
 from .report_snapshots import VIEW_IDLE_SECONDS, VIEW_MARKER, revision_directory
 
 
@@ -138,10 +139,10 @@ def _layout(html, platform, path):
     else:
         last = html.rfind(SECTION, first, script)
         begin = first
-        if platform in ('harmony','guest'):
-            marker = SECTION + platform.encode() + b'">'
-            if html[last:last+len(marker)] == marker:
-                begin = last
+        if platform:
+            selected = html.find(SECTION + platform.encode() + b'">', first, script)
+            if selected >= 0:
+                begin = selected
         payload = html.find(PAYLOAD, begin, script)
         limit = html.find(END, payload, script)
         final = html.rfind(END, last, script)
@@ -272,7 +273,7 @@ def online_view(store,path,request,headers,*,scope=None):
     params = request.query_params
     part = params.get('part')
     platform = params.get('app_platform','')
-    if platform not in ('harmony','guest'):
+    if platform not in CARD_SECTIONS[1:]:
         platform = ''
     with path.open('rb') as stream:
         stamp = _stamp(os.fstat(stream.fileno()))
