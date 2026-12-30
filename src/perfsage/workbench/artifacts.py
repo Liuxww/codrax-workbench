@@ -314,8 +314,15 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
     index_identities=None
     source_rows={name:(replacements[name][0] if name in replacements else Path(path),digest) for name,path,_,digest in prepared
                  if name in ('report.html','analysis.json','result.json')}
-    online_cache=None
-    if 'report.html' in source_rows:
+    # The summary observer publishes a partial preview without a worker outcome.
+    # A terminal partial result, like a completed report, still needs its index.
+    preview=progressive and outcome_status is None and engine_status['status']=='partial' and kind=='trace'
+    if preview:
+        for path,digest in source_rows.values():
+            before=time.monotonic()
+            if _digest(path)!=digest:raise WorkbenchError('artifact_changed',409)
+            hash_s+=time.monotonic()-before
+    elif 'report.html' in source_rows:
         report=next(Path(path) for name,path,_,_ in prepared if name=='report.html')
         index_path=report.parent/(report.stem+'-query')/INDEX_NAME
         index_path.parent.mkdir(parents=True,exist_ok=True)
@@ -342,23 +349,8 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             raise
         index_s=time.monotonic()-before
         prepared.append((INDEX_NAME,str(index_path),'application/vnd.sqlite3',index_digest))
-        # Final Trace publications without viewer links still need the online
-        # path filter. Leave the engine download and its query index untouched.
-        if (outcome_status in ('completed','partial') and kind=='trace' and not has_link_projection
-                and 'analysis.json' in source_rows):
-            source,sha=source_rows['analysis.json']
-            gap_status=_online_gap_status(store,job_id)
-            projection_id=_online_projection_identity(request,link_inputs)
-            target=_online_path(report,projection_id,source_rows['report.html'][1],sha)
-            before=time.monotonic()
-            try:
-                staged=_stage_online(target,_report_chunks(report,source,kind,projection,gap_status,store.artifact_reads,
-                                      verified_source_sha256=sha),cleanup,check_index)
-            except WorkbenchError as error:
-                if error.code=='publication_cancelled':return
-                raise
-            online_cache=(staged,target)
-            projection_s+=time.monotonic()-before
+        # Without viewer links the engine HTML is the download. The existing
+        # online reader filters local paths and caches that view on demand.
     obs.mark('query_index')
     entries=[entry for entry in entries if entry.get('kind')=='trace']
     scopes_by_path={}
@@ -400,6 +392,8 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             os.replace(index_candidate,index_path)
             index_identities[INDEX_NAME]=file_identity(index_path)
         if progressive:
+            if preview:
+                db.execute('DELETE FROM artifacts WHERE job_id=? AND name=?',(job_id,INDEX_NAME))
             db.executemany('INSERT INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(job_id,name) DO UPDATE SET path=excluded.path,media_type=excluded.media_type,access=excluded.access,sha256=excluded.sha256,state=\'published\'',artifact_rows)
         else:
             db.executemany('INSERT OR IGNORE INTO artifacts(id,job_id,project_id,name,path,media_type,access,sha256) VALUES(?,?,?,?,?,?,?,?)',artifact_rows)
@@ -408,8 +402,6 @@ def _publish_job(store,job_id,engine_status,*,attempt,outcome_status,outcome_pro
             receipt=(online_identity,source_rows['report.html'][1],source[1])
             db.execute('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)',
                        (ONLINE_REPORT_KEY+job_id,encode(receipt)))
-        if online_cache:
-            _save_online(db,job_id,*online_cache)
         for artifact_id,_,_,name,path,_,_,digest in artifact_rows:
             if name not in stamps:continue
             if progressive:
@@ -490,12 +482,11 @@ def _online_path(report,projection_id,report_sha,source_sha):
     return resolve_relative(report.parent,directory.name)/('online-'+key+'.html')
 
 
-def _stage_online(target,chunks,cleanup,check=None):
+def _stage_online(target,chunks,cleanup):
     with tempfile.NamedTemporaryFile(dir=target.parent,prefix='online-',suffix='.tmp',delete=False) as stream:
         staged=Path(stream.name)
         cleanup.callback(staged.unlink,missing_ok=True)
         for chunk in chunks:
-            if check:check()
             stream.write(chunk.encode('utf-8'))
     return staged
 
@@ -607,7 +598,8 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
         if compact:
             from .online_view import online_view
             return online_view(store,report,viewer,ONLINE_REPORT_HEADERS,scope=scope)
-        return full_report(report,headers=ONLINE_REPORT_HEADERS)
+        from ..stage_cache_vnext import _native_path
+        return full_report(Path(_native_path(report)),headers=ONLINE_REPORT_HEADERS)
 
     if previous is not None:
         return serve_report(previous)
@@ -615,15 +607,19 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
         return serve_report(path)
     if operation=='online' and kind=='trace':
         from .report_index import file_identity
+        from ..stage_cache_vnext import _native_path
         target=_online_path(path,projection_id,row['sha256'],source_row['sha256'])
-        if not (cached and target.is_file() and json.loads(cached[0])==[target.name,file_identity(target)]):
+        # The cache digest can push a valid revision beyond MAX_PATH. Keep
+        # the authorized logical path for view tokens and revision lookups.
+        native_target=Path(_native_path(target))
+        if not (cached and native_target.is_file() and json.loads(cached[0])==[target.name,file_identity(native_target)]):
             def refresh():
                 with ExitStack() as cleanup:
                     chunks=_report_chunks(path,source,kind,projection,_online_gap_status(store,row['job_id']),store.artifact_reads,
                                           verified_source_sha256=source_row['sha256'])
-                    staged=_stage_online(target,chunks,cleanup)
+                    staged=_stage_online(native_target,chunks,cleanup)
                     with store.db(write=True) as db:
-                        _save_online(db,row['job_id'],staged,target)
+                        _save_online(db,row['job_id'],staged,native_target)
             store.online_report_reads.get(('refresh',target),refresh,retain=False)
         return serve_report(target)
     gap_status=_online_gap_status(store,row['job_id']) if kind=='trace' else None

@@ -158,7 +158,7 @@ class InodePaths:
         """Enrich saved display branches; raw identities and measures stay intact."""
         return self._display_card(row,lambda source,dev,ino:self.names.get(source,{}).get((dev,ino)))
 
-    def project_for_summary(self,row):
+    def project_for_summary(self,row,*,blocking=True):
         """Keep blocker IO objects, skipping branches the case summary discards."""
         card=row.get('frame_card')
         if not card:return row
@@ -168,7 +168,10 @@ class InodePaths:
             frame=page.get(side)
             if isinstance(frame,dict) and 'frame_analysis' in frame:
                 page[side]={k:v for k,v in frame.items() if k!='frame_analysis'}
-        return self.project(dict(row,frame_card=page))
+        trimmed=dict(row,frame_card=page)
+        # During save no paths have been resolved. Only blocking chains
+        # can add IO objects to the compact summary at this point.
+        return self.project(trimmed) if blocking else trimmed
 
     def _display_card(self,row,resolve,*,collect=False):
         card=row.get('frame_card')

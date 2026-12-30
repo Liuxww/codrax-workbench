@@ -70,7 +70,8 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                      completion_slots=None,slot_limit=None,memory_status=lambda:{},ordered=True,
                      minimum_slots=None,deferred_completion=False,ordered_followup=False,ready_slots=False,
                      input_prepare=None,input_workers=8,completion_slot_limit=8,
-                     prepared_weight=None, discard_input=None, share_pending=False):
+                     prepared_weight=None, discard_input=None, share_pending=False,
+                     prepared_savings=None):
     """Bound compute/completion overlap; retain raw bytes until ordered release.
 
     Phased callers receive an idempotent callback after native computation.
@@ -79,7 +80,9 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
     when already-ready later units are allowed to compute first.
     input_prepare(job) optionally runs on a separately bounded IO pool before
     a compute grant; prepare then receives its completed value as a fourth
-    argument. Raw bytes remain reserved through both phases until retirement.
+    argument. prepared_savings returns the unused part of the input reservation
+    after preparation. The compute callback returns the remaining weight once the
+    input is consumed. Downloaded files retain their disk charge until retirement.
     can_admit may return a decision with the memory sample used for diagnostics.
     """
     capacity = max(1, capacity)
@@ -215,8 +218,13 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                 capacity,reserved,resident_bytes)
         wait_reason=reason;wait_started=now;wait_logged=now
         if reason is not None:
+            detail=''
+            if observed:
+                detail=''.join(' %s=%s'%(key,observed.get(key)) for key in
+                    ('uss_bytes','budget_bytes','available_bytes','memory_sample_complete','unmeasured_processes','root_pid'))
             LOG.warning('stage=case_admission_wait status=waiting reason=%s run_id=%s '
-                'capacity=%d reserved_slots=%d resident_bytes=%d',reason,run_id,capacity,reserved,resident_bytes)
+                'capacity=%d reserved_slots=%d resident_bytes=%d resident_limit=%s%s',
+                reason,run_id,capacity,reserved,resident_bytes,byte_capacity,detail)
 
     def coordinate():
         nonlocal cursor,reserved,resident_bytes,pending_slots,admission_error,peak_slots,peak_units,failed
@@ -370,12 +378,19 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                         if not left:break
                                 if not progressed:break
                             slots=grants[id(job)]
-                        lease={'held':slots}
+                        if weight and prepared_savings is not None:
+                            unused=prepared_savings(inputs[candidate][0].result())
+                            resident_bytes-=unused
+                            weight-=unused
+                        lease={'held':slots,'bytes':weight}
                         def complete_compute(lease=lease,retained=0 if deferred_completion else min(slots,completion_slots or slots)):
-                            nonlocal reserved
+                            nonlocal reserved,resident_bytes
                             with guard:
                                 returned=max(0,lease['held']-retained)
                                 lease['held']-=returned;reserved-=returned
+                                if prepared_weight is not None:
+                                    resident_bytes-=lease['bytes']
+                                    lease['bytes']=0
                                 guard.notify_all()
                         @contextmanager
                         def completion_compute(lease=lease,maximum=None,initial=slots,
@@ -425,7 +440,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                         active[future]=lease;reserved+=slots;pending_slots+=slots
                         if input_pool is None:resident_bytes+=weight
                         peak_slots=max(peak_slots,reserved);peak_units=max(peak_units,len(active))
-                        pending.append((job,future,weight,slots));pending.sort(key=lambda item:order[id(item[0])])
+                        pending.append((job,future,lease,slots));pending.sort(key=lambda item:order[id(item[0])])
                         submitted.add(candidate)
                         while cursor in submitted:cursor+=1
                         guard.notify_all()
@@ -465,7 +480,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                                   next((item for item in pending if item[1].done()),None))
                     if selected is not None:break
                     guard.wait(.05);check()
-                job,future,weight,slots=selected
+                job,future,lease,slots=selected
             while not future.done():
                 wait([future],timeout=.1);check()
             result=future.result()
@@ -477,7 +492,7 @@ def prepared_batches(jobs, capacity, prepare, release, check, *, parallel=True,
                 failures=release_result(job,result)
                 if not failures:
                     with guard:
-                        resident_bytes-=weight;pending_slots-=slots;guard.notify_all()
+                        resident_bytes-=lease['bytes'];pending_slots-=slots;guard.notify_all()
                 _raise_cleanup(failures,primary)
     iterator=consume()
     try:yield iterator

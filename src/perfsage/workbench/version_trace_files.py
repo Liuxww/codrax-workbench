@@ -1,13 +1,17 @@
 """Unit-admitted temporary version Traces with file-only completion publication."""
 import hashlib
+import logging
 import os
 from pathlib import Path
 import re
 import tempfile
 import shutil
+from time import monotonic
 
 from .contracts import WorkbenchError
 from ..stage_cache_vnext import _native_path
+
+LOG=logging.getLogger(__name__)
 
 
 def trace_project_directory(store,project,*,storage=None):
@@ -172,11 +176,18 @@ def acquire(store,entry,provider,cancelled,*,download_admission=None):
             sink.extend_budget=entry['extend_budget']
             sink.covered=covered
         try:
+            queued=monotonic()
             with download_slot(download_admission,cancelled):
+                started=monotonic()
                 transfer_into(provider,group,item,sink,cancelled)
+                transferred=monotonic()
             if cancelled():raise WorkbenchError('cancelled',409)
+            publishing=monotonic()
             result=sink.finish()
             entry['fresh_bytes']=result['size']
+            LOG.info('stage=version_trace_transfer source=%s attempt=%d bytes=%d slot_wait_s=%.6f '
+                     'transfer_s=%.6f finish_s=%.6f',entry['source'].get('source_id'),attempt,
+                     result['size'],started-queued,transferred-started,monotonic()-publishing)
             return result
         except BaseException as error:
             from ..failure_diagnostics import preserve_failure

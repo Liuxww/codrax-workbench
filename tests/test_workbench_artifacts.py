@@ -215,7 +215,7 @@ def test_final_online_projection_survives_restart_and_preserves_download(service
     with store.db() as db:
         artifact=db.execute("SELECT * FROM artifacts WHERE name='report.html'").fetchone()
     url='/api/workbench/v1/artifacts/'+artifact['id']
-    assert len(calls)==1
+    assert not calls
     store.online_report_reads=ArtifactReadCache()
     online=client.get(url+'/online')
     assert online.status_code==200 and len(calls)==1

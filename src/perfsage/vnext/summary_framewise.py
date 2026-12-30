@@ -874,6 +874,8 @@ class FramewisePlan:
         attempts=[]
         scratch=None
         private_exports=[]
+        retained=ExitStack()
+        reserved=ExitStack()
         try:
             check()
             clips=[]
@@ -886,7 +888,8 @@ class FramewisePlan:
             needed=list(dict.fromkeys([window['source_id'] for window in windows if window['side'] not in prepared]+
                 [window['source_id'] for window in operation_windows]))
             borrowed=self.source_inputs.borrow(needed,check) if needed and self.source_inputs is not None else nullcontext(self.sources)
-            with borrowed as actual_sources:
+            with ExitStack() as reading:
+                actual_sources=reading.enter_context(borrowed)
                 sources={sid:dict(actual_sources[sid]) for sid in needed}
                 for source in sources.values():
                     if source.get('format') in (None,'unverified_trace'):source['format']=detect(source['path'],max_bytes=1024*1024)
@@ -939,6 +942,10 @@ class FramewisePlan:
                                 self.operation_configuration,check,observations,self.source_inputs)
                             if len(observations)==len(operation_clips):
                                 cached.update(markdown=operation_context,observations=observations)
+                # Keep a complete pair through the original-source supply query.
+                # Never acquire another source lock while holding a partial pair.
+                reuse_inputs=self.source_inputs is not None and set(attachment_source_ids)<=set(needed)
+                if reuse_inputs:retained=reading.pop_all()
             if observations:
                 operation_observation=dict(sides=observations,comparable_stage=comparable_stage)
                 operation_observation_id=group['operation_observation_id']
@@ -988,7 +995,8 @@ class FramewisePlan:
             if handoff:
                 from .workbench_frame_handoff import attach_supply_context
                 inputs = self.source_inputs
-                borrowed = inputs.borrow(attachment_source_ids, check) if inputs else nullcontext(self.sources)
+                borrowed = (nullcontext(actual_sources) if reuse_inputs else
+                            inputs.borrow(attachment_source_ids, check) if inputs else nullcontext(self.sources))
                 with borrowed as full_sources:
                     attach_supply_context(handoff, full_sources, self.configuration,
                         inputs.execute if inputs else native_unit.execute, check)
@@ -1003,6 +1011,8 @@ class FramewisePlan:
                 packet['workbench_frame'] = dict(path=str(handoff_path), sha256=digest(handoff_path))
                 packet['frame_scope'] = dict(current=handoff['target']['frame'])
                 packet['question'] = handoff['request']
+            retained.close()
+            preparation_seconds=monotonic()-tick
             def arguments(endpoint,packet,html,md,request):
                 args=list(endpoint.get('runtime_args') or [])
                 if handoff:
@@ -1030,6 +1040,15 @@ class FramewisePlan:
             result=None
             partial_output=None
             endpoints=self.endpoints
+            spare=None
+            def reserve_idle():
+                nonlocal spare
+                key=endpoint_key(endpoint)
+                alternatives=[e for e in endpoints if endpoint_key(e)!=key]
+                if not alternatives:return False
+                spare=reserved.enter_context(endpoint_pool_slot(alternatives,SUMMARY_ENDPOINT_CONCURRENCY,
+                    check,blocking=False,deep=True,idle_only=True))
+                return spare is not None
             for number in (1,2):
                 check();attempt=directory/('attempt-%d'%number);attempt.mkdir(exist_ok=True)
                 scratch=attempt/'.codrax'
@@ -1038,31 +1057,48 @@ class FramewisePlan:
                 command_timing={};failure=None
                 endpoint=None
                 timed_out=stalled=False
+                queued=monotonic()
+                admitted=None
                 try:
-                    with endpoint_pool_slot(endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check,deep=True) as endpoint:
+                    slot=reserved if spare else endpoint_pool_slot(endpoints,SUMMARY_ENDPOINT_CONCURRENCY,check,deep=True)
+                    with slot as selected:
+                        endpoint=spare or selected
+                        admitted=monotonic()
                         if self.frame_budget and self.frame_budget.reason:
                             if not attempts:return dict(status='not_investigated',reason=self.frame_budget.reason)
                             raise CodraxRateLimited('模型连续限流，未追加重试')
                         report=invoke_report(endpoint,attempt,packet,None if local_deadline==float('inf') else local_deadline-monotonic(),cancelled,
                             argument_builder=arguments,task_name='Trace interval standard request attempt %d'%number,preserve_original=True,
                             endpoint_concurrency=SUMMARY_ENDPOINT_CONCURRENCY,endpoint_admitted=True,command_timing=command_timing,
-                            watch_progress=True,**({'frame_budget':self.frame_budget} if self.frame_budget else {}))
+                            watch_progress=True,**({'frame_budget':self.frame_budget} if self.frame_budget else {}),
+                            **({'reserve_idle':reserve_idle} if number==1 and len(endpoints)>1 else {}))
                 except native_unit.NativeUnitCancelled:raise
                 except Exception as error:
                     timed_out=isinstance(error,(TimeoutError,subprocess.TimeoutExpired))
                     stalled=isinstance(error,CodraxStalledError)
                     failure=dict(error_type=type(error).__name__,error=str(error));report=None
+                wait_seconds=(admitted if admitted is not None else monotonic())-queued
                 output=_saved_interval_output(attempt,clips,report,frame_scope=packet['frame_scope'],
                     selection_targets=() if handoff else selection_targets,handoff=handoff,observation_id=targets[0])
                 structured=output['investigation_json'] if output else {}
+                over_budget=(structured.get('artifact_reason_code') or structured.get('reason_code'))=='final_answer_request_exceeds_capacity'
+                if over_budget:
+                    failure=dict(error_type='AnswerContextByteBudgetError',error='成文请求超出容量，未发送成文请求',
+                                 **({'command_failure':failure} if failure else {}))
                 binding_error=output.get('frame_binding_error') if output else None
                 attempts.append(dict(attempt=number,endpoint_id=endpoint['id'] if endpoint else None,
+                    endpoint_wait_seconds=wait_seconds,
                     elapsed_seconds=command_timing.get('elapsed_seconds',0.0),
                     output_available=bool(output and (output['answer_markdown'] or output['report'].get('html_path'))),
                     structured_output_available=bool(structured.get('roots') or structured.get('comparisons') or structured.get('lock_work')),failure=failure))
                 if binding_error:
                     attempts[-1]['frame_binding_error']=binding_error
                 atomic_json(directory/'attempts.json',attempts,ensure_ascii=False)
+                if number==1 and spare:continue
+                if over_budget:
+                    partial_output=output
+                    result=self._interval_record(group,'failed',attempts=attempts,clips=clips,**failure)
+                    break
                 if output and not stalled and _workbench_conclusion_available(output):
                     degraded = (binding_error or structured.get('frame_evidence_gaps')
                                 or structured.get('rejected_roots') or structured.get('rejected_comparisons'))
@@ -1098,9 +1134,12 @@ class FramewisePlan:
             result=self._interval_record(group,'timed_out' if isinstance(error,TimeoutError) else 'failed',
                 error_type=type(error).__name__,error=str(error),attempts=attempts)
         finally:
+            reserved.close()
+            retained.close()
             for path in private_exports:path.unlink(missing_ok=True)
         result.update(cache_identity=cache_identity,elapsed_seconds=sum(item['elapsed_seconds'] for item in attempts),
             interval_wall_seconds=monotonic()-tick,request_mode=request_mode,
+            preparation_seconds=preparation_seconds if attempts else monotonic()-tick,
             prompt_version=FRAME_PROMPT_VERSION,prompt_sha256=prompt_sha256)
         if operation_observation:result.update(operation_observation=operation_observation,operation_observation_id=operation_observation_id)
         atomic_json(marker,result,ensure_ascii=False)

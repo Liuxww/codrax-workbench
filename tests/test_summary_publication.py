@@ -560,6 +560,32 @@ def test_operation_progress_retries_missing_first_report_and_checks_cancellation
     assert not publication.state.get('terminal_published')
 
 
+@pytest.mark.parametrize('unit',['frames','operations','platforms'])
+def test_progress_checkpoints_by_count_and_time_without_republishing(tmp_path,monkeypatch,unit):
+    from perfsage.vnext import run_publication, summary_publication
+    snapshots=[];renders=[];now=1.
+    monkeypatch.setattr(summary_publication,'monotonic',lambda:now)
+    monkeypatch.setattr(summary_publication,'save_summary_input',lambda *a,**k:snapshots.append(now))
+    monkeypatch.setattr(run_publication,'persist_analysis',lambda *a,**kw:renders.append(kw['terminal']))
+    context=SimpleNamespace(run=tmp_path,manifest=dict(run_id='run'))
+    with SummaryPublication(context,{},[],lambda:False,total=12) as publication:
+        publication.state['unit']=unit
+        def update(i):
+            if unit=='platforms':
+                return publication.refresh(dict(platform_reports={'guest':{}}),finished=0,frame_platform='guest')
+            if unit=='frames':return publication.refresh({},finished=i)
+            return publication.operation_progress({},finished=i)
+        for i in range(8):assert update(i)
+        assert snapshots==[1.]
+        now=2.
+        assert update(8)
+        now=122.
+        assert update(9)
+        assert snapshots==[1.,2.,122.]
+        assert renders==[False] and publication.state['revision']==1
+        assert publication.state['finished']==(0 if unit=='platforms' else 9)
+
+
 def test_interleaved_frame_notifications_keep_platform_counts_and_share_stop(tmp_path,monkeypatch):
     from perfsage.vnext import run_publication
     monkeypatch.setattr(run_publication,'persist_analysis',lambda *args,**kwargs:None)

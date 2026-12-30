@@ -59,7 +59,7 @@ def _verified_fact_packet(packet,cancelled):
 
 def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder,task_name,preserve_original=False,
                   endpoint_concurrency=None,endpoint_admitted=False,command_timing=None,watch_progress=False,
-                  frame_budget=None):
+                  frame_budget=None,reserve_idle=None):
     from perfsage.workbench.processes import ProcessTree
     from perfsage.codrax_capacity import endpoint_slot
     from perfsage.codrax_runtime import ENDPOINT_CONCURRENCY,running,invocation_environment,invocation_timeout_seconds
@@ -101,13 +101,13 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
             timeout=invocation_timeout_seconds(remaining)
             log_path=directory/'agent.log'
             progress=None
+            limited=0
             if watch_progress:
                 from perfsage.workbench.inquiry_log import InquiryLog,investigation_progress
                 from functools import partial
                 progress=InquiryLog(log_path,project=partial(investigation_progress,include_wait=bool(frame_budget)),
                     offset=log_path.stat().st_size if log_path.is_file() else 0)
                 high_water={}
-                limited=0
                 waiting=False
             started=time.monotonic()
             identity.update(timeout_seconds=timeout,timeout_timezone='UTC+08:00')
@@ -133,6 +133,11 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
                                     if (waiting or limited) and not counter and frame_budget:frame_budget.rate_limit(0)
                                     waiting=False
                                     limited=limited+1 if counter else 0
+                                    if limited>=3 and reserve_idle and all(
+                                            k in ('→ 正在理解问题','→ Understanding the request','Trace 已准备，开始分析')
+                                            for k in high_water) and tree.process.poll() is None and reserve_idle():
+                                        if frame_budget:frame_budget.rate_limit(0)
+                                        raise CodraxRateLimited('初始请求连续限流，已取得空闲端点')
                                     if frame_budget and limited:
                                         frame_budget.rate_limit(limited)
                                         if frame_budget.reason=='rate_limited':
@@ -154,6 +159,8 @@ def invoke_report(endpoint,directory,packet,timeout,cancelled,*,argument_builder
                         break
                     except subprocess.TimeoutExpired:tree.sample()
             if tree.process.returncode:
+                if limited>=3:
+                    raise CodraxRateLimited('模型连续限流后命令退出')
                 with (directory/'agent.log').open('rb') as stream:
                     stream.seek(max(0,(directory/'agent.log').stat().st_size-4000))
                     detail=stream.read().decode('utf-8','replace')

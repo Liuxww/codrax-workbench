@@ -50,7 +50,7 @@ class Snapshot:
     def __init__(self,stream,size,check):
         from weakref import finalize
         library=available_library()
-        if not hasattr(library,'perfsage_snapshot_create'):
+        if not hasattr(library,'perfsage_snapshot_storage_bytes'):
             raise NativeUnitUnavailable('原生压缩快照入口未编入运行库，需要配套构建')
         create=library.perfsage_snapshot_create
         create.argtypes=()
@@ -80,6 +80,10 @@ class Snapshot:
             if code==4:raise MemoryError('native Trace snapshot block')
             if code:raise NativeUnitRejected('invalid Trace snapshot block')
             remaining-=count
+        storage=library.perfsage_snapshot_storage_bytes
+        storage.argtypes=(ctypes.c_void_p,)
+        storage.restype=ctypes.c_size_t
+        self.storage_bytes=storage(self.pointer)
 
     def __len__(self):
         return self.size

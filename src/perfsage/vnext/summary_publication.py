@@ -3,7 +3,7 @@ import logging
 import json
 from contextlib import nullcontext
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from threading import BoundedSemaphore, Event, Lock, RLock
 
 from perfsage import native_unit
@@ -435,6 +435,8 @@ class SummaryPublication:
         self.finding_reader=PublishedCardRows(rows) if isinstance(rows,(CardRecords,PreviewRows)) else lambda:iter(rows)
         self.lock=RLock()
         self.saved_supplements={}
+        self.pending_updates=0
+        self.last_snapshot=0.
         self.frame_limited=Event()
         self.frame_progress={}
         self.completed=list((getattr(context,'resumed_summary',None) or {}).get('completed',()))
@@ -498,6 +500,12 @@ class SummaryPublication:
                 self.frame_progress[frame_platform]=dict(platform=frame_platform,**{k:stage[k] for k in
                     ('finished','total','planned','failed','deferred','native_group_checks','stop_reason') if k in stage})
                 self.state['frame_progress']=self.frame_progress[frame_platform]
+            # A running investigation already commits each interval separately.
+            # Keep the first readable report and checkpoint later progress without
+            # rescanning its frame population or registering another revision.
+            if (self.state['unit']=='frames' or frame_platform is not None or stage.get('status')=='running'):
+                if self.state['report_available'] and 'refresh_error' not in self.state:
+                    return self._progress(result,finished,total)
             return self._refresh(result,finished=finished,total=total)
 
     def operation_progress(self,result,*,finished,total=None,platform=None,platform_index=None):
@@ -521,12 +529,19 @@ class SummaryPublication:
                     self.saved_supplements[platform]=supplement
                     self.state['supplement_saved']=supplement
                 return saved
-            self.state['finished']=finished
-            if total is not None:self.state['total']=total
-            self._notify()
-            return True
+            return self._progress(result,finished,total)
 
-    def _refresh(self,result,*,finished,total=None):
+    def _progress(self,result,finished,total):
+        check_cancelled(self.cancelled)
+        self.pending_updates+=1
+        if self.pending_updates>=8 or monotonic()-self.last_snapshot>=120:
+            return self._refresh(result,finished=finished,total=total,checkpoint_only=True)
+        self.state['finished']=finished
+        if total is not None:self.state['total']=total
+        self._notify()
+        return True
+
+    def _refresh(self,result,*,finished,total=None,checkpoint_only=False):
         check_cancelled(self.cancelled)
         self.state.update(finished=finished,**({'total':total} if total is not None else {}))
         try:
@@ -535,10 +550,13 @@ class SummaryPublication:
             from .operation_agent_summary import pending_summary_snapshot
             # A preview render can itself be interrupted after statistics completed.
             save_summary_input(self.context,result,self.cancelled,stage='progress',completed=self.completed)
-            snapshot=result if self.state.get('unit')=='frames' else pending_summary_snapshot(result,self.context.manifest.get('config') or {})
-            persist_analysis(self.context,ValidatedAnalysis(result=snapshot,groups=[]),finding_reader=self.finding_reader,
-                cancelled=self.cancelled,terminal=False)
-            self.state.update(report_available=True,revision=self.state['revision']+1)
+            if not checkpoint_only:
+                snapshot=result if self.state.get('unit')=='frames' else pending_summary_snapshot(result,self.context.manifest.get('config') or {})
+                persist_analysis(self.context,ValidatedAnalysis(result=snapshot,groups=[]),finding_reader=self.finding_reader,
+                    cancelled=self.cancelled,terminal=False)
+                self.state.update(report_available=True,revision=self.state['revision']+1)
+            self.pending_updates=0
+            self.last_snapshot=monotonic()
             self.state.pop('refresh_error',None)
         except native_unit.NativeUnitCancelled:raise
         except Exception as error:

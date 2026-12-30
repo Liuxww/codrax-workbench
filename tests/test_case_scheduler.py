@@ -33,6 +33,38 @@ def test_staged_inputs_report_residency_gate_while_compute_has_room(caplog):
     assert 'status=ended reason=resident_storage' in caplog.text
 
 
+def test_compressed_inputs_reclaim_only_measured_savings_before_compute_finishes():
+    second=Event()
+    def prepare(job,slots,done,value):
+        if job['id']==0:assert second.wait(5)
+        else:second.set()
+        done()
+        return value
+    with prepared_batches(jobs(2,1),2,prepare,lambda _:None,lambda:None,
+            input_prepare=lambda job:job['id'],completion_slots=1,ordered=False,
+            prepared_weight=lambda job:8,byte_capacity=10,prepared_savings=lambda value:6) as results:
+        assert sorted(value for _,value in results)==[0,1]
+
+
+def test_consumed_buffer_releases_capacity_before_slow_frame_writer():
+    from concurrent.futures import ThreadPoolExecutor
+    successor=Event()
+    def write():
+        assert successor.wait(5),'buffer remained charged while writing'
+        return 0
+    def compute(job,slots,done,value):
+        done()
+        done()
+        if value==0:return writer.submit(write)
+        successor.set()
+        return value
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        with prepared_batches(jobs(2,1),2,compute,lambda _:None,lambda:None,ordered=False,
+                deferred_completion=True,completion_slots=1,input_prepare=lambda job:job['id'],
+                prepared_weight=lambda job:1,byte_capacity=1) as results:
+            assert sorted(value for _,value in results)==[0,1]
+
+
 def test_slow_memory_sample_allows_compute_release_and_result_consumption():
     sampling=Event();consumed=Event();started=[];checks=0
 
@@ -186,13 +218,16 @@ def test_memory_wait_is_observable_without_changing_order(caplog):
     checks=[0];released=[]
     def can_admit():
         checks[0]+=1
-        return checks[0]>2
+        return checks[0]>2,dict(uss_bytes=112,budget_bytes=100,available_bytes=24,
+            memory_sample_complete=True,unmeasured_processes=0,root_pid=123)
     with caplog.at_level(logging.WARNING):
         with prepared_batches(jobs(2,size=1),24,lambda job,slots:job['id'],released.append,
                 lambda:None,can_admit=can_admit,max_job_slots=4) as batches:
             for job,result in batches:pass
     assert released==[0,1]
     assert any('status=waiting reason=memory_headroom' in row.message for row in caplog.records)
+    assert 'uss_bytes=112 budget_bytes=100 available_bytes=24' in caplog.text
+    assert 'memory_sample_complete=True unmeasured_processes=0 root_pid=123' in caplog.text
     assert any('status=ended reason=memory_headroom' in row.message for row in caplog.records)
 
 

@@ -32,6 +32,7 @@ class Library:
     'perfsage_execute_analysis_unit_consume_sources','perfsage_execute_analysis_unit_read_files',
     'perfsage_execute_analysis_unit_read_snapshots',
     'perfsage_snapshot_create','perfsage_snapshot_append','perfsage_snapshot_free',
+    'perfsage_snapshot_storage_bytes',
     'perfsage_execute_analysis_unit_stream64','perfsage_reduce_analysis_units_stream64'])
 def test_loadable_incompatible_candidate_keeps_old_library(tmp_path,monkeypatch,bad):
     target=tmp_path/'build/libperfsage_vnext.so'

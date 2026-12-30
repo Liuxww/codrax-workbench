@@ -7,13 +7,16 @@ import pytest
 
 from perfsage import codrax_runtime
 from perfsage.vnext import agent_report, analysis_focus, run_publication, single_version_summary
-from perfsage.vnext import summary_framewise, summary_trace_intervals, trace_frame_analysis as trace
+# Load the investigation planner before the dispatch-only stubs below.
+# Its direct import must never retain a stub after monkeypatch teardown.
+from perfsage.vnext import frame_investigation, summary_framewise, summary_trace_intervals, trace_frame_analysis as trace
 from perfsage.workbench import processes
 from test_trace_frame_analysis import ordinary
 
 
 @pytest.mark.parametrize('platform',['android','harmony','guest'])
 def test_automatic_followup_samples_without_reusing_or_cutting_deadline(tmp_path,monkeypatch,platform):
+    assert frame_investigation.plan_interval_groups is summary_trace_intervals.plan_interval_groups
     context,result=ordinary(tmp_path,'medium',deltas=[2])
     context.config=context.manifest['config']
     context.config.update(report_summary_scope='version')

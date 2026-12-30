@@ -8,6 +8,17 @@ from perfsage import native_unit
 from perfsage.vnext import case_working_set, native_execution, source_preparation
 
 
+def test_snapshot_storage_tracks_compressed_and_raw_blocks():
+    import io
+    import random
+    size=2*1024*1024
+    raw=random.Random(17).getrandbits(size*8).to_bytes(size,'little')
+    packed=native_unit.Snapshot(io.BytesIO(bytes(len(raw))),len(raw),lambda:None)
+    plain=native_unit.Snapshot(io.BytesIO(raw),len(raw),lambda:None)
+    assert 256*1024 < packed.storage_bytes < len(packed)
+    assert plain.storage_bytes >= len(plain)==len(raw)
+
+
 @pytest.mark.parametrize('kind',['sys','text'])
 def test_full_analysis_uses_private_bytes_and_committed_results(tmp_path,monkeypatch,kind):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'markers.sqlite'))
@@ -99,7 +110,7 @@ def test_shared_inventory_reuses_only_a_complete_admitted_wave(tmp_path,monkeypa
 
 
 @pytest.mark.parametrize('kind',['sys','text'])
-def test_window_uses_local_readonly_input_before_admission(tmp_path,monkeypatch,kind):
+def test_window_maps_readonly_input_without_python_preread(tmp_path,monkeypatch,kind):
     monkeypatch.setenv('PERFSAGE_FRAME_MARKER_STATS',str(tmp_path/'markers.sqlite'))
     if kind=='sys':
         from test_native_window_facts import request
@@ -116,11 +127,9 @@ def test_window_uses_local_readonly_input_before_admission(tmp_path,monkeypatch,
     config=dict(job['manifest']['config'],frame_fact_window_ms=200,
                 codrax={'enabled':False},io_conversion={'enabled':False},trace_streamer={'enabled':False})
     results=[];events=[]
-    warm=source_preparation.warm_mapped_inputs
     execute=native_unit.execute
-    def warming(assets,**kwargs):
-        warm(assets,**kwargs)
-        events.append('read')
+    def unexpected_read(*args,**kwargs):
+        pytest.fail('mapped inputs must go directly to native')
     def admit():
         events.append('admit')
         return True
@@ -135,7 +144,7 @@ def test_window_uses_local_readonly_input_before_admission(tmp_path,monkeypatch,
         outcome=native_unit.decode_frame_cards(raw,kwargs['cancelled']) if isinstance(raw,bytes) else raw
         results.append(outcome['analysis'])
         return raw
-    monkeypatch.setattr(source_preparation,'warm_mapped_inputs',warming)
+    monkeypatch.setattr(source_preparation,'open',unexpected_read,raising=False)
     monkeypatch.setattr(native_unit,'execute',compute)
     try:
         for name in ('private','borrowed'):
@@ -147,7 +156,7 @@ def test_window_uses_local_readonly_input_before_admission(tmp_path,monkeypatch,
             refs=native_execution._execute_jobs(run,[dict(request=job,batch=dict(sources=sources))],
                 config,1,nullcontext,lambda:False,resume=False,can_admit=admit)
             assert len(refs)==1
-            assert events==(['read','admit'] if name=='borrowed' else ['admit'])
+            assert events==['admit']
             assert [path.read_bytes() for path in paths]==original
     finally:
         for path in paths:path.chmod(0o600)
@@ -186,47 +195,41 @@ def test_published_input_keeps_lease_and_release_owner(tmp_path):
     assert released==[published] and path.read_bytes()==b'raw'
 
 
-def test_warm_read_is_bounded_deduplicated_and_cancellable(tmp_path,monkeypatch):
+def test_buffered_read_is_bounded_and_cancellable(tmp_path,monkeypatch):
     path=tmp_path/'large.sys'
-    path.write_bytes(b'a'*(3*1024**2+1))
+    path.write_bytes(b'a'*(9*1024**2))
     asset=dict(path=str(path),status='observed',source_id='target')
-    counts=[]
-    original=open
+    reads=[]
     class Reader:
         def __enter__(self):
-            self.stream=original(path,'rb',buffering=0)
+            self.stream=path.open('rb',buffering=0)
             return self
         def __exit__(self,*args):self.stream.close()
         def fileno(self):return self.stream.fileno()
         def readinto(self,block):
-            counts.append(len(block))
+            reads.append(len(block))
             return self.stream.readinto(block)
     monkeypatch.setattr(source_preparation,'open',lambda *args,**kw:Reader(),raising=False)
-    warm=source_preparation.warm_mapped_inputs
-    warm([asset],max_trace_bytes=1,cancelled=lambda:False)
-    assert not counts
-    warm([asset,dict(asset,source_id='baseline')],max_trace_bytes=4*1024**2,cancelled=lambda:False)
-    assert counts and max(counts)<=1024**2 and len(counts)<=5
-    counts.clear()
     with pytest.raises(native_unit.NativeUnitCancelled):
-        warm([asset],max_trace_bytes=4*1024**2,cancelled=lambda:len(counts)==1)
-    assert len(counts)==1
-    assert asset['status']=='observed'
+        source_preparation.read_window_inputs([asset],[asset],reservation=10*1024**2,
+            max_trace_bytes=10*1024**2,cancelled=lambda:bool(reads))
+    assert reads==[8*1024**2] and asset['status']=='observed'
 
 
-def test_incomplete_mapped_read_marks_only_the_failed_source(tmp_path,monkeypatch):
+def test_incomplete_buffered_read_marks_only_the_failed_source(tmp_path,monkeypatch):
     short=tmp_path/'short.sys'
     short.write_bytes(b'123')
     other=tmp_path/'good.sys'
     other.write_bytes(b'456')
-    assets=[dict(path=str(p),status='observed') for p in (short,other)]
+    assets=[dict(path=str(p),source_id=p.name,status='observed') for p in (short,other)]
     def opened(path,*args,**kwargs):
         stream=open(path,*args,**kwargs)
         if Path(path).name==short.name:
             stream.seek(0,2)
         return stream
     monkeypatch.setattr(source_preparation,'open',opened,raising=False)
-    source_preparation.warm_mapped_inputs(assets,max_trace_bytes=16,cancelled=lambda:False)
+    buffers=source_preparation.read_window_inputs(assets,assets,reservation=16,max_trace_bytes=16,cancelled=lambda:False)
+    assert buffers[0] is None and bytes(buffers[1])==b'456'
     assert assets[0]['status']=='failed' and 'short' in assets[0]['error']
     assert assets[1]['status']=='observed'
 
@@ -268,8 +271,6 @@ def test_shared_copy_skips_redundant_warm_read_before_compute(tmp_path,monkeypat
         monkeypatch.setattr(native_execution,'admission_memory_status',
             lambda *_:dict(available_bytes=available,budget_bytes=None))
     copies=[]
-    def warming(assets,**kwargs):
-        pytest.fail('private copies and buffered inputs must not be read again for warming')
     def execute(request,**kwargs):
         paths=[Path(asset['path']) for asset in request['input_assets']]
         if mode=='buffered':
@@ -290,7 +291,6 @@ def test_shared_copy_skips_redundant_warm_read_before_compute(tmp_path,monkeypat
         outcome=_outcome(request)
         outcome['analysis'].update(findings=[],frame_result_schema='completed-frame-results/1')
         return outcome
-    monkeypatch.setattr(source_preparation,'warm_mapped_inputs',warming)
     monkeypatch.setattr(native_unit,'execute',execute)
     for resume in (False,True):
         refs=native_execution._execute_jobs(run,planned,config,1,nullcontext,lambda:False,resume=resume)

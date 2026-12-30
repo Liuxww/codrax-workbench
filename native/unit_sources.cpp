@@ -945,13 +945,12 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     if(builder.selected_windows)for(const auto& range:selected.items())
         builder.windows.emplace_back(range.items().at(0).integer(),range.items().at(1).integer());
     const bool header_only=builder.catalogue_only||builder.selected_windows;
-    auto* record_lines=mapped&&builder.catalogue_only&&window_index?&window_index->text:nullptr;
-    const auto* indexed_lines=builder.selected_windows&&window_index&&window_index->text_complete?&window_index->text:nullptr;
     using BlockIndex=perfsage::unit::TextBlockIndex;
     using Step=BlockIndex::Transition;
-    auto recording=!mapped&&builder.catalogue_only?std::make_shared<BlockIndex>():nullptr;
+    // A mapping changes where the bytes live, not which spans need replay.
+    auto recording=window_index&&builder.catalogue_only?std::make_shared<BlockIndex>():nullptr;
     // A caller may query several ranges or budgets under the same input lease.
-    const auto* replay=!mapped&&builder.selected_windows?window_index->text_blocks.get():nullptr;
+    const auto* replay=window_index&&builder.selected_windows?window_index->text_blocks.get():nullptr;
     if(replay) {
         // Both passes observe every marker, including those outside all
         // windows. The catalogue has already resolved these two maps.
@@ -1096,10 +1095,8 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
             mapped?mapped->data+line_start:block.bytes.data()+(line_start-block.begin);
         const auto available_end=captured?line_start+captured->bytes.size():block.end;
         auto line_end=line_start;
-        const auto* saved_line=indexed_lines?&indexed_lines->at(physical_line-1):nullptr;
         perfsage::unit::SummaryTextRow saved{};
-        if(saved_line)line_end=std::size_t(saved_line->end);
-        else if constexpr(Indexed) {
+        if constexpr(Indexed) {
             saved=indexed->next();
             line_end=std::size_t(saved.next_offset)-(mapped->data[saved.next_offset-1]=='\n');
         } else {
@@ -1130,7 +1127,6 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
             span_record->end=line_end+(line_end<size);
             span_record->next_line=physical_line+1;
         }
-        if(record_lines)record_lines->push_back({line_end,0,0,0,{},false,false,false});
         if(line_size&&!atrace_preamble) {
             NativeTraceLine row{};std::size_t required=0;
             bool typed=false,payload_decoded=false;
@@ -1143,12 +1139,7 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
                     typed=payload_decoded=true;required=1;
                 }
             }
-            if(saved_line&&!saved_line->reparse) {
-                required=saved_line->reported;row.valid=saved_line->valid;
-                row.timestamp_ns=saved_line->timestamp;row.tid=saved_line->tid;row.cpu=saved_line->cpu;
-                std::tie(row.name_start,row.name_length,row.kind_start,row.kind_length,row.body_start,row.body_length)=
-                    std::tie(saved_line->spans[0],saved_line->spans[1],saved_line->spans[2],saved_line->spans[3],saved_line->spans[4],saved_line->spans[5]);
-            } else if constexpr(Indexed) {
+            if constexpr(Indexed) {
                 rc=(header_only?saved.header_invalid:saved.fully_invalid)?5:0;
                 required=saved.reported;row.valid=saved.event;
                 row.timestamp_ns=saved.timestamp_ns;row.tid=saved.tid;row.cpu=saved.cpu;
@@ -1170,18 +1161,6 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
             if(rc!=0&&rc!=2) {
                 if(rc==5)throw std::runtime_error("text trace is not valid UTF-8 or contains NUL bytes");
                 throw std::runtime_error("native text trace lexing failed with status "+std::to_string(rc));
-            }
-            if(record_lines) {
-                // Offsets are relative to this line. Keep wide headers valid by
-                // using the same lexer on just those lines in the window pass.
-                auto& dest=record_lines->back();
-                if(line_size>UINT16_MAX||std::uint64_t(row.tid)>UINT32_MAX||std::uint64_t(row.cpu)>UINT32_MAX)
-                    dest.reparse=true;
-                else dest={line_end,row.timestamp_ns,std::uint32_t(row.tid),std::uint32_t(row.cpu),
-                    {std::uint16_t(row.name_start),std::uint16_t(row.name_length),
-                     std::uint16_t(row.kind_start),std::uint16_t(row.kind_length),
-                     std::uint16_t(row.body_start),std::uint16_t(row.body_length)},
-                    required!=0,row.valid!=0,false};
             }
             // A single frequency sample used to force a full 16 KiB reread.
             // Keep only sparse source lines, including an adjacent IPA candidate.
@@ -1531,8 +1510,6 @@ std::shared_ptr<Store> build_text_facts(const perfsage::MappedInput* mapped,std:
     }
     auto result=std::make_shared<Store>(std::move(builder.store));
     result->metadata["source_format"]="text_ftrace";
-    if(record_lines)window_index->text_complete=true;
-    if(record_lines&&!result->metadata.at("process_names").null())recording=std::make_shared<BlockIndex>();
     if(recording) {
         recording->lock_processes=result->metadata.at("lock_namespace_processes");
         recording->lock_threads=result->metadata.at("lock_namespace_threads");
@@ -3160,7 +3137,6 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
                     "native_summary_profile_windows":parser_policy.at("_summary_scoped_profile").integer()?
                     "native_summary_profile_catalogue":"native_summary_behavior_catalogue";
                 const bool block_input=window_index&&window_index->source_bytes;
-                if(window_index&&!window_index->raw&&!block_input)window_index->text.clear();
                 auto mapped=block_input?nullptr:window_index&&window_index->raw?window_index->raw:
                     std::make_shared<const perfsage::MappedInput>(control.summary_facts?
                     control.summary_facts->open_input(path,*asset.value):

@@ -62,7 +62,7 @@ def test_43_downloads_and_reuse_never_open_database_after_admission(environment,
         assert db.execute("SELECT request FROM datasets WHERE id='dataset'").fetchone()[0]==original
 
 
-def test_download_slot_released_before_retry_and_cache_hit_skips_queue(environment,monkeypatch):
+def test_download_slot_released_before_retry_and_cache_hit_skips_queue(environment,monkeypatch,caplog):
     from perfsage.workbench import version_transfer
     from perfsage.workbench.compute_pool import ComputeClient,ComputePool
     store,_=environment
@@ -81,12 +81,16 @@ def test_download_slot_released_before_retry_and_cache_hit_skips_queue(environme
         events.append(('retry',pool._call(lambda:pool.downloads.used)))
     monkeypatch.setattr(version_transfer,'transfer_into',transfer)
     monkeypatch.setattr(version_transfer,'_retry_pause',pause)
+    caplog.set_level('INFO',logger=files.__name__)
     try:
         asset=files.acquire(store,entries[0],provider(),lambda:False,download_admission=client.acquire_download)
         assert events==[('transfer',1),('retry',0),('transfer',1)]
         assert pool._call(lambda:pool.downloads.used)==0
         assert files.acquire(store,entries[0],provider(),lambda:False,
                              download_admission=lambda check:pytest.fail('cache hit queued'))==asset
+        assert caplog.text.count('stage=version_trace_transfer ')==1
+        assert 'attempt=2 bytes=7 slot_wait_s=' in caplog.text
+        assert 'transfer_s=' in caplog.text and 'finish_s=' in caplog.text
     finally:pool.close()
 
 

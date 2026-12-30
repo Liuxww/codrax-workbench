@@ -298,6 +298,8 @@ def test_block_gap_replays_scheduler_resources_and_integrity_in_source_order(tmp
     value['manifest']['sources'][0]['sha256'] = value['input_assets'][0]['sha256'] = hashlib.sha256(data).hexdigest()
     buffer = ctypes.create_string_buffer(data, len(data))
     expected = semantic_analysis(native_unit.execute(value, window_inputs=[buffer]))
+    # Downloaded version files reach the native file mapping without a supplied buffer.
+    assert semantic_analysis(native_unit.execute(value)) == expected
     with path.open('rb', buffering=0) as stream:
         source = (native_unit.Snapshot(stream, len(data), lambda: None) if case == 'snapshot'
                   else native_unit.BlockInput(stream, len(data)))

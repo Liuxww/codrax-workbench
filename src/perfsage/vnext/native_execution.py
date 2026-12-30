@@ -75,6 +75,12 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     if stage=='fragment_inventory':root=artifact_directory(run,'native-planning-results')
     def stopped(): return abort.is_set() or cancelled()
     def check(): _check(stopped)
+    if direct:
+        from .native_checkpoints import prepare_request_identities
+        start=perf_counter()
+        prepare_request_identities(jobs,check)
+        LOG.warning('stage=completed_frames_identity run_id=%s units=%d elapsed_s=%.6f',
+                    run.name,len(jobs),perf_counter()-start)
     from .native_tools import ToolSession
     trace_jobs=[job for job in jobs if job['request'].get('kind')=='trace' and not job['request'].get('planning_mode')]
     from .io_converter import prepared_directory_config
@@ -113,15 +119,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     verified_replays={}
     if direct and resume and on_unit is None and jobs[0]['request'].get('frame_cards_only'):
         from . import completed_frames as frame_store
-        from .native_checkpoints import _ENCODER
         from concurrent.futures import ThreadPoolExecutor
         from ..query_runtime import bounded_results
-        # Frozen marker history is shared by all batches of this run. Preserve
-        # the exact request bytes without walking that tree for every lookup.
-        first=jobs[0]['request']['manifest']
-        encoded={id(first[k]):_ENCODER.encode(first[k]) for k in ('frame_marker_history','frame_marker_batches') if k in first}
         def replay(job):
-            return frame_store.committed_reference(run,job['request'],encoded=encoded,require_complete=True)
+            return frame_store.committed_reference(run,job['request'],identity=job['request_identity'],require_complete=True)
         lanes=min(input_workers,len(jobs))
         with PhaseProgress('resume_batches',total=len(jobs),workers=lanes) as progress, ThreadPoolExecutor(max_workers=lanes) as pool:
             for index,ref in enumerate(bounded_results(pool,replay,jobs,lanes,check)):
@@ -141,8 +142,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 if current is None or any(current[k]!=saved[k] for k in ('request_identity','path','header_sha256')):
                     saved=None
             if saved is None:
-                cached_outcome,completed_frames=frame_store.load(run,request,tokens='partial')
-                if cached_outcome is not None:saved=frame_store.reference(run,request,cached_outcome)
+                cached_outcome,completed_frames=frame_store.load(run,request,identity=job['request_identity'],tokens='partial')
+                if cached_outcome is not None:saved=frame_store.reference(run,request,cached_outcome,identity=job['request_identity'])
         elif not direct:
             saved=_saved(root,request,resume=resume)
         if saved and not direct and stage!='fragment_inventory' and any(_source_snapshot_error(row) for row in request['manifest']['sources']):
@@ -214,22 +215,11 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                     window_inputs=buffers
         if window_inputs is not None:
             resident=[len(buf) for buf in window_inputs if buf is not None and not isinstance(buf,(native_unit.BlockInput,native_unit.Snapshot))]
-            LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d shared_buffer=%s sequential_sources=%d snapshots=%d',
+            snapshots=[buf for buf in window_inputs if isinstance(buf,native_unit.Snapshot)]
+            LOG.warning('stage=window_input_read unit=%s resident_sources=%d source_count=%d resident_bytes=%d shared_buffer=%s sequential_sources=%d snapshots=%d snapshot_storage_bytes=%d',
                 request['unit_identity'],len(resident),len(assets),sum(resident),buffered_sources is not None,
                 sum(isinstance(buf,native_unit.BlockInput) for buf in window_inputs),
-                sum(isinstance(buf,native_unit.Snapshot) for buf in window_inputs))
-        if (direct and request.get('frame_fact_window_ms')
-                and _supports_frame_fact_windows(request,assets)):
-            # The isolated copy already read the source and wrote every page.
-            # Only borrowed files still need the cold-input preparation pass.
-            mapped=[asset for asset in assets if not asset.get('local_copy_identity')]
-            if window_inputs is not None:
-                buffered={s['source_id'] for s,buf in zip(request['manifest']['sources'],window_inputs) if buf is not None}
-                mapped=[asset for asset in mapped if asset['source_id'] not in buffered]
-            if mapped:
-                from .source_preparation import warm_mapped_inputs
-                with timing.phase('window_input_read',request['unit_identity'],0,len(mapped)):
-                    warm_mapped_inputs(mapped,max_trace_bytes=config['budgets']['max_trace_bytes'],cancelled=stopped)
+                len(snapshots),sum(buf.storage_bytes for buf in snapshots))
         mixed_copy=buffered_sources is not None and any(buf is None for buf in window_inputs)
         return dict(started=started,request=request,working=working,saved=saved,assets=assets,cached=cached_outcome,
                     shared_buffer=buffered_sources is not None and not mixed_copy,mixed_copy=mixed_copy,
@@ -274,8 +264,13 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 from .frame_card_records import AUDIT_FIELDS, FUNCTION_MEASUREMENTS
                 request['marker_learning_transport']='native-frame-card-projection/2'
                 request['frame_page_columns']=dict(audit=AUDIT_FIELDS,functions=FUNCTION_MEASUREMENTS)
-        if config.get('frame_fact_window_ms') is not None and _supports_frame_fact_windows(request,assets):
+        if (config.get('frame_fact_window_ms') is not None and _supports_frame_fact_windows(request,assets)
+                and request.get('frame_fact_window_ms')!=config['frame_fact_window_ms']):
             request['frame_fact_window_ms']=config['frame_fact_window_ms']
+            if direct:
+                # Container extraction can expose a raw format only after lookup.
+                from .native_checkpoints import _request_identity
+                job['request_identity']=_request_identity(request,shared={})
         LOG.warning('stage=frame_fact_route unit=%s kind=%s mode=%s window_ms=%s assets=%d local_copy_assets=%d formats=%s',
             request['unit_identity'],request['kind'],(config.get('jank_detection') or {}).get('mode'),
             request.get('frame_fact_window_ms'),len(assets),sum(bool(row.get('local_copy_identity')) for row in assets),
@@ -450,7 +445,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                                 row['io_path_requests']=list(by_observation.get(row['observation_id'],{}).values())
                             pending_io=None
                         with timing.phase('completed_frames_write',request['unit_identity'],0,len(request['manifest']['sources'])):
-                            reference=frame_store.save(run,request,outcome,guard,stopped)
+                            reference=frame_store.save(run,request,outcome,guard,stopped,job['request_identity'])
                     elif streamed_reference is None:
                         with timing.phase('checkpoint_write',request['unit_identity'],0,len(request['manifest']['sources'])):
                             if isinstance(outcome,native_unit.NativeOwnedOutcome):
@@ -522,10 +517,10 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if direct and resume:
             if id(job) in verified_replays:return False
             from . import completed_frames as frame_store
-            completed,_=frame_store.load(run,request,tokens='none')
+            completed,_=frame_store.load(run,request,identity=job['request_identity'],tokens='none')
             if completed is not None:
                 if on_unit is None:
-                    verified_replays[id(job)]=frame_store.reference(run,request,completed)
+                    verified_replays[id(job)]=frame_store.reference(run,request,completed,identity=job['request_identity'])
                 return False
         saved=None if direct else _saved(root,request,resume=resume)
         if saved and (stage=='fragment_inventory' or not any(_source_snapshot_error(row) for row in request['manifest']['sources'])):
@@ -632,6 +627,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         completed=stack.enter_context(prepared_batches(jobs,compute_workers,prepare,release,check,
             parallel=parallel,byte_capacity=lifecycle.residency_limit if lifecycle is not None else window_capacity,
             prepared_weight=(lambda job:window_reservations.get(id(job),0)) if window_capacity is not None else None,
+            prepared_savings=(lambda state:sum(max(0,len(buf)-buf.storage_bytes)
+                for buf in state.get('window_inputs') or () if isinstance(buf,native_unit.Snapshot)))
+                if window_capacity is not None else None,
             max_job_slots=job_slots,completion_slots=1,can_admit=can_admit,run_id=run.name,
             completion_slot_limit=completion_limit,
             memory_status=lambda:admission_memory_status(run,workers),

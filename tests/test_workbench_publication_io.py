@@ -150,6 +150,23 @@ def test_terminal_snapshot_shares_only_identical_files(service,monkeypatch,outco
     assert service[1].get(url+'/download').content==expected['report.html']
 
 
+@pytest.mark.parametrize('outcome',['completed','partial'])
+def test_partial_progress_skips_index_until_terminal_and_drops_previous_seal(service,monkeypatch,outcome):
+    store,result=registered(service)
+    assert artifacts.publish_job(store,'job',result,attempt=1,progressive=True)
+    result['status']='partial'
+    with monkeypatch.context() as patch:
+        patch.setattr(report_index,'build',lambda *a,**kw:pytest.fail('preview created an index'))
+        assert artifacts.publish_job(store,'job',result,attempt=1,progressive=True)
+    with store.db() as db:
+        assert not db.execute('SELECT 1 FROM report_indexes').fetchone()
+        assert {r[0] for r in db.execute("SELECT name FROM artifacts WHERE job_id='job'")}=={'analysis.json','report.html'}
+    result['status']=outcome
+    assert artifacts.publish_job(store,'job',result,attempt=1,progressive=True,outcome_status=outcome)
+    with store.db() as db:
+        assert db.execute('SELECT count(*) FROM report_indexes').fetchone()[0]==1
+
+
 def test_terminal_index_rechecks_linked_content_after_metadata_change(service):
     store,result=registered(service)
     assert artifacts.publish_job(store,'job',result,attempt=1,progressive=True,outcome_status='completed')

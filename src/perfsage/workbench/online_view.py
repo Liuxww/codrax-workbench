@@ -343,13 +343,15 @@ def _accepts_gzip(header):
 
 
 def online_view(store,path,request,headers,*,scope=None):
+    from ..stage_cache_vnext import _native_path
     params = request.query_params
     part = params.get('part')
     streamed = params.get('payload') == 'stream'
     platform = params.get('app_platform','')
     if platform not in CARD_SECTIONS[1:]:
         platform = ''
-    with path.open('rb') as stream:
+    native_path=Path(_native_path(path)) if os.name=='nt' and len(str(path))>=260 else path
+    with native_path.open('rb') as stream:
         stamp = _stamp(os.fstat(stream.fileno()))
         token = hashlib.sha256(repr((str(path),stamp,platform,streamed)).encode()).hexdigest()
         if part is not None and params.get('view') != token:
@@ -372,7 +374,7 @@ def online_view(store,path,request,headers,*,scope=None):
     if not view:
         if part is not None:
             raise WorkbenchError('not_found',404)
-        return FileResponse(path,media_type='text/html',headers=headers)
+        return FileResponse(native_path,media_type='text/html',headers=headers)
     # Keep the displayed revision between requests, without writing once per frame.
     now = time.time()
     if (view.payload or view.end > view.start) and now - view.marked_at >= 60 and (revision := revision_directory(path)):
@@ -400,4 +402,4 @@ def online_view(store,path,request,headers,*,scope=None):
         headers['Content-Encoding'] = 'gzip'
     else:
         headers['Content-Length'] = str(sum(len(p) if isinstance(p,bytes) else p[1]-p[0] for p in pieces))
-    return StreamingResponse(_stream(path,stamp,pieces,compress),media_type=media,headers=headers)
+    return StreamingResponse(_stream(native_path,stamp,pieces,compress),media_type=media,headers=headers)

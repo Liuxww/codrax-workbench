@@ -117,7 +117,7 @@ def endpoint_pool_capacity(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY):
 
 @contextmanager
 def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_check=None,*,directory=None,
-                       blocking=True,deep=False):
+                       blocking=True,deep=False,idle_only=False):
     """Prefer reliable, fast available agents, breaking ties by live load."""
     endpoints=tuple(endpoints)
     if not endpoints:raise ValueError('Codrax endpoint pool is empty')
@@ -165,6 +165,9 @@ def endpoint_pool_slot(endpoints,capacity=SUMMARY_ENDPOINT_CONCURRENCY,cancel_ch
                                 if index<capacity:free+=1
                                 _release_slot(probe)
                             else:occupied+=1
+                        # A nonblocking deep handoff needs an idle executable,
+                        # including its shared foreground slots.
+                        if idle_only and occupied:continue
                         deep_rows=_recent_outcomes(root/(key+'.deep-health.json'),now) if deep or free else []
                         if deep and _deep_cooling(deep_rows,now):
                             open_count+=1

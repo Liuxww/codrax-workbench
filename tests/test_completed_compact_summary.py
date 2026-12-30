@@ -143,13 +143,20 @@ def test_agent_dispatch_matches_full_cards_without_reading_graphs(tmp_path,vsync
         assert 'vsync_id' not in frame_card_report._project_case(source,0)[1][0]['frame_card']['target']
 
 
-def test_deferred_chart_identity_keeps_live_projection(tmp_path):
+def test_deferred_chart_identity_keeps_live_projection(tmp_path,monkeypatch):
     req,out=sample(tmp_path,True)
     chart=out['analysis']['findings'][0]['frame_card']['trace_evidence']['target']
     chart['evidence_events']=[dict(label='dev 8:1 ino 22')]
     out['analysis']['findings'][-1]['io_path_requests']=[
         dict(source_id='s',raw_identity=dict(dev='8:1',ino=23))]
+    visited=[]
+    collect=InodePaths.collect_row
+    def track(paths,row):
+        visited.append(row['observation_id'])
+        return collect(paths,row)
+    monkeypatch.setattr(InodePaths,'collect_row',track)
     ref=completed_frames.save(tmp_path,req,out,nullcontext,lambda:False)
+    assert visited==['f0','f2']
     with CompletedReportSource([ref],lambda:False) as source:
         db,_,_=source._read_header(0)
         db.set_authorizer(lambda action,table,*args:sqlite3.SQLITE_DENY if table=='frame_result' else sqlite3.SQLITE_OK)

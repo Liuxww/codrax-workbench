@@ -29,13 +29,13 @@ def test_run_completes_without_delivery_memory_cutoff(tmp_path,monkeypatch,perio
         checks[0]()
         return references
     monkeypatch.setattr(native_execution,'_execute_jobs',completed)
-    compose=native_execution._compose_completed;entered=[]
+    compose=native_execution.compose_frame_report;entered=[]
     def verified(*args,**kwargs):
         checker=checks[0]
         assert checker.closed
         entered.append(True)
         return compose(*args,**kwargs)
-    monkeypatch.setattr(native_execution,'_compose_completed',verified)
+    monkeypatch.setattr(native_execution,'compose_frame_report',verified)
     result=analyze_run(run,workers=1)
     assert entered and samples==[]
     assert result['case_batch_execution']['completed']==3

@@ -94,11 +94,11 @@ def _read_path(run,request):
     return legacy if not Path(_native_path(path)).is_file() and Path(_native_path(legacy)).is_file() else path
 
 
-def load(run,request,*,tokens:Literal['all','partial','none']='all'):
+def load(run,request,*,identity=None,tokens:Literal['all','partial','none']='all'):
     """Verify all rows. Only materialize skip tokens when the caller needs them."""
     path=_read_path(run,request)
     if not Path(_native_path(path)).is_file():return None,[]
-    identity=_request_identity(request)
+    identity=identity or _request_identity(request)
     with closing(sqlite3.connect(_read_uri(path),uri=True)) as db:
         db.execute('BEGIN')
         tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -130,10 +130,10 @@ def load(run,request,*,tokens:Literal['all','partial','none']='all'):
         return saved,reusable_rows() if tokens=='all' else []
 
 
-def reference(run,request,outcome):
+def reference(run,request,outcome,*,identity=None):
     header=dict(outcome,analysis={k:v for k,v in outcome['analysis'].items() if k!='findings'},
                 frame_order=[r['observation_id'] for r in outcome['analysis']['findings']])
-    return _reference(request,outcome,_read_path(run,request),_request_identity(request),_digest(_encode(header)))
+    return _reference(request,outcome,_read_path(run,request),identity or _request_identity(request),_digest(_encode(header)))
 
 
 def _reference(request,outcome,path,identity,header_sha256):
@@ -147,7 +147,10 @@ def _reference(request,outcome,path,identity,header_sha256):
                 header_sha256=header_sha256)
 
 
-def save(run,request,outcome,guard,cancelled):
+def save(run,request,outcome,guard,cancelled,identity=None):
+    started=perf_counter()
+    identity=identity or _request_identity(request)
+    identity_s=perf_counter()-started
     path=database_path(run,request)
     # Only this unit owns its writer lock. The task publication gate is taken
     # last, for the fenced completion header; it never acquires a unit lock.
@@ -157,20 +160,18 @@ def save(run,request,outcome,guard,cancelled):
         acquired=perf_counter()
         try:
             with getattr(guard,'lease_reads',nullcontext)():
-                return _save_database(run,request,outcome,unit_gate.hold,guard,cancelled)
+                return _save_database(run,request,outcome,unit_gate.hold,guard,cancelled,identity,identity_s)
         finally:
             LOG.warning('stage=completed_frames_unit_writer unit=%s lock_wait_s=%.6f lock_hold_s=%.6f',
                         request['unit_identity'],acquired-started,perf_counter()-acquired)
 
 
-def _save_database(run,request,outcome,guard,publication_guard,cancelled):
+def _save_database(run,request,outcome,guard,publication_guard,cancelled,identity,identity_s):
     obs=MemoryObservation('completed_frames_save',request['unit_identity'],full=False,timing=True)
     obs.mark('start')
     started=perf_counter();cpu_started=thread_time()
     encode_s=sqlite_s=row_cancel_s=batch_cancel_s=batch_insert_s=batch_commit_s=0.;encoded_bytes=0
     raw_s=raw_cpu=collect_s=collect_cpu=project_s=project_cpu=summary_s=summary_cpu=0.
-    identity=_request_identity(request)
-    identity_done=perf_counter()
     path=database_path(run,request)
     analysis=outcome['analysis'];rows=analysis['findings'];order=[];seen=set()
     if analysis.get('frame_result_schema')!='completed-frame-results/1':
@@ -178,7 +179,7 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     check_cancelled(cancelled)
     summaries=None
     paths=None
-    has_maps=False
+    has_maps=False;collected_rows=0
     cards=analysis.get('frame_card_schema')==SCHEMA
     if cards:
         from .completed_reports import case_summary
@@ -242,20 +243,25 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
                 packed=zlib.compress(encoded,1)
                 if len(packed)<size:data=packed
                 del packed
+            # Every display lookup needs either a dev field or a literal
+            # ' ino ' in a saved label. Keep native requests independently.
+            collect=has_maps and (row.get('io_path_requests') or b' ino ' in encoded or b'"dev":' in encoded)
+            blocking=paths is not None and summaries is not None and b'"blocking_chain":' in encoded
             del encoded
             raw_cpu+=thread_time()-cpu;raw_s+=perf_counter()-encoding
             # Only a source with a map can require deferred lookup. Collect from
             # the unabridged card, including chart annotations and both sides.
-            if has_maps:
+            if collect:
                 collecting=perf_counter();cpu=thread_time()
                 paths.collect_row(row)
+                collected_rows+=1
                 collect_cpu+=thread_time()-cpu;collect_s+=perf_counter()-collecting
                 if paths.wanted:summaries=None
             if summaries is not None:
                 projected=row
                 if paths is not None:
                     projecting=perf_counter();cpu=thread_time()
-                    projected=paths.project_for_summary(row)
+                    projected=paths.project_for_summary(row,blocking=blocking)
                     project_cpu+=thread_time()-cpu;project_s+=perf_counter()-projecting
                 summarizing=perf_counter();cpu=thread_time()
                 summaries.append(case_summary(projected))
@@ -323,12 +329,12 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     LOG.warning('stage=completed_frames_projection unit=%s rows=%d has_maps=%s '
                 'raw_encode_s=%.6f raw_encode_thread_cpu_s=%.6f '
                 'collect_s=%.6f collect_thread_cpu_s=%.6f project_s=%.6f project_thread_cpu_s=%.6f '
-                'summary_s=%.6f summary_thread_cpu_s=%.6f pack_s=%.6f pack_thread_cpu_s=%.6f',
+                'summary_s=%.6f summary_thread_cpu_s=%.6f pack_s=%.6f pack_thread_cpu_s=%.6f collected_rows=%d',
                 request['unit_identity'],len(order),has_maps,raw_s,raw_cpu,collect_s,collect_cpu,
-                project_s,project_cpu,summary_s,summary_cpu,header_encoded-packing,pack_cpu)
+                project_s,project_cpu,summary_s,summary_cpu,header_encoded-packing,pack_cpu,collected_rows)
     LOG.warning('stage=completed_frames_init unit=%s identity_s=%.6f connect_s=%.6f guard_check_s=%.6f '
                 'wal_s=%.6f synchronous_s=%.6f schema_commit_s=%.6f header_encode_s=%.6f header_chars=%d summary_bytes=%d',
-                request['unit_identity'],identity_done-started,connected-opening,pragma-connected,
+                request['unit_identity'],identity_s,connected-opening,pragma-connected,
                 wal_done-pragma,sync_done-wal_done,initialized-sync_done,header_encoded-encoding_header,len(data),len(compact or b''))
     LOG.warning('stage=completed_frames_io unit=%s rows=%d encoded_bytes=%d encode_s=%.6f '
                 'row_cancel_checks=%d row_cancel_check_s=%.6f batch_cancel_checks=%d batch_cancel_check_s=%.6f '
@@ -341,11 +347,11 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     return _reference(request,outcome,path,identity,digest)
 
 
-def committed_reference(run,request,*,identity=None,require_complete=False,encoded=None):
+def committed_reference(run,request,*,identity=None,require_complete=False):
     """Recover a finished publication, including reported-but-unfinished frames."""
     path=_read_path(run,request)
     if not Path(_native_path(path)).is_file():return None
-    identity=identity or _request_identity(request,encoded=encoded)
+    identity=identity or _request_identity(request)
     with closing(sqlite3.connect(_read_uri(path),uri=True)) as db:
         db.execute('BEGIN')
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='completed_unit'").fetchone():return None

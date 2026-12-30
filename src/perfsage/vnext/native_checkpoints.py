@@ -58,17 +58,47 @@ def _sources_identity(sources):
             'test_case_name', 'test_case_execution_id')
     return [{key: row[key] for key in keys if row.get(key) is not None} for row in sources]
 
-def _request_identity(request,*,encoded=None):
+def _request_identity(request,*,shared=None):
     # Attempts and task-owned staging locations do not redefine an observation.
     values={key: value for key, value in request.items()
             if key not in ('attempt', 'input_assets', 'continuation', 'budget_receipt', 'execution_slots',
                            'completed_frame_results', 'marker_learning_transport', 'frame_page_columns')}
     digest=hashlib.sha256()
-    # The same frozen policy is present in every unit. Use CPython's encoder
-    # for this metadata while source lists, scopes and plans stay streamed.
-    config=(request.get('manifest') or {}).get('config')
-    for chunk in utf8_chunks(values,_ENCODER,inline=config,encoded=encoded):digest.update(chunk)
+    if shared is None:
+        config=(request.get('manifest') or {}).get('config')
+        for chunk in utf8_chunks(values,_ENCODER,inline=config):digest.update(chunk)
+        return digest.hexdigest()
+    # Keep the exact compact JSON byte stream, including insertion order.
+    # A digest of digests would invalidate existing completed frame databases.
+    digest.update(b'{')
+    for index,(key,value) in enumerate(values.items()):
+        if index:digest.update(b',')
+        digest.update(_encode(key)+b':')
+        if key!='manifest':
+            digest.update(_encode(value))
+            continue
+        digest.update(b'{')
+        for position,(name,field) in enumerate(value.items()):
+            if position:digest.update(b',')
+            digest.update(_encode(name)+b':')
+            cached=shared.get(name)
+            digest.update(cached[1] if cached and cached[0] is field else _encode(field))
+        digest.update(b'}')
+    digest.update(b'}')
     return digest.hexdigest()
+
+
+def prepare_request_identities(jobs,check):
+    """Share frozen manifest bytes only for this pass, before workers start."""
+    first=jobs[0]['request']['manifest']
+    shared={}
+    for key,value in first.items():
+        if key not in ('sources','metrics') and isinstance(value,(dict,list,tuple)):
+            check()
+            shared[key]=(value,_encode(value))
+    for job in jobs:
+        check()
+        job['request_identity']=_request_identity(job['request'],shared=shared)
 
 def _save_outcome(root, request, outcome, guard, cancelled, *, prepared=None):
     expected=(request['unit_identity'], request['analysis_fingerprint'], request['attempt'])

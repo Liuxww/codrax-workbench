@@ -90,7 +90,7 @@ def prepare(path,*,frame_rows=None,verified_source_sha256=None):
     from .trace_display_names import pending_name_refs
     display_by_id={row['observation_id']:row for row in display_summaries}
     profile=_report_profile(metadata,display_summaries)
-    unmatched={row['target_observation_id']:row.get('reason') for row in
+    unmatched={row['target_observation_id']:row for row in
         ((metadata.get('comparison_contract') or {}).get('frame_matching') or {}).get('rows',[])
         if row.get('status')=='unmatched' and row.get('target_observation_id')}
     name_positions={}

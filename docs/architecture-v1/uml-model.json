@@ -250,7 +250,7 @@
         "Window/startup and derived receipts stream through existing native APIs; callbacks parse verified checkpoint bytes",
         "native admission minimum min(workers,4,ceil(source_count/4)); wait for compute slots before admission; spare granted in levels 2/3/4 within source/task budget; restore input order; no running-unit or tail resize",
         "native executor: release all compute slots at completed compute; flatten writer Future without compute-thread result wait; restore input-order references and preserve failure precedence",
-        "prepared_batches input_prepare(job) -> prepared metadata, separately bounded input_workers executor; prepare(job, slots, done, prepared) receives only completed inputs. Preparation futures never wait for compute grants; stop/drain/cancel/retire reuse the coordinator ownership boundary.",
+        "prepared_batches input_prepare(job) -> prepared metadata on the bounded input_workers executor. At compute admission prepared_savings(prepared) credits compressed snapshot savings. prepare(job, slots, done, prepared) returns remaining buffer bytes via done(). Disk residency ends at retirement.",
         "ordinary Trace windows: all detector modes; registered raw hints normalized once at source preparation and early admission; configured 200/500ms only, preserve null/startup/explicit Fence/planning boundaries",
         "serial frame-card projection reacquires maximum=1 outside disk writer; completed frame/checkpoint writes own zero compute slots; result residency and ordered callbacks remain bounded until durable consume"
       ]
@@ -623,7 +623,7 @@
       "kind": "adapter",
       "members": [
         "ConsumableInputs -> perfsage_execute_analysis_unit_consume_sources: release each private full text or SYS buffer by manifest index after its last read and SYS Reader destruction. The source count signals that all readers have joined, including both window passes. Keep quota until return. Ordinary buffers stay borrowed.",
-        "WorkingSetPrefetch -> ConsumableInputs -> WindowSourceIndex: BlockInput borrows a local file. Snapshot owns a WindowSnapshot containing private 256 KiB LZ4 or raw blocks. perfsage_execute_analysis_unit_read_snapshots accepts both and contiguous inputs in manifest order. The lease outlives its readers.",
+        "WorkingSetPrefetch -> ConsumableInputs -> WindowSourceIndex: BlockInput borrows a local file. Snapshot owns a WindowSnapshot containing private 256 KiB LZ4 or raw blocks. perfsage_snapshot_storage_bytes(const void*) -> size_t counts sealed storage including scratch. perfsage_execute_analysis_unit_read_snapshots accepts both and contiguous inputs in manifest order. The lease outlives its readers.",
         "TextBlockIndex reuses scheduler fields in selected spans and resolves strings from the original lines. SysWindowRun packs eligible wakeups and idle switches in two words. Other transitions retain full fields or original offsets.",
         "finding_projection::project_page_scheduler -> frame_card_records._page_ledger: private _scheduler_display columns preserve peer order and expand before page rendering. Full analysis and deferred tools keep original evidence until consumption.",
         "TextBlockIndex merges scheduler transitions and bounded sparse source lines in physical order. SYS merges cached page batches, discarding provisional facts and ordering the complete inventory on cross-batch regression.",
@@ -2580,7 +2580,7 @@
         "up to two reports/run; legacy 64MiB IO / turn-local 4MiB FTS5; sealed offline index queries use 2MiB SQLite cache and 2s statement budget; no Trace parse",
         "report_context bounded raw-text buffer; stable hash/ordinal source references; exact excerpt_id requery across turns",
         "generic further/deep MCP follow-ups retain prior report topic; explicit task/application corrections win; explicit citation syntax normalization preserves registered excerpt identity and strict unknown-number rejection",
-        "publication builds report-query.sqlite3 with shared ReportExcerpts and ResultReader; registered internal artifact, full hash verification before sealing file identities",
+        "Summary observer previews verify hashes without a query index. Final partial and completed reports build report-query.sqlite3 with ReportExcerpts and ResultReader. Online path filtering is cached on demand.",
         "read_report filters: vsync_id/application/observation_id/source_id/thread_id/side/half-open ns window/after; bounded typed observations plus original excerpts; no causal recomputation",
         "additive trace-vsync/1 capability, compatible legacy queries; explicit offline upgrade only; side-aware saved source identity, conflicting identities stay unknown",
         "saved-cause-impact/1: report_cause_index stores primary/native explanation identities and measured impacts with separate stable excerpts; SQLite global max selection, no frame-duration fallback or causal recomputation",
@@ -2701,7 +2701,7 @@
         "database_path(run, request): completed-frames/sha256(unit_identity).sqlite; unit writer gate spans save/close; task publication fence only commits header; final checkpoint outside task fence; legacy shared DB read only",
         "cancel/SQL failure: rollback current batch, retain committed batches; log transaction count and max publication lock wait/hold time",
         "load(tokens=all|partial|none): same row and header validation; only build completed-frame-token/1 for the requested consumption path",
-        "native_execution -> committed_reference(require_complete=True): match frozen request, header and ordered case_summary_v1 before prefetch. Skip raw sources for completed frames. Read partial tokens only for unfinished work.",
+        "native_execution -> prepare_request_identities -> load, save, reference and committed_reference. Share frozen manifest bytes within one pass. Match request, header and ordered case_summary_v1 before skipping raw sources.",
         "C++ validates exact source/range/rules and skips completed root analysis",
         "completed frame facts and compact projection only. No raw work facts, investigation state, group decisions or continuation",
         "codrax-completed-frames/1: one verified CAS object; no model/candidate sidecars",
@@ -2835,7 +2835,7 @@
         "lookahead: at most one unit per compute worker, initial free bytes accounted per device across aliases",
         "release_copy(job): retire consumed shared inputs after successful direct raw analysis and tools, before persistence, excluding deferred IO and recovery",
         "drain before unconsumed cleanup; successful committed working copies released; claimed failures retain recovery bytes",
-        "prepare_sources(staged_sources?, borrow_local?): validated copies or same-device read-only or leased raw sources. Before compute, buffer within budget or warm borrowed mapped inputs with one reusable 1 MiB block. Skip warm reads for isolated copies.",
+        "prepare_sources(staged_sources?, borrow_local?) supplies validated copies, same-device read-only files or leased raw sources. Buffer within budget or map on demand without a Python read pass.",
         "acquisition-only round-robin by first source mount; ordered tools/callbacks keep original acquisition order; caller jobs, source lists and final references keep their order"
       ]
     },
@@ -2909,7 +2909,7 @@
       "members": [
         "empty_jank_scope(layout, overview) excludes explicitly zero jank on all applicable sides from summary dispatch, progress, recovery and replay. Keep each platform in the report.",
         "run_platform_summaries -> AnalysisContext.summary_resources: concurrent Harmony and guest workers share SummaryResources, compute admission, source locks and endpoint capacity. Single-platform runs stay inline. Join before terminal publication or cancellation cleanup.",
-        "SummaryPublication.operation_progress: serialize snapshot merges, publish the first comparison and each supplemental dispatch per platform, count actual completions and persist one combined terminal report in original order",
+        "SummaryPublication keeps the first frame preview and per-platform dispatch milestones. Checkpoint progress every eight updates or after 120 seconds. Persist one combined terminal report in original order.",
         "SummaryPublication -> summary-input/1 -> AnalysisContext.resumed_summary: restore input, progress with completed platforms, or ready for terminal export. Bind CardRecords to native-unit-order and remove the snapshot after terminal publication.",
         "Direct final publication: CompletedReportSource.iter_records(on_card) -> CardRecords.publication_rows -> FrameReportScan.packed -> SavedFrameCards. Share up to 4 MiB of verified compressed rows by global position across platforms, reapply display and ledger projections. Misses use ResultReader.",
         "SummaryPublication -> PublishedCardRows -> write_frame_preview: sealed CardRecords or PreviewRows. FrameReportScan.refresh projects current links and metadata. Workbench revisions link verified frames. replace_frame_metadata exports standalone terminal output.",
@@ -3181,6 +3181,7 @@
     "FramewisePlan": {
       "kind": "adapter",
       "members": [
+        "investigate_group reuses a complete SummarySourceInputs lease from clip export through supply measurement and releases it before endpoint admission. preparation_seconds and per-attempt endpoint_wait_seconds separate preparation and queue time from command execution.",
         "FramewisePlan retains qualified_keys before the frame card display limit. Operation reports use baseline_issue_keys for novelty checks and preserve independent root populations and signed pair measurements.",
         "FramewiseCatalog shares source, case and execution indexes within one statistics pass. Each plan reads and hashes its own facts once and retains independent frame rows.",
         "Two-step version synthesis supplies a SHA-256 digest to execution accounting to include the raw header and all frame records in its input identity in one pass.",
@@ -3191,7 +3192,7 @@
         "version-goal/14 -> frame_investigation.decide -> native-summary-frame-scan-request/1 frame_depth -> unit_frame_depth. Confirmed pairs -> native-operation-evidence-comparison-request/1 frame_depth_pairs -> frame-depth-comparisons/1. Pass the same-thread depth_anchor without extending the measurement. Project unmarked_by_anchor, call_wall_by_anchor, wait_context.wake_chain, trace_io and thread_io_caller as observations. Bind IPC within the same trace only. Review scope frame_decision. Merge independent exploration and diagnostic by selected frame or confirmed pair. Persist frame-decisions/2 and project depth_measurements for operation summaries and offline reports",
         "Dispatch only selected single frames and confirmed pairs within their frame bounds. Restore by input, decision and interval identity. Assess bound causes separately from measured pair deltas",
         "SummaryPublication shares FrameBudget for medium single-version CLI rate-limit retries only. No time policy change. Default initial dispatch selects local recurring native seeds or one candidate per operation, keeps counterexamples and restores validated results. not_investigated never supplies evidence. Explicit resume admits missing candidates.",
-        "InquiryLog -> invoke_report -> FrameBudget -> summary-progress.frame_progress -> task_progress and job list. Three consecutive renderer rate-limit notices stop new requests and keep prior results.",
+        "InquiryLog -> invoke_report -> FrameBudget -> summary-progress.frame_progress -> task_progress and job list. Before the frame budget stops new requests, three consecutive initial rate limits may trigger FramewisePlan.reserve_idle via endpoint_pool_slot(blocking=False, deep=True, idle_only=True). Keep the same input and deadline for the second attempt. A final_answer_request_exceeds_capacity receipt ends automatic retries and preserves evidence.",
         "Medium single version only: defer eligible path members until a verified phase receipt, release independent requests on failed binding and keep native_group_check distinct from Agent evidence",
         "version-goal/7 single questions_for -> focus_questions.origin -> trace_frame_analysis. Only absent questions or a sole single_default allow group checks. User, derived, follow-up and legacy nonempty scopes retain independent investigation on resume.",
         "Supported same-window single-thread functions without a joint audit -> observation-specific function_candidates for independent measurement only. Bound paired_frame examples in the current operation revision can partially answer timing goals without increasing comparable stage coverage.",

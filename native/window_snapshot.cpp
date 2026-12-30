@@ -64,6 +64,12 @@ PERFSAGE_KERNEL void* perfsage_snapshot_create() noexcept {
 PERFSAGE_KERNEL void perfsage_snapshot_free(void* pointer) noexcept {
     delete static_cast<WindowSnapshot*>(pointer);
 }
+PERFSAGE_KERNEL std::size_t perfsage_snapshot_storage_bytes(const void* pointer) noexcept {
+    const auto& snapshot=*static_cast<const WindowSnapshot*>(pointer);
+    auto bytes=sizeof(snapshot)+snapshot.scratch.capacity()+snapshot.chunks.capacity()*sizeof(std::string);
+    for(const auto& chunk:snapshot.chunks)bytes+=chunk.capacity()+1;
+    return bytes;
+}
 PERFSAGE_KERNEL int perfsage_snapshot_append(void* pointer,const char* data,std::size_t count) noexcept {
     auto* snapshot=static_cast<WindowSnapshot*>(pointer);
     if(!snapshot||!data||!count||snapshot->size%WindowSnapshot::step)return 2;

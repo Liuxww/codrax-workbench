@@ -174,30 +174,6 @@ def release_sources(run, working, lifecycle):
     working['released']=True
 
 
-def warm_mapped_inputs(assets, *, max_trace_bytes, cancelled):
-    """Read cold file pages in the preparation pool without retaining Trace bytes."""
-    from os import fstat
-    from perfsage.stage_cache_vnext import _native_path
-
-    block=memoryview(bytearray(1024*1024))
-    warmed=set()
-    for asset in assets:
-        if asset.get('status') not in ('observed','discovered') or asset['path'] in warmed:continue
-        _check(cancelled)
-        try:
-            with open(_native_path(asset['path']), 'rb', buffering=0) as stream:
-                remaining=fstat(stream.fileno()).st_size
-                if not 0<remaining<=max_trace_bytes:continue
-                while remaining:
-                    length=stream.readinto(block[:remaining])
-                    if not length:raise OSError('short mapped Trace read')
-                    remaining-=length
-                    _check(cancelled)
-                warmed.add(asset['path'])
-        except OSError as error:
-            asset.update(status='failed',error=str(error),snapshot_validation='copy_failed_or_changed')
-
-
 def read_window_inputs(sources, assets, *, reservation, max_trace_bytes, cancelled, shared_open=None,
                        stream_lease=None):
     """Prepare private inputs in manifest order, pinning open files for block reads."""

@@ -1010,10 +1010,10 @@ def probe_service_scenarios(scratch,config,raw,run,agent_calls=None):
                 targets=[row for row in analysis['findings'] if row['side']=='target']
                 assert {row['frame_card']['test_scene_name'] for row in targets}=={'music','scroll'}
                 # Each operation reads both sides for point pairing and again for
-                # investigation. Only the target is measured in the selected interval.
+                # investigation. The supply query reuses the investigation lease.
                 startup_downloads=sum(len({item['source_id'] for item in row['operation_evidence'].get(
                     'startup_frame_evidence',())}) for row in operation_rows)
-                summary_downloads=startup_downloads+2*count+len(intervals)
+                summary_downloads=startup_downloads+2*count
                 downloads=sum(row['action']=='download' for row in calls)-before
                 assert downloads==count+summary_downloads,dict(downloads=downloads,
                     native_downloads=count,startup_downloads=startup_downloads,summary_downloads=summary_downloads)

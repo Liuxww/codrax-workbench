@@ -57,7 +57,7 @@ def recover_committed(root,jobs,sources,*,reason,load_reference=None):
     from .native_checkpoints import _saved
     references=[];covered=set()
     for job in jobs:
-        reference=(load_reference(root,job['request']) if load_reference is not None else
+        reference=(load_reference(root,job['request'],identity=job.get('request_identity')) if load_reference is not None else
                    _saved(root,job['request'],resume=True))
         if reference:
             references.append(reference)

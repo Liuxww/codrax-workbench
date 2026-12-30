@@ -154,6 +154,9 @@ def test_display_milliseconds_do_not_satisfy_scheduler_measurements(raw):
 
 @pytest.mark.parametrize('paired,legacy,report', [(False, False, True), (True, False, True), (True, True, True), (True, False, False)])
 def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired, legacy, report):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from perfsage import native_unit
     from test_summary_trace_intervals import groups, owner, stub_codrax
 
     plan = owner(tmp_path, paired=paired, count=1)
@@ -180,7 +183,18 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
     monkeypatch.setattr('perfsage.native_unit.execute', lambda query, **kw: dict(
         clip_frequency_caps=dict(at_ns=query['workbench_clip_start_ns'], policies=[])))
     calls = []
+    borrows=[]
+    held=[]
+    @contextmanager
+    def borrow(ids,check):
+        assert not held
+        borrows.append(tuple(ids))
+        held.extend(ids)
+        try:yield plan.sources
+        finally:held.clear()
+    plan.source_inputs=SimpleNamespace(borrow=borrow,execute=native_unit.execute)
     def invoke(endpoint, directory, packet, timeout, cancelled, *, argument_builder, **options):
+        assert not held
         args = argument_builder(endpoint, packet, directory/'report.html', directory/'report.md', directory/'request.json')
         calls.append(args)
         if legacy and len(calls) == 1:
@@ -224,6 +238,9 @@ def test_framewise_dispatches_one_structured_input(tmp_path, monkeypatch, paired
         plan.rows['f0']['comparison'].update(matched=False, reference_only=True)
         selected[0].update(frame_ids=['f0'], confirmed_pair=False)
     result = plan.investigate_group(selected[0], None, lambda: False)
+    assert borrows==[('s','b') if paired else ('s',)] and not held
+    assert result['preparation_seconds']>=0
+    assert all(a['endpoint_wait_seconds']>=0 for a in result['attempts'])
     if not report:
         assert result['status'] == 'failed' and len(calls) == 2
         assert result['investigation_json']['status'] == 'unavailable'

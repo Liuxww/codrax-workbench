@@ -45,6 +45,33 @@ def test_committed_batches_bypass_source_and_card_reads(tmp_path,monkeypatch,pla
     assert completed_frames.committed_reference(tmp_path,request,require_complete=True) is None
 
 
+def test_identities_share_only_frozen_fields_and_keep_existing_database_keys(tmp_path,monkeypatch):
+    from perfsage.vnext import native_checkpoints as checkpoints
+    history={'中🙂':[{'ratio':-0.0,'events':[None,True,1.3]}]*2000}
+    jobs=[]
+    for i in range(4):
+        request,out=sample(tmp_path)
+        request.update(attempt=str(i),execution_slots=i,frame_fact_window_ms=200,rows=[i])
+        request['manifest'].update(frame_marker_history=history if i<3 else {'other':1},
+            metrics=[{'id':i}],local_scopes=[{'case':i}])
+        jobs.append(dict(request=request))
+    expected=[checkpoints._request_identity(job['request']) for job in jobs]
+    calls=[];encode=checkpoints._encode
+    def counted(value):
+        if value is history:calls.append(1)
+        return encode(value)
+    monkeypatch.setattr(checkpoints,'_encode',counted)
+    checkpoints.prepare_request_identities(jobs,lambda:None)
+    assert calls==[1] and [j['request_identity'] for j in jobs]==expected
+    monkeypatch.setattr(completed_frames,'_request_identity',forbidden)
+    for job in jobs:
+        request=job['request'];identity=job['request_identity']
+        ref=completed_frames.save(tmp_path,request,out,nullcontext,lambda:False,identity)
+        restored,_=completed_frames.load(tmp_path,request,identity=identity,tokens='none')
+        assert completed_frames.reference(tmp_path,request,restored,identity=identity)==ref
+        assert completed_frames.committed_reference(tmp_path,request,identity=identity,require_complete=True)==ref
+
+
 def test_unfinished_frame_is_not_a_complete_batch(tmp_path):
     request,out=sample(tmp_path)
     out['analysis']['findings'][1]['frame_result_complete']=False
