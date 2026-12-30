@@ -1587,6 +1587,15 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 if(progress) {
                     row[j].components["operation_progress_residual_us"]=*progress;
                     row[j].components["position_outside_window"]=*progress>std::max(100000.,2.*sigma)?1.:0.;
+                    // Unpaired events can locate a reference, never a segment or
+                    // a confirmed event. Compare offsets on the same side only.
+                    const auto* left=get(a[i].frame,"_unpaired_event");
+                    const auto* right=get(b[j].frame,"_unpaired_event");
+                    if(left&&right&&*progress<=key_event_tolerance_us&&str(*left,"kind")==str(*right,"kind")) {
+                        const double x=value(*left,"offset_us"),y=value(*right,"offset_us");
+                        if((x<0.)==(y<0.)&&std::abs(x-y)<=event_jitter_us)
+                            row[j].components["event_type_residual_us"]=std::abs(x-y);
+                    }
                 }
                 continue;
             }
@@ -1787,41 +1796,42 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                     continue;
                 }
             }
-            if(v.score<weak_frame_similarity) {
+            const double tx=length(x),by=length(y);
+            const double ratio=std::min(tx,by)>0.?std::min(tx,by)/std::max(tx,by):0.;
+            if(ratio>0.)v.components["duration_similarity"]=ratio;
+            // Duration cannot veto a located callback. For extreme differences
+            // require a position just as for weak work, even for repeated paint.
+            const bool needs_position=ratio>0.&&ratio<.025&&int_at(x,"_detection_state")==1;
+            if(v.score<weak_frame_similarity||needs_position) {
                 const auto point=v.components.find("position");
                 bool located=point!=v.components.end()&&point->second>=strong_frame_similarity&&
                     v.components.count("preceding_call_support");
-                if(event!=v.components.end())located=v.components.at("position_outside_window")==0.;
+                if(event!=v.components.end())located=event->second<=key_event_tolerance_us&&
+                    (v.score>=weak_frame_similarity||v.components.at("position_outside_window")==0.);
                 else if(progress!=v.components.end())located=progress->second<=key_event_tolerance_us;
+                if(!nearby&&!located&&needs_position) {
+                    const auto phase=drawing_progress(x,y);
+                    located=phase&&phase->span*std::abs(phase->target-phase->baseline)<=event_jitter_us;
+                }
                 if(!nearby&&!located) {
                     v.valid=false;
                     continue;
                 }
                 if(nearby)v.components["position_outside_window"]=0.;
-                v.components["weak_position_reference"]=1.;
-            }
-            const double tx=length(x),by=length(y);
-            if(std::min(tx,by)>0.) {
-                const double ratio=std::min(tx,by)/std::max(tx,by);
-                if(ratio<.025&&int_at(x,"_detection_state")==1) {
-                    const auto phase=drawing_progress(x,y);
-                    const bool aligned_draw=phase&&phase->span*std::abs(phase->target-phase->baseline)<=event_jitter_us;
-                    const bool aligned_event=event!=v.components.end()&&(nearby||event->second<=key_event_tolerance_us)&&
-                        (v.event_adjacent()||v.components.at("selection_tier")>=2.||has_paired_semantic_bracket(i,j));
-                    if(v.score<strong_frame_similarity||(!aligned_event&&!aligned_draw)) {
-                        v.valid=false;
-                        continue;
-                    }
-                }
-                v.components["duration_similarity"]=ratio;
+                if(v.score<weak_frame_similarity)v.components["weak_position_reference"]=1.;
             }
             reached=6;
         }
         double best_score=0.;
-        for(const auto& v:row)if(v.valid)best_score=std::max(best_score,v.score);
-        if(aligned_operation&&best_score<weak_frame_similarity) {
-            // A tiny nonzero overlap does not establish callback identity.
-            for(const auto* locator:{"local_position_residual_us","reference_position_residual_us","operation_progress_residual_us"}) {
+        bool typed_position=false;
+        for(const auto& v:row)if(v.valid) {
+            best_score=std::max(best_score,v.score);
+            typed_position|=v.components.count("event_type_residual_us")!=0;
+        }
+        if(aligned_operation&&(best_score<weak_frame_similarity||typed_position)) {
+            // Resolve equal same-kind offsets by operation progress in the
+            // assignment, without treating a local event as a paired anchor.
+            for(const auto* locator:{"local_position_residual_us","reference_position_residual_us","event_type_residual_us","operation_progress_residual_us"}) {
                 std::optional<double> nearest;
                 for(const auto& v:row)if(v.valid)if(const auto it=v.components.find(locator);it!=v.components.end())
                     nearest=nearest?std::min(*nearest,it->second):it->second;
@@ -1831,7 +1841,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 break;
             }
         }
-        if(aligned_operation&&event_priority&&best_score>=weak_frame_similarity) {
+        if(aligned_operation&&event_priority&&best_score>=weak_frame_similarity&&!typed_position) {
             // Compare within the leading compatible scene/window preference.
             // A confirmed event or bracket keeps the existing behavior ranking.
             const Similarity* leader=nullptr;
@@ -2315,11 +2325,16 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             }),explanation.end());
             if(v.components.count("weak_position_reference")||v.components.count("reference_near_behavior_candidates"))
                 explanation.emplace_back("行为证据弱或候选得分接近，按可核对的位置和帧长选择");
-            else explanation.emplace_back("场景兼容时依次优先基线丢帧、有雷达的正常帧、普通帧，同档比较行为相似度（非准确率）");
+            else explanation.emplace_back("场景兼容时依次优先基线丢帧、有雷达的正常帧、长帧、普通帧，同档比较行为相似度（非准确率）");
             if(aligned_operation) {
                 for(const auto& item:{std::make_pair("target_event_position",get(a[i].frame,"_operation_event_position")),
                                       std::make_pair("baseline_event_position",get(b[j].frame,"_operation_event_position"))})
                     match["selection_evidence"][item.first]=copy(item.second);
+                if(const auto it=v.components.find("event_type_residual_us");it!=v.components.end()) {
+                    match["selection_evidence"]["position_reference"]=O{
+                        {"basis","event_type_and_progress"},{"kind",str(*get(a[i].frame,"_unpaired_event"),"kind")},
+                        {"residual_us",it->second},{"operation_progress_residual_us",v.components.at("operation_progress_residual_us")}};
+                }
             }
             if(const auto stage=drawing_progress(a[i].frame,b[j].frame))
                 match["selection_evidence"]["drawing_progress"]=O{{"target",stage->target},{"baseline",stage->baseline}};
@@ -2395,6 +2410,7 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
                 if(rival&&local_score>*rival+near_behavior_margin)weak_ordinal=false;
             }
             const bool eligible=!weak_ordinal&&!v.components.count("ordinal_reference")&&!v.components.count("weak_position_reference")&&
+                !v.components.count("event_type_residual_us")&&
                 !episode_reference&&!svd_reference&&!competition_reference&&!trajectory_reference&&
                 !located_ambiguity&&!truthy(get(a[i].frame,"_reference_only_population"))&&
                 v.components.at("scene_conflict")==0.&&!anchor_ambiguous&&
@@ -2464,7 +2480,8 @@ static V match_frame_population_impl(const A& target,const A& baseline,const V& 
             if(!confirmed) {
                 match["quality"]="low";
                 if(v.components.count("reference_location_only"))match["match_basis"]="same_operation_position";
-                match["reason_summary"]=v.components.count("ordinal_reference")?"紧邻同一对齐事件，但两侧丢帧窗口无共同点位":
+                match["reason_summary"]=v.components.count("event_type_residual_us")?"事件标识不同，按同类事件的相对时间和操作进度选取参考帧":
+                    v.components.count("ordinal_reference")?"紧邻同一对齐事件，但两侧丢帧窗口无共同点位":
                     located_ambiguity?"多个候选的行为接近，按时间或进度选择基线帧":
                     trajectory_reference?"同位置附近的连续点位变化更相似":
                     competition_reference?"相对于同一操作的其他目标帧更接近":
@@ -2812,6 +2829,11 @@ void apply_operation_events(A& rows,const std::vector<OperationEvent>& events) {
         // Count every trusted pair, including events outside either callback
         // extent. Drawing cuts below deliberately use a narrower set.
         row["_event_segment"]=segment;
+        const OperationEvent* nearest=upcoming==events.end()?nullptr:&*upcoming;
+        if(upcoming!=events.begin()&&(!nearest||stamp-std::prev(upcoming)->stamp<=nearest->stamp-stamp))
+            nearest=&*std::prev(upcoming);
+        if(nearest&&nearest->pair<0&&!nearest->timing_gap&&std::abs(stamp-nearest->stamp)<=key_event_window_us)
+            row["_unpaired_event"]=O{{"kind",nearest->kind},{"offset_us",stamp-nearest->stamp}};
         const bool trusted_bounds=!get(row,"_matching_operation_bounds_trusted")||truthy(get(row,"_matching_operation_bounds_trusted"));
         O position;
         const auto next=std::upper_bound(paired.begin(),paired.end(),stamp,[](double t,const auto* event){return t<event->stamp;});
@@ -7267,7 +7289,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
         {"compatible_thread_sequence_unavailable",peer_name+"同次操作中没有兼容的线程序列"},
         {"no_comparable_drawing",peer_name+"绘制区间均与"+own_name+"行为不符"},
         {"drawing_region_mismatch",peer_name+"可比帧均位于绘制间断的另一侧"},
-        {"event_position_mismatch","同一事件区间内没有满足位置、采集覆盖和帧长约束的可用"+peer_name+"帧"},
+        {"event_position_mismatch","同一事件区间内没有满足位置和采集覆盖要求的可用"+peer_name+"帧"},
         {"event_segment_mismatch",peer_name+"可比帧均不在"+own_name+"帧对应的关键事件区间内"},
         {"baseline_state_unavailable","对应阶段内的"+peer_name+"帧检测状态均不可用"},
         {"baseline_candidates_occupied",reverse?"目标丢帧已参与统一配对，且没有可分配的目标正常帧":"符合条件的基线帧已全部分配给其他目标帧，不能重复使用"},

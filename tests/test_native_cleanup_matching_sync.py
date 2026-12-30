@@ -494,11 +494,8 @@ def test_continuous_short_phase_and_local_conflict(tmp_path,platform,valley,norm
     assert [s[2] for s in doc['drawing_stages'][0]['target']]==[1,-1,1]
     assert match_for(result,105)[2]
     if valley:
-        if normal_duration==.001:
-            # Identical cadence alone cannot support a 65:1 duration gap.
-            assert ref is None and row['sub_reason']=='event_position_mismatch'
-            return
-        assert ref and 320<=ref['frame_identity']<350
+        assert ref and ref['frame_identity']==334
+        assert row['status']=='baseline_normal'
         return
     assert ref is None and not row.get('preanalysis_candidates')
     assert row['route_reason']=='operation_behavior_mismatch'

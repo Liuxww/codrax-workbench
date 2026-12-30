@@ -5,7 +5,7 @@ import pytest
 
 from test_frame_matching_capture_overlap import _project_operation, _source, _trace
 from test_frame_matching_local_tolerance import lane
-from test_native_cleanup_matching_sync import execute, match_for
+from test_native_cleanup_matching_sync import execute, frame, match_for
 from test_native_frame_matching_m02 import actual_m02_candidate, isolated_marker_history
 
 
@@ -78,18 +78,64 @@ def test_distant_single_event_does_not_extend_weak_search_by_seconds(tmp_path, l
 
 
 @pytest.mark.parametrize('anchored', [False, True])
-def test_extreme_duration_gap_needs_strong_calibration(tmp_path, lane, anchored):
+@pytest.mark.parametrize('shared', [False, True])
+def test_aligned_short_normal_is_available_even_without_shared_work(tmp_path, lane, anchored, shared):
     platform, callback, resume, _ = lane
     calls = [(100, resume, 1.49, 1.491)] if anchored else []
-    result = execute(tmp_path, [callback(41, 1.5, .55)], [callback(91, 1.5, .006)],
+    baseline = callback(91, 1.5, .006) if shared else callback(91, 1.5, .006, ('Other',))
+    result = execute(tmp_path, [callback(41, 1.5, .55)], [baseline],
                      target_calls=calls, baseline_calls=calls, selected_platform=platform,
                      application_name='com.example.app')
-    _, _, ref = match_for(result, 41)
-    assert bool(ref) == anchored
+    _, row, ref = match_for(result, 41)
+    assert ref['frame_identity'] == 91 and row['status'] == 'baseline_normal'
+    assert row['similarity_components']['duration_similarity'] == pytest.approx(.006 / .55)
+    if not shared:
+        assert row['quality'] == 'low'
+
+
+def test_no_short_callback_at_mapped_position(tmp_path, lane):
+    platform, callback, _, _ = lane
+    result = execute(tmp_path, [callback(41, 1.5, .55)], [callback(91, 2.5, .006)],
+                     selected_platform=platform)
+    _, row, ref = match_for(result, 41)
+    assert ref is None and row['sub_reason'] == 'event_position_mismatch'
+
+
+@pytest.mark.parametrize('platform', ['aosp', 'guest'])
+def test_different_navigation_keys_use_relative_position_and_progress(tmp_path, platform):
+    # First baseline callback is at the same operation offset, but before
+    # navigation. Only the second is 30 ms after the local navigation event.
+    result = execute(tmp_path, [frame(41, 1.5, .08, ('Target',))],
+                     [frame(90, 1.5, .006, ('Other',)), frame(91, 1.58, .006, ('Other',))],
+                     target_calls=[(100, 'MSG_WINDOW_FOCUS_CHANGED', 1.47, 1.471)],
+                     baseline_calls=[(100, 'MSG_DISPATCH_APP_VISIBILITY', 1.55, 1.551)],
+                     selected_platform=platform, application_name='com.example.app')
+    _, row, ref = match_for(result, 41)
+    assert ref['frame_identity'] == 91
+    assert row['quality'] == 'low' and row['match_basis'] == 'same_operation_position'
+    assert row['similarity_components']['event_type_residual_us'] == pytest.approx(0)
+    assert row['similarity_components']['operation_progress_residual_us'] == pytest.approx(80000)
+    assert row['selection_tier'] != 'key_event_first_frame'
+    assert row['selection_evidence']['position_reference'] == {
+        'basis': 'event_type_and_progress', 'kind': 'navigation', 'residual_us': pytest.approx(0),
+        'operation_progress_residual_us': pytest.approx(80000)}
+
+
+@pytest.mark.parametrize('duration, priority', [(.012, 'long_ordinary'), (.08, 'jank')])
+def test_short_normal_remains_an_alternative_to_a_prioritized_callback(tmp_path, lane, duration, priority):
+    platform, callback, resume, _ = lane
+    calls = [(100, resume, 1.45, 1.451)]
+    result = execute(tmp_path, [callback(41, 1.5, .55)],
+                     [callback(90, 1.5, .001), callback(91, 1.53, duration)],
+                     target_calls=calls, baseline_calls=calls, selected_platform=platform,
+                     application_name='com.example.app')
+    _, row, ref = match_for(result, 41)
+    assert ref['frame_identity'] == 91 and row['baseline_priority'] == priority
+    assert [c['frame_id'] for c in row['preanalysis_candidates']] == [91, 90]
 
 
 @pytest.mark.parametrize('position', [12, 26])
-def test_extreme_duration_requires_local_drawing_progress(tmp_path, lane, position):
+def test_matching_work_cannot_override_both_position_clocks(tmp_path, lane, position):
     platform, callback, _, _ = lane
 
     def sequence(first, index, duration):
@@ -105,7 +151,32 @@ def test_extreme_duration_requires_local_drawing_progress(tmp_path, lane, positi
         assert row['selection_evidence']['drawing_progress']['target'] == pytest.approx(12 / 34)
     else:
         assert 226 not in {c['frame_id'] for c in row.get('preanalysis_candidates', [])}
-        assert ref is None or abs(ref['start_ns'] - 2_200_000_000) <= 250_000_000
+        assert ref['frame_identity'] == 212
+
+
+def test_extra_event_does_not_shift_corresponding_short_callback(tmp_path, lane):
+    platform, callback, resume, _ = lane
+    calls = [(100, resume, 1.47, 1.471)]
+    result = execute(tmp_path, [callback(41, 1.5, .55)],
+                     [callback(90, 1.0, .006), callback(91, 1.5, .006)],
+                     target_calls=calls, baseline_calls=[(100, resume, .97, .971), *calls],
+                     selected_platform=platform, application_name='com.example.app')
+    _, row, ref = match_for(result, 41)
+    assert ref['frame_identity'] == 91
+    assert row['similarity_components']['reference_position_residual_us'] == pytest.approx(0)
+
+
+@pytest.mark.parametrize('other, stamp', [
+    ('ActivityPause', 1.55), ('MSG_DISPATCH_APP_VISIBILITY', 2.47)])
+def test_type_or_operation_progress_disagreement_cannot_promote_callback(tmp_path, other, stamp):
+    result = execute(tmp_path, [frame(41, 1.5, .08, ('Target',))],
+                     [frame(90, 1.5, .006, ('Other',)), frame(91, stamp + .03, .006, ('Other',))],
+                     target_calls=[(100, 'MSG_WINDOW_FOCUS_CHANGED', 1.47, 1.471)],
+                     baseline_calls=[(100, other, stamp, stamp + .001)],
+                     selected_platform='aosp', application_name='com.example.app')
+    _, row, ref = match_for(result, 41)
+    assert ref['frame_identity'] == 90
+    assert 'event_type_residual_us' not in row['similarity_components']
 
 
 @pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])

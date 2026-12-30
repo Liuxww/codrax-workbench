@@ -375,15 +375,11 @@ def test_system_window_does_not_borrow_app_bind_first_frame(tmp_path):
 
 
 @pytest.mark.parametrize('duration', [.001, .005])
-def test_window_phase_conflict_needs_comparable_duration(tmp_path, duration):
+def test_window_phase_conflict_keeps_aligned_short_reference_low_quality(tmp_path, duration):
     result = execute(tmp_path,
         [frame(41, 1.25, .08, ('VRI[lite]-relayoutWindow#first=true',))],
         [frame(901, 1.25, duration, ('draw-VRI[lite]',))])
     matching, row, reference = match_for(result, 41)
-    if duration == .001:
-        assert reference is None and matching['counts']['unmatched'] == 1
-        assert row['sub_reason'] == 'event_position_mismatch'
-        return
     assert matching['counts']['unmatched'] == 0
     assert reference['frame_identity'] == 901
     assert row['correspondence_use'] == 'matched'

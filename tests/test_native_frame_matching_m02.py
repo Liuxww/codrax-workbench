@@ -222,7 +222,10 @@ def test_main_thread_near_candidates_lower_quality_without_adding_pairs(tmp_path
     assert document['counts']['baseline_normal'] == 1
     assert row['quality'] == 'low' and row['ambiguous'] is True
     assert row['near_candidate_count'] == 2
-    assert [c['frame_id'] for c in row['preanalysis_candidates']] == [901]
+    # The 1 ms control is 10 ms from the mapped position. It is available
+    # for inspection without replacing the selected 10 ms callback.
+    assert [c['frame_id'] for c in row['preanalysis_candidates']] == [901, 800]
+    assert document['baseline_references'][0]['frame_identity'] == 901
     assert row['equivalent_baseline_frame_keys'] == []
     assert len(row['near_candidate_frame_keys']) == 2
     assert row['near_candidates_omitted'] == 0 and row['near_candidates_truncated'] is False
@@ -237,8 +240,7 @@ def test_alternative_lists_are_bounded_and_omissions_are_explicit(tmp_path):
     from perfsage.vnext.summary_framewise import FramewisePlan
     from perfsage.vnext.version_summary import _frame
 
-    # A 1 ms control would be outside the duration limit for this 80 ms target.
-    populations = operation_candidates(9, control_duration=.003)
+    populations = operation_candidates(9)
     _, _, document = run_raw(tmp_path, populations, operations=True)
     row, = document['rows']
     assert row['status'] == 'baseline_normal' and document['counts']['baseline_normal'] == 1
