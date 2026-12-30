@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from .artifact_reads import file_stamp, record_stamp, verified_file
 from .contracts import WorkbenchError, request_digest
 from .job_names import artifact_name
+from .online_view import full_report
 from .storage import identity, encode
 from .result_artifact_names import RESULT_NAMES,INTERNAL_NAMES,FRAME_EXPLANATIONS
 from .report_snapshots import create_revision,pin,read_guard
@@ -569,7 +570,8 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
         path,report_stamp=verified_file(store,row,db=db)
         download=None
         if operation=='download' and row['media_type']!='application/json':
-            download=FileResponse(path,media_type=row['media_type'],filename=filename)
+            download=(full_report(path,filename=filename) if row['media_type']=='text/html'
+                      else FileResponse(path,media_type=row['media_type'],filename=filename))
             if not source_row:return download
         from .trace_links import needs_obs_query_refresh,report_projection
         link_inputs=[]
@@ -605,7 +607,7 @@ def artifact_response(store,row,operation,load_id=None,*,viewer=None):
         if compact:
             from .online_view import online_view
             return online_view(store,report,viewer,ONLINE_REPORT_HEADERS,scope=scope)
-        return FileResponse(report,media_type='text/html',headers=ONLINE_REPORT_HEADERS)
+        return full_report(report,headers=ONLINE_REPORT_HEADERS)
 
     if previous is not None:
         return serve_report(previous)

@@ -113,6 +113,7 @@ async function checkReportPlatform() {
   const guestReportUrl=new URL(reportFrame.src,'http://testserver');
   assert.equal(guestReportUrl.pathname,firstReportUrl.pathname);
   assert.equal(guestReportUrl.searchParams.get('app_platform'),'guest');
+  assert.equal(guestReportUrl.searchParams.get('payload'),'stream');
   assert.notEqual(guestReportUrl.searchParams.get('load_id'),switchPlatform.load_id);
   assert.equal(guestReportUrl.hash,'#frame');
   const part={type:'perfsage.report-part',key:'codrax-frame-evidence-12',token:'a'.repeat(64),
@@ -135,6 +136,15 @@ async function checkReportPlatform() {
   assert.equal(partUrl.searchParams.get('view'),part.token);
   assert.equal(reply.body,'{"id":12}');
   assert.equal(reply.type,'perfsage.report-part-result');
+  const stream={};
+  viewer.fetch=async url=>{
+    partUrl=new URL(url,'http://testserver');
+    return {ok:true,headers:{get:()=> 'platform'},body:stream};
+  };
+  await receiveReportMessage({...part,key:'platform-payload'});
+  assert.equal(partUrl.searchParams.get('payload'),'stream');
+  assert.equal(partUrl.searchParams.get('app_platform'),'guest');
+  assert.equal(reply.stream,stream);
   for(const [status,message] of [[401,'登录'],[403,'无权'],[404,'找不到'],[409,'报告版本已变化'],[503,'HTTP 503']]){
     viewer.fetch=async()=>({ok:false,status,headers:{get:()=>null}});
     await receiveReportMessage(part);

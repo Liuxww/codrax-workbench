@@ -155,6 +155,53 @@ def test_mixed_platform_ids_are_local(tmp_path):
             read(view=token(html),part=ref,extra=name,bundle='1')
 
 
+def test_legacy_large_platform_reader_in_download_and_compact_view(tmp_path,monkeypatch):
+    from perfsage.workbench import online_view as module
+    path = tmp_path/'saved.html'
+    keys = ['harmony','guest','unassigned']
+    current = b''.join(render(k,dict(key=k,keys=keys,first=i==0,last=i==2))
+                       for i,k in enumerate(keys))
+    reader = (ReportRenderer().static_dir/'platform_payload.js').read_text('utf8').encode()
+    assert current.count(reader) == 1
+    old = current.replace(reader,module.LEGACY_READER)
+    path.write_bytes(old)
+    assert isinstance(module.full_report(path),FileResponse)
+    monkeypatch.setattr(module,'PACK_BLOCK',8192)
+    download = module.full_report(path,filename='download.html')
+    assert 'download.html' in download.headers['content-disposition']
+    assert 'accept-ranges' not in download.headers
+    packed = body(download)
+    assert module.PAYLOAD not in packed
+    blocks = re.findall(rb'<template data-platform-payload>(.*?)</template>',packed,re.S)
+    assert len(blocks)==len(keys)
+    payloads = re.findall(re.escape(module.PAYLOAD)+rb'(.*?)</script>',old,re.S)
+    for block,expected in zip(blocks,payloads):
+        chunks = re.findall(rb'<script type="application/gzip">(.*?)</script>',block)
+        assert len(chunks)>1
+        assert b''.join(gzip.decompress(base64.b64decode(c)) for c in chunks)==expected
+    store = Store(tmp_path)
+    for key in keys:
+        def read(**params):
+            return online_view(store,path,request(app_platform=key,payload='stream',**params),artifacts.ONLINE_REPORT_HEADERS)
+        compact = body(read())
+        assert compact.count(b'function createChunkParser(') == 1
+        assert compact.count(b'<template data-platform-report=') == 1
+        assert module.LEGACY_READER not in compact
+        assert module.PAYLOAD not in compact and b'"frame_key":' not in compact
+        payload = read(view=token(compact),part='platform-payload')
+        assert payload.headers['x-report-part']=='platform'
+        assert payload.headers['content-encoding']=='gzip'
+        assert body(payload)==payloads[keys.index(key)]
+        with pytest.raises(WorkbenchError,match='artifact_changed'):
+            read(view='stale',part='platform-payload')
+        assert json.loads(body(read(view=token(compact),part='codrax-frame-evidence-0')))['label']==key+'0'
+    assert path.read_bytes() == old
+    path.write_bytes(current)
+    assert body(module.full_report(path))==packed
+    path.write_bytes(render('single'))
+    assert isinstance(module.full_report(path),FileResponse)
+
+
 def platform_report(tmp_path,counts,*,has_baseline=True,complete=True,kind='jank'):
     platforms={}
     for key,(target,baseline) in counts.items():

@@ -61,7 +61,7 @@ const platformSections = [...document.querySelectorAll('template[data-platform-r
 const reportParams = new URLSearchParams(location.search);
 const requestedPlatform = reportParams.get('app_platform');
 const selectedSection = platformSections.find(section => section.dataset.platformReport === requestedPlatform) || platformSections[0];
-const REPORT_DATA = JSON.parse(selectedSection.content.querySelector('[data-platform-payload]').textContent);
+{{ platform_reader | safe }}
 selectedSection.content.querySelector('[data-platform-payload]').remove();
 selectedSection.replaceWith(selectedSection.content);
 for (const section of platformSections) section.remove();

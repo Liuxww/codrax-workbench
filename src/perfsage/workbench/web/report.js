@@ -82,7 +82,7 @@ function loadReport(page='', platform='', issue=null) {
   loadId = crypto.getRandomValues(new Uint32Array(4)).join('-');
   reportPlatform = platform;
   summaryReturn.hidden = true;
-  const params = new URLSearchParams({load_id:loadId,feedback:'1',frame_chat:'1',summary_return:'1',viewer:'compact'});
+  const params = new URLSearchParams({load_id:loadId,feedback:'1',frame_chat:'1',summary_return:'1',viewer:'compact',payload:'stream'});
   params.set('sheet_revision',revision);
   params.set('sheet_artifact',artifact);
   if(issue)for(const key of ['issue_key','issue_index','issue_side'])params.set(key,issue.get(key));
@@ -121,9 +121,10 @@ window.addEventListener('message',async event => {
   }
   if(data.type==='perfsage.report-part'){
     const {key,token,load_id}=data;
-    if(typeof key!=='string'||!/^codrax-(answer|trace-window|frame-evidence|baseline-evidence)-[0-9]+$/.test(key)||
+    const platformPayload=key==='platform-payload';
+    if(typeof key!=='string'||(!platformPayload&&!/^codrax-(answer|trace-window|frame-evidence|baseline-evidence)-[0-9]+$/.test(key))||
        typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token))return;
-    const params=new URLSearchParams({viewer:'compact',view:token,part:key});
+    const params=new URLSearchParams({viewer:'compact',view:token,part:key,payload:'stream'});
     if(data.bundle){
       params.set('bundle','1');
       if(data.extra){
@@ -136,7 +137,11 @@ window.addEventListener('message',async event => {
     try{
       const response=await fetch(API+'/artifacts/'+encodeURIComponent(artifact)+'/online?'+params);
       const format=response.headers.get('X-Report-Part');
-      if(response.ok&&(data.bundle?format==='bundle':['json','gzip'].includes(format))){
+      if(response.ok&&platformPayload&&format==='platform'){
+        if(load_id===loadId)frame.contentWindow.postMessage({...reply,stream:response.body},'*',[response.body]);
+        return;
+      }
+      if(response.ok&&!platformPayload&&(data.bundle?format==='bundle':['json','gzip'].includes(format))){
         reply.body=await response.text();
         reply.packed=format==='gzip';
         reply.bundle=format==='bundle';

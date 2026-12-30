@@ -331,7 +331,7 @@ class ReportRenderer:
 
     def asset_paths(self):
         """Template, style sheet and scripts in their actual embedding order."""
-        return (self.template_dir / "report.html", self.static_dir / "report.css",
+        return (self.template_dir / "report.html", self.static_dir / "report.css", self.static_dir / "platform_payload.js",
                 *(self.static_dir / name for name in
                   ("frame_trace_evidence.js", "frame_evidence_sheet.js", "resource_tables.js", "replay_artwork.js", "user_operation_replay.js",
                    "report.js", "local_trace.js")))
@@ -344,7 +344,7 @@ class ReportRenderer:
                 "Jinja2 is required for report rendering; reinstall the complete workbench package"
             ) from exc
 
-        template_path, css_path, *scripts = self.asset_paths()
+        template_path, css_path, platform_reader, *scripts = self.asset_paths()
         for path in (template_path, css_path, self.static_dir / "report.js"):
             if not path.is_file():
                 raise ReportRenderError("report asset not found: %s" % path)
@@ -358,6 +358,7 @@ class ReportRenderer:
             report_title=report_title,
             report_data=report_data,
             report_css=css_path.read_text(encoding="utf-8"),
+            platform_reader=platform_reader.read_text(encoding="utf-8"),
             report_js="\n".join(p.read_text(encoding="utf-8") for p in scripts if p.exists()),
         )
         return environment, template, context

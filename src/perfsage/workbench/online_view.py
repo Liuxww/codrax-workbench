@@ -1,9 +1,11 @@
-"""Serve a smaller view of an already authorized, projected Trace HTML file.
+"""Serve an already authorized, projected Trace HTML file.
 
-Keep the published bytes immutable. Only the workbench iframe opts in. Unknown
-templates keep their self-contained HTML and never acquire a partial view.
+Keep published bytes immutable. The iframe streams its selected platform.
+Large downloads pack each platform separately. Unknown templates pass through.
 """
+from base64 import b64encode
 from dataclasses import dataclass
+import gzip
 import hashlib
 import json
 import mmap
@@ -25,6 +27,22 @@ END = b'</template>'
 PAYLOAD = b'<script type="application/json" data-platform-payload>'
 SINGLE = b'<script>const REPORT_DATA = '
 SCRIPT = b'<script>/* Frame-key-bound evidence, not a standalone Trace explorer. */'
+LEGACY_READER = b"const REPORT_DATA = JSON.parse(selectedSection.content.querySelector('[data-platform-payload]').textContent);"
+PACK_BLOCK = 4 * 1024 * 1024
+READER_END = b"selectedSection.content.querySelector('[data-platform-payload]').remove();"
+RUN = """<script>
+const progress=document.createElement('p');
+progress.style.cssText='text-align:center;padding:3em';
+progress.textContent='正在载入平台数据…';
+document.querySelector('main').before(progress);
+Promise.resolve(REPORT_DATA).then(REPORT_DATA=>{
+progress.remove();
+""".encode()
+DONE = """
+}, error=>{
+  progress.textContent='平台数据加载失败，请重新打开报告。'+error.message;
+});
+""".encode()
 CLOSE = b'</script>'
 BLOCK = re.compile(rb'<script type="application/(gzip|json)" id="(codrax-(?:answer|trace-window|frame-evidence|baseline-evidence)-[0-9]+)">')
 MISSING = "if(!node)throw new Error('报告证据数据缺失');".encode()
@@ -111,6 +129,7 @@ class View:
     start: int
     end: int
     path: Path
+    payload: tuple = ()
     marked_at: float = 0
 
     @property
@@ -119,7 +138,52 @@ class View:
             return revision_directory(self.path)
 
 
-def _layout(html, platform, path):
+def _platform_scripts(html, start, end):
+    """Use the bundled reader for both historical and current multi-platform reports."""
+    pos = html.find(b'const REPORT_DATA = ', start, end)
+    stop = html.find(READER_END, pos, end)
+    if pos < 0 or stop < 0 or not html[pos:pos+len(LEGACY_READER)].startswith(
+            (LEGACY_READER, b'const REPORT_DATA = (() => {')):
+        return ()
+    from ..reporting import ReportRenderer
+    reader = (ReportRenderer().static_dir / 'platform_payload.js').read_bytes()
+    return ((start, pos), reader, (stop, end))
+
+
+def full_report(path, *, headers=None, filename=None):
+    response = FileResponse(path, media_type='text/html', headers=headers, filename=filename)
+    if path.stat().st_size < PACK_BLOCK:
+        return response
+    with path.open('rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as html:
+        stamp = _stamp(os.fstat(stream.fileno()))
+        first = html.find(SECTION, 0, 2*1024*1024)
+        if first < 0:
+            return response
+        script = html.rfind(SCRIPT)
+        tail = html.rfind(END, first, script)
+        close = html.find(CLOSE, script)
+        if script < 0 or tail < 0 or close < 0 or not (scripts := _platform_scripts(html,tail,script)):
+            return response
+        pieces = []
+        start = 0
+        pos = first
+        while (pos := html.find(PAYLOAD, pos, tail)) >= 0:
+            content = pos + len(PAYLOAD)
+            end = html.find(CLOSE, content, tail)
+            if end < 0:
+                return response
+            pieces.extend(((start,pos), b'<template data-platform-payload>', (content,end,True), END))
+            start = pos = end + len(CLOSE)
+        if not pieces:
+            return response
+        pieces.extend(((start,tail),*scripts,RUN,(script+len(b'<script>'),close),DONE,(close,len(html))))
+    # The saved artifact is immutable. A patched stream cannot serve byte ranges.
+    headers = dict(response.headers)
+    headers.pop('accept-ranges', None)
+    return StreamingResponse(_stream(path, stamp, pieces, False), media_type='text/html', headers=headers)
+
+
+def _layout(html, platform, path, token=None):
     # Search from both ends so the first view can skip even very large windows.
     script = html.rfind(SCRIPT)
     if script < 0:
@@ -186,6 +250,13 @@ def _layout(html, platform, path):
     }
 """.encode(), (insert,len(html)))
     # Preserve the selected template's closing tag and the shared navigation.
+    if first >= 0 and token and (scripts := _platform_scripts(html,tail,script)):
+        stop = html.find(CLOSE, script)
+        placeholder = b'<template data-platform-payload data-view="'+token.encode()+b'"></template>'
+        ranges = before+((begin,payload),placeholder,(end,limit),*scripts,SUMMARY_RETURN,
+                         RUN,(script+len(b'<script>'),hook),None,*suffix[:-1],
+                         (suffix[-1][0],stop),DONE,(stop,len(html)))
+        return View(ranges,start,end,path,(payload+len(PAYLOAD),close))
     return View(before+((begin,start),(end,limit),(tail,script),SUMMARY_RETURN,(script,hook),None,*suffix),start,end,path)
 
 
@@ -247,13 +318,15 @@ def _stream(path, stamp, pieces, compress):
                 if data:
                     yield data
                 continue
-            start,end = piece
+            start,end,*pack = piece
             stream.seek(start)
             while start < end:
-                chunk = stream.read(min(256*1024,end-start))
+                chunk = stream.read(min(PACK_BLOCK if pack else 256*1024,end-start))
                 if not chunk:
                     raise WorkbenchError('artifact_changed',409)
                 start += len(chunk)
+                if pack:
+                    chunk = b'<script type="application/gzip">'+b64encode(gzip.compress(chunk,compresslevel=1,mtime=0))+CLOSE
                 data = encoder.compress(chunk) if encoder else chunk
                 if data:
                     yield data
@@ -272,19 +345,24 @@ def _accepts_gzip(header):
 def online_view(store,path,request,headers,*,scope=None):
     params = request.query_params
     part = params.get('part')
+    streamed = params.get('payload') == 'stream'
     platform = params.get('app_platform','')
     if platform not in CARD_SECTIONS[1:]:
         platform = ''
     with path.open('rb') as stream:
         stamp = _stamp(os.fstat(stream.fileno()))
-        token = hashlib.sha256(repr((str(path),stamp,platform)).encode()).hexdigest()
+        token = hashlib.sha256(repr((str(path),stamp,platform,streamed)).encode()).hexdigest()
         if part is not None and params.get('view') != token:
             raise WorkbenchError('artifact_changed',409)
         view = None
         if stamp[2]:
             with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as html:
-                view = store.online_layouts.get((scope,token),lambda:_layout(html,platform,path))
-                if part is not None and view:
+                view = store.online_layouts.get((scope,token),lambda:_layout(html,platform,path,token if streamed else None))
+                if part == 'platform-payload':
+                    if not view or not view.payload:
+                        raise WorkbenchError('not_found',404)
+                    pieces = (view.payload,)
+                elif part is not None and view:
                     parts = store.online_parts.get(token,lambda:_parts(html,view))
                     entry = parts.get(part)
                     if not entry:
@@ -297,7 +375,7 @@ def online_view(store,path,request,headers,*,scope=None):
         return FileResponse(path,media_type='text/html',headers=headers)
     # Keep the displayed revision between requests, without writing once per frame.
     now = time.time()
-    if view.end > view.start and now - view.marked_at >= 60 and (revision := revision_directory(path)):
+    if (view.payload or view.end > view.start) and now - view.marked_at >= 60 and (revision := revision_directory(path)):
         (revision / VIEW_MARKER).touch()
         view.marked_at = now
     headers = dict(headers, Vary='Accept-Encoding')
@@ -306,6 +384,9 @@ def online_view(store,path,request,headers,*,scope=None):
     if part is None:
         pieces = tuple(BRIDGE.replace(b'__TOKEN__',token.encode()) if p is None else p for p in view.ranges)
         media = 'text/html'
+    elif part == 'platform-payload':
+        media = 'application/json'
+        headers['X-Report-Part'] = 'platform'
     elif params.get('bundle') == '1':
         media = 'application/json'
         headers['X-Report-Part'] = 'bundle'

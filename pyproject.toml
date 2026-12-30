@@ -43,6 +43,7 @@ static = [
   "static/frame_trace_evidence.js",
   "static/frame_evidence_sheet.js",
   "static/local_trace.js",
+  "static/platform_payload.js",
   "static/report.css",
   "static/report.js",
   "static/resource_tables.js",
