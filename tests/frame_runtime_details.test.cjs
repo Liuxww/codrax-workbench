@@ -98,6 +98,25 @@ assert.match(uploadHtml,/接口及原始点位.*texture upload<br>.*glTexImage2D
 assert(!uploadHtml.includes('高负载·glTexImage2D'));
 assert.match(uploadHtml,/关键证据.*逐次调用（3 次）.*尺寸（宽 × 高）.*64 × 64.*3\.500.*3\.000.*128 × 64.*2\.500.*2\.000.*64 × 64/s);
 assert.equal(uploadHtml.match(/<td>64 × 64<\/td>/g).length,2);
+const repeated=[
+  ...Array.from({length:6},(_,i)=>({name:'api-'+i+'(arg)',label:'api-'+i,call_details:[[10+i,201,100+i,10+i]]})),
+  ...[201,202].map(tid=>({name:'upload '+tid+'x64',label:'upload',call_details:
+    Array.from({length:174},(_,i)=>[100+i,tid,20,10])}))
+];
+const workerCalls=ctx.frameAttributionRows({frame_attribution:{...workerLedger,wait_rows:{sleep:[{
+  ...worker,work_specialty:'texture_upload',work_label:'纹理上传',
+  functions:[{...upload,calls:354,load_members:repeated}]}]}}});
+assert.match(workerCalls[0].root_cause,/被Binder PID100阻塞，纹理上传高负载/);
+const callHtml=render(workerCalls);
+const [summary,details]=callHtml.split('<details><summary>查看全部 354 次调用</summary>');
+assert.equal(summary.match(/<tbody>(.*?)<\/tbody>/s)[1].match(/<tr>/g).length,5);
+assert.match(summary,/调用汇总（354 次）.*<td>upload<\/td><td>348<\/td><td>6\.960<\/td><td>3\.480<\/td>.*api-5.*api-4.*api-3.*<td>其他 3 个接口<\/td><td>3<\/td><td>0\.303<\/td><td>0\.033<\/td>/s);
+assert.equal(details.match(/<tbody>(.*?)<\/tbody>/s)[1].match(/<tr>/g).length,354);
+assert.match(details,/api-0\(arg\).*api-5\(arg\).*201 × 64.*202 × 64/s);
+const sides=ctx.compactCauseEvidence(null,true,{traceBinding:{workerFn:{
+  target_load_members:repeated.slice(6),baseline_load_members:repeated.slice(0,5)}}});
+assert.match(sides,/目标帧 调用汇总（348 次）.*查看全部 348 次调用.*基线帧 逐次调用（5 次）/s);
+assert.equal(sides.match(/<summary>/g).length,1);
 const missingSize=render(ctx.frameAttributionRows({frame_attribution:{...ledger,functions:[{
   ...upload,load_label:'图片解码',load_members:[{...uploads[0],label:'doDecode',name:'doDecode(<unavailable> 0x1234)'}]}]}}));
 assert.match(missingSize,/doDecode\(&lt;unavailable&gt; 0x1234\)/);
