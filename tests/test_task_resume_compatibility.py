@@ -76,22 +76,26 @@ def test_publication_only_aliases_use_prior_identity_without_expansion(monkeypat
     assert tasks._engine_revision()!=current
 
 
-def test_pre_pin_revisions_allow_only_recorded_newline_combinations():
+def test_pre_pin_revisions_allow_only_recorded_newline_combinations(monkeypatch):
     manifest=policy()
     profiles=manifest['historical_profiles']
     root=Path(tasks.__file__).resolve().parents[1]
+    # The December 14 profiles belong to the source groups reviewed then.
+    # Later scheduler and report code must not inherit their identities.
+    original=tasks.digest
+    frozen={}
+    for relative,digest in profiles['pre-pin-20261214-crlf'].items():
+        (pair,)=[group for group in manifest['sources'][relative] if digest in group]
+        assert len(pair)==2 and pair[1]==digest
+        frozen[root/relative]=pair[0]
+    for name in ('pre-pin-20261214-crlf','pre-pin-20261214-workspace'):
+        assert not tasks._engine_revisions(expected=legacy_revision(0,before_pins=profiles[name]))
+    monkeypatch.setattr(tasks,'digest',lambda path:frozen[path] if path in frozen else original(path))
     current=tasks._engine_revision()
     for name in ('pre-pin-20261214-crlf','pre-pin-20261214-workspace'):
         profile=profiles[name]
         for relative,digest in profile.items():
-            raw=(root/relative).read_bytes().replace(b'\r\n',b'\n')
-            aliases=manifest['canonical_sources'].get(relative,{})
-            pair=[]
-            for data in (raw,raw.replace(b'\n',b'\r\n')):
-                value=hashlib.sha256(data).hexdigest()
-                pair.append(aliases.get(value,value))
-            assert pair in manifest['sources'][relative]
-            assert digest==pair[1]
+            assert [frozen[root/relative],digest] in manifest['sources'][relative]
         # Reconstruct exactly the identity computed before these pairs were pinned.
         expected=legacy_revision(0,before_pins=profile)
         assert expected!=current
@@ -99,6 +103,39 @@ def test_pre_pin_revisions_allow_only_recorded_newline_combinations():
     partial=dict(profiles['pre-pin-20261214-workspace'])
     partial.pop(next(iter(partial)))
     assert not tasks._engine_revisions(expected=legacy_revision(0,before_pins=partial))
+
+
+def test_completed_frame_upgrade_preserves_exact_prior_revisions():
+    manifest=policy()
+    profiles=manifest['historical_profiles']
+    root=Path(tasks.__file__).resolve().parents[1]
+    # These four files were LF in the mixed checkout, CRLF in the archive.
+    mixed_lf={'json_stream.py','vnext/native_checkpoints.py','vnext/legacy_report_adapter.py','vnext/run_pipeline.py'}
+    crlf=profiles['4cbfb68a-crlf-canonical']
+    assert len(crlf)==28
+    for relative,digest in crlf.items():
+        raw=(root/relative).read_bytes().replace(b'\r\n',b'\n')
+        aliases=manifest['canonical_sources'].get(relative,{})
+        pair=[]
+        for data in (raw,raw.replace(b'\n',b'\r\n')):
+            value=hashlib.sha256(data).hexdigest()
+            pair.append(aliases.get(value,value))
+        assert pair in manifest['sources'][relative]
+        assert digest==pair[1]
+    accepted=set(tasks._engine_revisions())
+    for layout,prior in [('crlf',crlf),('workspace',{k:v for k,v in crlf.items() if k not in mixed_lf})]:
+        assert profiles[f'4cbfb68a-{layout}-canonical']==prior
+        for lock in (0,1):
+            assert legacy_revision(lock,before_pins=prior) in accepted
+        for previous in ('workspace','crlf'):
+            earlier={**prior,**profiles[f'before-completed-frame-resume-{previous}']}
+            assert legacy_revision(0,before_pins=earlier) in accepted
+        partial=prior.copy()
+        partial.pop('vnext/case_scheduler.py')
+        assert legacy_revision(0,before_pins=partial) not in accepted
+    before_resume={**crlf,**profiles['before-completed-frame-resume-crlf']}
+    assert profiles['f2f04ae3-crlf-canonical']==before_resume
+    assert legacy_revision(1,before_pins=before_resume) in accepted
 
 
 @pytest.mark.parametrize('lock_version',[0,1])

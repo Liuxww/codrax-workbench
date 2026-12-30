@@ -206,6 +206,12 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
             observation=MemoryObservation('summary_resume',run.name,full=False,timing=True)
             observation.mark('start')
             existing,reader=summary_resume
+            # Legacy multi-platform previews marked the aggregate rows as pending.
+            # Only platform rows own the actual investigation state.
+            if existing.get('platform_reports'):
+                for row in (existing['overview'].get('operation_comparison') or {}).get('rows',()):
+                    if row.get('agent_analysis')=={'status':'pending','generation_in_progress':True}:
+                        del row['agent_analysis']
             def check_resume():
                 _raise_if_cancelled(run,'summary_resume')
                 if cancelled is not None and cancelled():raise AnalysisCancelled('task cancelled or lease no longer owned')

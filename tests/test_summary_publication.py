@@ -1136,6 +1136,24 @@ def test_sealed_summary_resume_refreshes_then_exports_without_another_spool(tmp_
     assert ResultReader(path).read()['findings']==saved['findings']
 
 
+def test_legacy_platform_resume_discards_only_aggregate_preview_placeholders(tmp_path,monkeypatch):
+    from perfsage.vnext import engine,native_checkpoints
+    from perfsage.vnext.result_store import write_result
+    run,saved=_saved_summary_fixture(tmp_path)
+    pending=dict(status='pending',generation_in_progress=True)
+    complete=dict(status='succeeded',conclusion='saved')
+    partial=dict(pending,evidence=['saved'])
+    saved['overview']['operation_comparison']=dict(rows=[dict(agent_analysis=a) for a in (pending,complete,partial)])
+    saved['platform_reports']={'guest':dict(overview=dict(operation_comparison=dict(rows=[dict(agent_analysis=pending)])))}
+    write_result(run/'analysis.json',saved)
+    monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
+    monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
+    monkeypatch.setattr(engine,'publish_trace',lambda context,result,*a,**k:result)
+    result=engine._analyze_run(run,resume=True)
+    assert result['overview']['operation_comparison']['rows']==[{},dict(agent_analysis=complete),dict(agent_analysis=partial)]
+    assert result['platform_reports']==saved['platform_reports']
+
+
 def test_saved_summary_resume_survives_report_replacement_without_native_continuation(tmp_path,monkeypatch):
     from perfsage.vnext import engine,native_checkpoints,native_execution,run_publication,operation_agent_summary
     from perfsage.vnext.result_store import write_result,read_result
