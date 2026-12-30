@@ -38,6 +38,8 @@ def source_platform(config,source):
     sides=config.get('frame_platform_by_side')
     if sides is not None:return validate_side_platforms(sides)[source.get('side','target')]
     selected=config.get('frame_platform','all')
+    if selected=='guest' and source.get('analysis_platform')=='aosp':
+        return 'aosp'
     if selected=='auto' and source.get('frame_platform') in ('aosp','guest','harmony'):
         return source['frame_platform']
     return selected

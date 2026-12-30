@@ -675,9 +675,12 @@ static Value execute_unit_impl(const Value& request,const ControlView& input_con
     }
     enter(windowed?"frame_catalogue_scan":"load_sources");
     auto sources=load_sources(manifest.at("sources"),request.at("input_assets"),load_policy,control);check(control);
-    operation_analysis::AndroidComparisonGroups android_groups;
+    const bool split_platforms=config.at("_auto_frame_groups").integer()!=0;
+    const bool guest_comparison=request.at("kind").text()=="trace"&&config.at("frame_platform").text()=="guest"&&
+        config.at("frame_platform_by_side").null();
+    operation_analysis::AndroidComparisonGroups android_groups(split_platforms);
     std::string android_side;
-    if((has_baseline||unpaired_execution)&&config.at("_auto_frame_groups").integer()&&
+    if((has_baseline||unpaired_execution)&&(split_platforms||guest_comparison)&&
        (threshold_mode=="frame_duration"||threshold_mode=="frame_interval"||threshold_mode=="jank_event_sync")) {
         std::set<std::string> android,host;
         for(const auto& source:sources.entries) {

@@ -20,8 +20,11 @@ class AndroidComparisonGroups {
     std::map<Case,facts::PackageIndex> packages;
     std::map<std::pair<std::string,std::string>,std::string> operation_groups;
     std::string android_side;
+    const bool split_reports;
 
 public:
+    explicit AndroidComparisonGroups(bool split):split_reports(split) {}
+
     void assign(const SourceSet& sources,ScopePlan& plan,const OperationBindings& bindings,
                 const ControlView& control,const std::string& side) {
         const auto& directory=*plan.frames;
@@ -119,13 +122,13 @@ public:
             auto& scope=metric["scope"];
             (role==android_side?g.android_jank:str(scope,"report_platform")=="harmony"?
                 g.harmony_jank:g.guest_jank)+=metric.at("count").integer(1);
-            if(role==android_side)scope["report_platform"]=g.platform;
+            if(split_reports&&role==android_side)scope["report_platform"]=g.platform;
             if(g.platform!="guest")scope["frame_comparison_basis"]=g.platform=="harmony"?
                 "business_step_only":"no_application_correspondence";
             const auto index=s.observation.at("metric_index").integer(-1);
             if(index>=0) {
                 auto& recorded=plan.metrics.items()[index]["scope"];
-                recorded["report_platform"]=scope.at("report_platform");
+                if(split_reports)recorded["report_platform"]=scope.at("report_platform");
                 if(g.platform!="guest")recorded["frame_comparison_basis"]=scope.at("frame_comparison_basis");
             }
         }
@@ -146,12 +149,12 @@ public:
                 {"source_ids",A(g.sources.begin(),g.sources.end())}});
         }
         plan.frame_inventory["android_comparison_groups"]=std::move(coverage);
-        plan.frame_inventory["detected_frame_counts_by_platform"]=O{
+        if(split_reports)plan.frame_inventory["detected_frame_counts_by_platform"]=O{
             {"harmony",harmony},{"guest",guest},{"unassigned",unassigned}};
     }
 
     void project(V& rows) const {
-        if(groups.empty())return;
+        if(!split_reports||groups.empty())return;
         for(auto& row:rows.items())if(str(row,"side")==android_side||
                 (str(row,"side").empty()&&str(row,"platform")=="aosp")) {
             const auto found=operation_groups.find({first_string(row,{"test_scene_name","test_case_name"}),

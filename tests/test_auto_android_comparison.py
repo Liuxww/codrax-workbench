@@ -39,6 +39,68 @@ def trace(path, lanes, *, host=False, atrace=False):
     return str(path)
 
 
+@pytest.mark.parametrize('atrace,manual,expected', [(True,False,'aosp'),(False,False,'guest'),(True,True,'guest')])
+def test_guest_single_capture_keeps_selection_without_host_evidence(tmp_path, atrace, manual, expected):
+    path = trace(tmp_path/'one.ftrace', [('com.example.app','aosp',2)], atrace=atrace)
+    source = _source('one', path, platform='all')
+    config = dict(_config(), frame_platform='guest')
+    if manual:
+        config['frame_platform_by_side'] = dict(target='guest', baseline='aosp')
+    manifest = dict(run_id='one',config=config,sources=[source],metrics=[],local_scopes=[])
+    request = _request(manifest,'one','fp',native_unit.implementation_identity())
+    request.update(input_assets=[dict(source,cache_directory=str(tmp_path/'facts'))],frame_fact_window_ms=200,
+                   final_frame_results=True,frame_cards_only=True,output_profile='report')
+    analysis = native_unit.execute(request)['analysis']
+    assert analysis['sources'][0]['analysis_platform'] == expected
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('mode', ['jank_event_sync', 'frame_duration', 'frame_interval'])
+def test_guest_selection_detects_android_without_admitting_harmony(tmp_path, mode, reverse):
+    host = trace(tmp_path/'h/open_01/hitrace/h.ftrace',
+                 [('com.photo.app','harmony',3), ('com.app.two','guest',2)], host=True, atrace=True)
+    android = trace(tmp_path/'a/open_01/hitrace/a.ftrace', [('com.app.two','aosp',3)])
+    target, baseline = (android, host) if reverse else (host, android)
+    expected = dict(target='aosp', baseline='guest') if reverse else dict(target='guest', baseline='aosp')
+    config = dict(_config(mode), frame_platform='guest', analysis_intensity='low')
+    workspace = tmp_path/'workspace'
+    task = window_tasks.submit_trace_task(workspace,'guest',[target],baseline=[baseline],configuration=config)
+    result = window_tasks.execute_window_task(workspace,task['run_id'],execution_workers=1)
+    assert result['status']=='completed'
+    reader = ResultReader(Path(result['artifacts']['analysis.json']))
+    analysis = reader.read(('sources','overview','platform_reports'))
+    assert {s['side']:s['analysis_platform'] for s in analysis['sources']} == expected
+    assert not analysis.get('platform_reports')
+    html = Path(result['artifacts']['report.html']).read_text('utf8')
+    assert ('安卓为目标版本' if reverse else '安卓为基线版本') in html
+    totals = analysis['overview']['version_comparison']
+    offset = int(mode=='frame_interval')
+    counts = (2-offset,3-offset)
+    assert (totals['target_frame_count'], totals['baseline_frame_count']) == (counts[::-1] if reverse else counts)
+    assert totals['frame_count_delta'] == (1 if reverse else -1)
+    rows = [r for r in reader.iter_findings() if r['metric_kind']=='jank']
+    assert {r['side'] for r in rows} == set(expected)
+    for row in rows:
+        assert row['scope']['application_environment'] == expected[row['side']]
+        if row.get('frame_card'):
+            assert row['frame_card']['target']['application_environment'] == expected[row['side']]
+
+
+@pytest.mark.parametrize('host', [True,False])
+def test_guest_selection_does_not_assume_the_other_side_is_different(tmp_path, host):
+    sources = []
+    for side in ('target','baseline'):
+        path = trace(tmp_path/f'{side}.ftrace', [('com.example.app','aosp',2)], host=host)
+        sources.append(_source(side, path, side=side, platform='all'))
+    manifest = dict(run_id='same',config=dict(_config(),frame_platform='guest'),
+                    sources=sources,metrics=[],local_scopes=[])
+    request = _request(manifest,'same','fp',native_unit.implementation_identity())
+    request['input_assets'] = [dict(s,cache_directory=str(tmp_path/'facts'/s['side'])) for s in sources]
+    analysis = native_unit.execute(request)['analysis']
+    assert {s['analysis_platform'] for s in analysis['sources']} == {'guest' if host else 'aosp'}
+    assert not analysis.get('android_comparison_groups')
+
+
 @pytest.mark.parametrize('reverse', [False, True])
 @pytest.mark.parametrize('mode', ['jank_event_sync', 'frame_duration', 'frame_interval'])
 def test_mixed_host_and_android_published_by_application_and_case(tmp_path, mode, reverse):
@@ -78,19 +140,29 @@ def test_mixed_host_and_android_published_by_application_and_case(tmp_path, mode
                 assert row['frame_card']['target']['application_environment']=='aosp'
 
 
+@pytest.mark.parametrize('selection', ['guest','auto'])
 @pytest.mark.parametrize('reverse',[False,True])
-def test_unmatched_android_stays_visible_without_a_regression(tmp_path,reverse):
+def test_unmatched_android_stays_visible_without_a_regression(tmp_path,reverse,selection):
     host=trace(tmp_path/'h/open_01/hitrace/h.ftrace',
                [('com.photo.app','harmony',1),('com.short.video','guest',1)],host=True)
     android=trace(tmp_path/'a/open_01/hitrace/a.ftrace',[('com.music.app','aosp',2)])
     target,baseline=(android,host) if reverse else (host,android)
     workspace=tmp_path/'workspace'
     task=window_tasks.submit_trace_task(workspace,'foreign',[target],baseline=[baseline],
-        configuration=dict(_config(),frame_platform='auto',analysis_intensity='low'))
+        configuration=dict(_config(),frame_platform=selection,analysis_intensity='low'))
     result=window_tasks.execute_window_task(workspace,task['run_id'],execution_workers=1)
     assert result['status']=='completed'
     reader=ResultReader(Path(result['artifacts']['analysis.json']))
-    pages=reader.read(('platform_reports',))['platform_reports']
+    analysis=reader.read(('platform_reports','overview'))
+    if selection=='guest':
+        overview=analysis['overview']
+        version=overview['version_comparison']
+        assert (version['target_frame_count'],version['baseline_frame_count'])==((2,1) if reverse else (1,2))
+        assert version['frame_count_delta'] is version['frame_count_delta_ratio'] is None
+        assert not version['count_comparison_available'] and not overview['operation_comparison']['rows']
+        assert {g['status'] for g in overview['android_comparison_groups']}=={'missing_android','missing_host_application'}
+        return
+    pages=analysis['platform_reports']
     assert set(pages)=={'unassigned','harmony','guest'}
     for name,n in [('harmony',1),('guest',1),('unassigned',2)]:
         overview=pages[name]['overview']

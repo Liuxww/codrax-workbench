@@ -1072,7 +1072,14 @@ async function main() {
   assert.equal(run('analysisDraft().test_case_names'),undefined);
   run("state.datasets=[{id:'dataset',test_cases:['music']},{id:'baseline-dataset',test_cases:['music']}];updateTestCases()");
   get('analysis-test-case').children[0].selected=true;
+  get('platform-select').value='guest';
+  get('platform-select').listeners.change();
+  assert.equal(get('guest-platform-help').hidden,false);
+  assert.equal(run('analysisDraft().frame_platform'),'guest');
+  assert.equal(run('analysisDraft().frame_platform_by_side'),undefined);
   get('platform-select').value='guest_vs_aosp';
+  get('platform-select').listeners.change();
+  assert.equal(get('guest-platform-help').hidden,true);
   assert.deepEqual(JSON.parse(run('JSON.stringify(analysisDraft().frame_platform_by_side)')),{target:'guest',baseline:'aosp'});
   assert.equal(run('analysisDraft().frame_platform'),'all');
   get('platform-select').value='aosp_vs_guest';

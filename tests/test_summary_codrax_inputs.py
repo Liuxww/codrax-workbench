@@ -21,6 +21,9 @@ def test_trace_metadata_keeps_host_semantics_separate_from_application_frames():
     explicit=trace_context(dict(side='target',format='text_ftrace',trace_platform='android'),config)
     assert explicit['platform']=='android' and explicit['trace_flavor']=='android_atrace'
     assert explicit['authority']=='source_metadata'
+    detected=trace_context(dict(side='target',format='text_ftrace',analysis_platform='aosp'),dict(frame_platform='guest'))
+    assert detected['platform']=='android' and detected['frame_platform']=='aosp'
+    assert detected['authority']=='native_application_platform_detection'
     with pytest.raises(ValueError,match='conflict'):
         trace_context(dict(trace_platform='android',trace_flavor='harmony_hitrace'),{})
 

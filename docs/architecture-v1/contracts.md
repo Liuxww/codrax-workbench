@@ -14083,6 +14083,13 @@ codrax agent 的 `workbench-frame/1` 最终结果可携带 `workbench_frame.repl
 
 ### 普通 Trace 自动识别的平台页签
 
+选择“卓易通应用”（`frame_platform=guest`）且未指定 `frame_platform_by_side` 时，
+对比任务逐来源复用平台检测，目标与基线均可识别为独立安卓。仅分析 Android 绘制链，
+忽略鸿蒙原生帧及其内部的帧间隔标记。分窗沿用目录阶段判定。单份采集有安卓采集头和
+运行时或明确安卓采集声明时也可识别，不能仅凭孤立的 doFrame 推翻单侧卓易通选择。
+在帧耗时、帧间隔和雷达对比中，跨系统时复用下述应用、用例和执行归组，保留单份报告。
+调度、基线参考帧、帧卡和后续取证均使用各自来源的环境，手动指定的两侧平台优先。
+
 普通 Trace 任务选择 `frame_platform=auto` 时，原生检测器以每条有效帧的绘制来源写入
 `scope.report_platform`。有 `render_service` 的宿主中，应用的 `ReceiveVsync` 归鸿蒙，
 `doFrame` 归卓易通。自动对比时，观察到 Android 运行时且无鸿蒙宿主证据的来源归安卓。

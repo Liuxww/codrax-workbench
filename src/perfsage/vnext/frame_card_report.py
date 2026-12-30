@@ -299,11 +299,12 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
             operation_alignment=[]
             drawing_series={}
             threshold_counts=[]
+            guest_selection=manifest['config'].get('frame_platform')=='guest' and not manifest['config'].get('frame_platform_by_side')
             def count_jank(side,count,application,scope):
                 column=0 if side=='target' else 1
                 counts[side]+=count
                 application=frame_application_label(scope,application)
-                name=application_display_name(application,scope.get('application_environment'))
+                name=application if guest_selection else application_display_name(application,scope.get('application_environment'))
                 applications[name][column]+=count
                 if platform:=scope.get('report_platform'):
                     platform_counts[platform][side]+=count
@@ -460,7 +461,7 @@ def compose(manifest,references,fingerprint,implementation,*,cancelled,excluded=
                     if unmatched:
                         data['overview']['version_comparison'].update(count_comparison_available=False,
                             frame_count_delta=None,frame_count_delta_ratio=None)
-                    if platform is None or len(unmatched)==len(selected):
+                    if (platform is None and not guest_selection) or len(unmatched)==len(selected):
                         # The combined view is an inventory. Each platform
                         # projects its own operation comparisons below.
                         if selected and platform:

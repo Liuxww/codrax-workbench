@@ -685,17 +685,32 @@ def test_task_and_report_only_or_explicit_mcp_keep_existing_route(message):
     assert not inquiry.requested(message)
 
 
-def test_side_specific_frame_framework_is_preserved_in_handoff(investigation):
+@pytest.mark.parametrize('explicit', [True, False])
+def test_side_specific_frame_framework_is_preserved_in_handoff(investigation, explicit):
     case=investigation
+    if not explicit:
+        from perfsage.vnext.result_store import ResultReader
+        path=case['analysis']
+        saved=ResultReader(path).read()
+        saved['findings'][0]['scope'].update(platform='aosp',application_environment='aosp')
+        write_result(path,saved)
     with case['store'].db(write=True) as db:
         row=db.execute('SELECT request FROM jobs WHERE id=?',(case['job'],)).fetchone()
-        request=json.loads(row['request']);request['frame_platform_by_side']={'target':'guest','baseline':'aosp'}
+        request=json.loads(row['request'])
+        if explicit:
+            request['frame_platform_by_side']={'target':'guest','baseline':'aosp'}
+        else:
+            request['frame_platform']='guest'
+            db.execute("UPDATE artifacts SET sha256=? WHERE job_id=? AND name='analysis.json'",
+                       (hashlib.sha256(path.read_bytes()).hexdigest(),case['job']))
         db.execute('UPDATE jobs SET request=? WHERE id=?',(json.dumps(request),case['job']))
+    if not explicit:
+        backfill(case['store'],case['job'])
     response=invoke(case)
     assert response.status_code==200
     call=json.loads(case['record'].read_text('utf-8').splitlines()[0])
     handoff=json.loads(call['prompt'].rsplit('\n',1)[1])
-    assert handoff['trace']['frame_platform']=='guest'
+    assert handoff['trace']['frame_platform']==('guest' if explicit else 'aosp')
     assert 'query_parameters' not in handoff['trace']
 
 

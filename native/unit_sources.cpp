@@ -2872,7 +2872,8 @@ void detect_application_platform(SourceEntry& entry,const std::string& format,co
         trace_platform=="harmony"||trace_platform=="donghu"||trace_flavor=="harmony_hitrace";
     const bool android_host=declared=="aosp"||declared=="android"||
         trace_platform=="android"||trace_flavor=="android_atrace";
-    const bool by_frame=descriptor.at("auto_frame_groups").integer()!=0;
+    const bool guest_selection=descriptor.at("frame_platform").text()=="guest";
+    const bool by_frame=descriptor.at("auto_frame_groups").integer()!=0||guest_selection;
     const auto& names=entry.store->thread_names();
     const bool render_service=by_frame&&std::any_of(names.begin(),names.end(),
         [](const auto& thread){return render_service_name(&thread.second);});
@@ -2916,7 +2917,9 @@ void detect_application_platform(SourceEntry& entry,const std::string& format,co
         android&&!oh_host&&!harmony&&!android_host&&!atrace;
     const auto android_environment=render_service||(oh_host&&!android_host)?"guest":
         (android_host||atrace||android_only)&&!oh_host?"aosp":"unknown";
-    const std::string selected=harmony&&!android?"harmony":
+    // The guest selector keeps only Android callbacks, even on a mixed host.
+    const std::string selected=guest_selection?(std::string_view(android_environment)=="aosp"?"aosp":"guest"):
+        harmony&&!android?"harmony":
         android&&!harmony&&std::string_view(android_environment)!="unknown"?android_environment:"all";
     descriptor["application_platform_detection"]=Object{
         {"selected",selected},{"harmony_observed",harmony},{"android_runtime_observed",android},
@@ -3213,11 +3216,15 @@ SourceSet load_sources(const Value& descriptors,const Value& input_assets,
             // extracted/converted asset consumed by the fact builder.
             if(entry.descriptor.at("format").null())entry.descriptor["format"]=actual_format;
             entry.descriptor["fact_format"]=actual_format;
-            if(selected.text()=="auto") {
+            const auto& detections=parser_policy.at("_frame_application_platforms");
+            const auto& catalogue_detection=object(detections)?
+                detections.at(entry.descriptor.at("source_id").text()):Value();
+            const bool detect_guest=selected.text()=="guest"&&by_side.null()&&
+                (comparison||!catalogue_detection.null()||entry.store->metadata.at("atrace_preamble").integer()||
+                 entry.descriptor.at("trace_platform").text()=="android"||
+                 entry.descriptor.at("trace_flavor").text()=="android_atrace");
+            if(selected.text()=="auto"||detect_guest) {
                 if(parser_policy.at("_auto_frame_groups").integer())entry.descriptor["auto_frame_groups"]=std::int64_t(1);
-                const auto& detections=parser_policy.at("_frame_application_platforms");
-                const auto& catalogue_detection=object(detections)?
-                    detections.at(entry.descriptor.at("source_id").text()):Value();
                 if(catalogue_detection.null())detect_application_platform(entry,actual_format,control,comparison);
                 else entry.descriptor["application_platform_detection"]=catalogue_detection;
                 const auto resolved=entry.descriptor.at("application_platform_detection").at("selected").text();

@@ -496,6 +496,8 @@ def _trace_scope(db, path, requested, cache, cancelled, charge_read, *, review_p
                     binding.update(source_identity=dict(kind=kind,key=digest),source_sha256=None)
             source={'frame_platform':header.get('application_environment') if header.get('android_runtime_observed') else None}
             domain=_frame_domain(dict(scope=dict(scope,platform=scope.get('platform') or detail.get('platform'))),source)
+            if scope.get('application_environment') in ('aosp','guest'):
+                binding['application_environment']=scope['application_environment']
             if not review_pairs:
                 return dict(platform=domain,**binding)
             return dict(application=app,test_case=case,operation=operation,side=side,vsync_id=vsync,
@@ -837,7 +839,7 @@ def query_published(store, job, report, question, excerpt_id='', filters=None, c
                         return dict(status='unavailable',job_id=job['id'],excerpts=[],
                             message='无法唯一核对报告中的原始帧记录，未启动调查。')
                     saved=scoped['frames'][row[0]]
-                    source={key:saved[key] for key in ('source_identity','source_sha256','trace_name','platform') if key in saved}
+                    source={key:saved[key] for key in ('source_identity','source_sha256','trace_name','platform','application_environment') if key in saved}
                 else:
                     source=_source_binding(db,row[2],row[4])
                 observations.append(dict(zip(('observation_id','vsync_id','source_id','thread_id','side','start_ns','end_ns',

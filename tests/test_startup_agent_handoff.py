@@ -76,6 +76,39 @@ def test_native_startup_handoff_never_enters_root_analysis(tmp_path,platform):
         assert row['preanalysis']
 
 
+@pytest.mark.parametrize('android_side',['target','baseline'])
+@pytest.mark.parametrize('host_format',['text_ftrace','openharmony_sys'])
+def test_guest_choice_uses_native_android_startup_on_detected_side(tmp_path,android_side,host_format):
+    android=FIXTURES/'startup-aosp.ftrace'
+    if host_format=='openharmony_sys':
+        from test_sys_native_facts import capture
+        events=[]
+        for start,marker in [(10,'bindApplication'),(20,'activityStart'),(30,'activityResume'),(60,'MSG_WINDOW_FOCUS_CHANGED')]:
+            events.extend([(start*1000,'print',100,dict(buf='B|100|'+marker)),
+                           ((start+1)*1000,'print',100,dict(buf='E|100'))])
+        guest=capture(tmp_path/'guest.sys',events,names={100:'com.example.app'},processes={100:100})
+    else:
+        guest=tmp_path/'guest.ftrace'
+        guest.write_text('render_service-900 (900) [000] .... 0.700000000: print: B|900|work\n'
+                         'render_service-900 (900) [000] .... 0.800000000: print: E\n'+android.read_text(),encoding='utf8')
+    sources=[_source(side,android if side==android_side else guest,platform='all',side=side,
+                     format='text_ftrace' if side==android_side else host_format)
+             for side in ('target','baseline')]
+    manifest=dict(run_id='ranges',config=dict(_config(),frame_platform='guest'),sources=sources,metrics=[],local_scopes=[])
+    request=_request(manifest,'ranges','fp',native_unit.implementation_identity(),kind='startup')
+    request.update(planning_mode='startup_ranges',input_assets=[
+        dict(s,cache_directory=str(tmp_path/'facts'/s['side'])) for s in sources])
+    result=native_unit.execute(request)['analysis']
+    assert {s['side']:s['analysis_platform'] for s in result['sources']}=={
+        side:'aosp' if side==android_side else 'guest' for side in ('target','baseline')}
+    assert {r['side']:r['preanalysis']['application_environment'] for r in result['startup_ranges']}=={
+        s['side']:s['analysis_platform'] for s in result['sources']}
+    if host_format=='openharmony_sys':
+        host, = [r for r in result['startup_ranges'] if r['side']!=android_side]
+        assert host['preanalysis']['first_frame_endpoint']['kind']=='application_window_focus'
+        assert host['end_ns']==1_000_060_000
+
+
 @pytest.mark.parametrize('focus_mode',['one','two','missing','lost','other_thread'])
 def test_native_sys_startup_handoff_uses_selected_guest_platform(tmp_path,focus_mode,agent_config):
     from perfsage.startup_milestones import first_frame_label

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="guide-source-sha256" content="dc1577fbb220e4f10e315e9dbd2329f9dbd681dfb99f8c65b46c24ec5c0ccb36">
+<meta name="guide-source-sha256" content="ff7d79d283773c5864f76cb059dddafc6b2ad7e49400b04124815513e0b3899a">
 <title>codrax workbench 使用手册</title>
 <link rel="icon" href="/web/codrax.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guide/manual.css">
@@ -342,7 +342,7 @@
 <li>核对<a href="#options">平台和识别方式</a>，在同一个任务里提交两份数据。</li>
 </ol>
 <figure><a href="guide/compare.png" target="_blank" rel="noopener"><img src="guide/compare.png" width="790" height="277" alt="两行都要勾选，右侧分别为“目标”和“基线”" loading="lazy"></a><figcaption>两行都要勾选，右侧分别为“目标”和“基线” · 点击图片放大</figcaption></figure>
-<p>一侧同时包含鸿蒙原生和卓易通应用、另一侧是安卓应用时，选“自动识别应用平台”。安卓版本既可以作为目标，也可以作为基线。只对比卓易通与安卓应用时，还可以按实际方向选“目标卓易通 · 基线安卓”或“目标安卓 · 基线卓易通”。</p>
+<p>只对比卓易通与安卓应用时，选“卓易通应用”。工作台按每份 Trace 识别平台，安卓可以作为目标或基线。需要固定方向时，仍可选“目标卓易通 · 基线安卓”或“目标安卓 · 基线卓易通”。需要同时分析鸿蒙原生应用时，选“自动识别应用平台”。</p>
 <h2 id="options">平台和分析选项</h2>
 <h3 id="section-2">按采集来源选分析范围</h3>
 <table>
@@ -363,7 +363,7 @@
 </tr>
 <tr>
 <td>卓易通应用和安卓对比</td>
-<td>卓易通是新版本时选“目标卓易通 · 基线安卓”，反向测试选相反方向。核对两侧应用、操作、输入事件和帧阶段，分别检查宿主与客体的线程和事件。缺少一侧记录或时间无法对齐时，标注缺口，保留可见侧的结论。</td>
+<td>选“卓易通应用”，按实际版本设置目标和基线。核对两侧应用、用例和执行编号，分别检查宿主与客体的线程和事件。若采集片段缺少宿主标记，卓易通可能被识别为安卓，可根据采集来源手动指定方向。</td>
 </tr>
 <tr>
 <td>鸿蒙原生和卓易通应用一起与安卓应用对比</td>

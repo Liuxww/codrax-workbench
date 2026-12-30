@@ -159,6 +159,8 @@ def authorize_frame(store, authorize, job, frame, cancelled, *, batch_sources=No
         else:
             return dict(status='source_unavailable',clarification='该帧对应的原始 Trace 已不可用；未提交或重跑分析任务。')
     platform=(request.get('frame_platform_by_side') or {}).get(frame['side'],request.get('frame_platform'))
+    if platform=='guest' and not request.get('frame_platform_by_side') and frame.get('application_environment')=='aosp':
+        platform='aosp'
     if (not platform or platform in ('all','auto')) and frame.get('platform'):
         platform=frame['platform']
     return dict(frame=frame, source=selection['trace_source'],frame_platform=platform)

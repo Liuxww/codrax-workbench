@@ -16,6 +16,26 @@ COMM = PROCESS[-15:]
 PACKAGE = 'org.longname.application.viewer'
 
 
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('windowed', [False, True])
+def test_guest_choice_resolves_both_scheduler_domains_and_reference(tmp_path, reverse, windowed):
+    host = producer(PROCESS) + producer('org.test.local', 200, platform='harmony')
+    android = producer(PROCESS, 300)
+    target, baseline = (android, host) if reverse else (host, android)
+    out = sync.execute(tmp_path, target, baseline, selected_platform='guest', application_name='',
+                       frame_cards=True, windowed=windowed)
+    domains = dict(target='aosp', baseline='guest') if reverse else dict(target='guest', baseline='aosp')
+    for source in out['analysis']['sources']:
+        domain = domains[source['side']]
+        assert source['frame_platform'] == source['analysis_platform'] == domain
+        assert source['priority_semantics'] == ('higher_number_is_higher' if domain=='guest'
+                                                else 'linux_sched_lower_number_is_higher')
+    _, match, ref = sync.match_for(out, 301 if reverse else 101)
+    assert match['correspondence_use'] == 'matched'
+    assert ref['scope']['application_environment'] == domains['baseline']
+    assert {p['side']:p['platform'] for p in out['analysis']['operation_frame_profiles']} == domains
+
+
 def compare(tmp_path, monkeypatch, target, baseline, *, declared=False, baseline_index=19, **events):
     request = sync._request
 

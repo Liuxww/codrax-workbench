@@ -363,7 +363,8 @@ def prepare(outcome,manifest):
                 # Renderer fallback may borrow a cached physical frame view.
                 # Context belongs only to this exact observation's saved facts.
                 page[name]=dict(page[name])
-                if analysis.get('android_comparison_groups') and (environment:=(finding.get('scope') or {}).get('application_environment')):
+                if (analysis.get('android_comparison_groups') or manifest.get('config',{}).get('frame_platform')=='guest') and (
+                        environment:=(finding.get('scope') or {}).get('application_environment')):
                     page[name]['application_environment']=environment
                 context=finding.get('summary_context') or ((finding.get('frame_card') or {}).get('target') or {}).get('summary_context')
                 if context:page[name]['summary_context']=context

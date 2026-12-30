@@ -31,6 +31,9 @@ def trace_context(source, configuration):
             raise ValueError('declared Trace platform and flavor conflict')
         return dict(context, **({'platform':platform} if platform else {}),
                     trace_flavor=flavor or TRACE_PLATFORMS[platform], authority='source_metadata')
+    if selected == 'aosp' and source.get('analysis_platform') == 'aosp' and configuration.get('frame_platform') == 'guest':
+        return dict(context, platform='android', trace_flavor=TRACE_PLATFORMS['android'],
+                    authority='native_application_platform_detection')
     if selected == 'auto':
         detection = source.get('application_platform_detection') or {}
         if detection.get('android_runtime_observed') and detection.get('android_application_environment') == 'guest':

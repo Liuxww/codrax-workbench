@@ -825,6 +825,7 @@
       "members": [
         "resolve(selection): ScopeBatch",
         "AndroidComparisonGroups.assign(FrameDirectory, OperationBindings) projects android_comparison_groups by case, execution and producer in both directions. report_platform partitions counts while application_environment retains physical ownership.",
+        "Guest selection resolves guest or standalone Android per source. AndroidComparisonGroups checks both directions in a single report. Automatic multi-platform selection also partitions reports.",
         "AndroidComparisonGroups.bind_progress(operation_frame_profiles) links unique Harmony and Android steps by application, case, execution, operation index and business action without adding frame pairs.",
         "FrameDirectory.harmony_animations[source] keeps closed UI and RS intervals including normal scenes. ScopePlanner and the frame matcher share these intervals. Animation start and end use operation key event alignment.",
         "Frame card projection reads the physical callback start and source-local closed intervals. finding.animation_coverage keeps UI thread or RS process ownership. Guest host_rs means concurrent host activity only. Target and baseline retain independent evidence. Standalone AOSP omits this field.",

@@ -818,7 +818,8 @@ def run_trace(context, *, load_history, publish, resume=False, capture_case_rece
                           **marker_history)
                 if fragment_plan is not None:part['fragment_plan']=fragment_plan
                 request=_request(part, unit_id, fingerprint, implementation,output_profile='report')
-                if (has_baseline and context.config.get('frame_platform')=='auto' and
+                if (has_baseline and context.config.get('frame_platform') in ('auto','guest') and
+                        not context.config.get('frame_platform_by_side') and
                         len({source['side'] for source in batch['sources']})==1):
                     request['unpaired_execution']=1
                 # Each bounded case finishes native producers before its

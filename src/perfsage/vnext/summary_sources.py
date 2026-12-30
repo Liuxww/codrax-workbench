@@ -96,8 +96,12 @@ class SummarySourceInputs:
 
     def bind_report_platform(self, platform, summaries):
         """Keep standalone Android scans on their native runtime in both comparison directions."""
-        if (platform not in ('guest','aosp','harmony') or self.configuration.get('frame_platform') != 'auto'
-                or self.configuration.get('frame_platform_by_side')):
+        if self.configuration.get('frame_platform_by_side'):
+            return
+        selected = self.configuration.get('frame_platform')
+        if selected == 'guest':
+            platform = 'guest'
+        elif selected != 'auto' or platform not in ('guest','aosp','harmony'):
             return
         android = {s['source_id'] for s in summaries if s.get('analysis_platform') == 'aosp'
                    or (s.get('application_platform_detection') or {}).get('android_application_environment') == 'aosp'}
@@ -112,10 +116,10 @@ class SummarySourceInputs:
         if request.get('schema') != 'native-summary-frame-scan-request/1':
             return request
         config = request['configuration']
-        if config.get('frame_platform') == 'auto' and not config.get('frame_platform_by_side'):
+        if config.get('frame_platform') in ('auto','guest') and not config.get('frame_platform_by_side'):
             source = self.sources.get(request['source']['source_id'], request['source'])
             platform = source_platform(config, source)
-            if platform != 'auto':
+            if platform != config['frame_platform']:
                 return dict(request, configuration=dict(config, frame_platform=platform))
         return request
 

@@ -7200,7 +7200,7 @@ FrameMatchPlan plan_frame_matches(const SourceSet& sources,const ScopePlan& plan
                 backward_plan.by_target_scope.emplace(counterpart,std::move(mirror));
             }
             V reference_scope=copy(observation_scope(plan.scopes[target->second].observation));
-            if(source.descriptor.at("auto_frame_groups").integer()&&frame.frame_platform==1)
+            if(!source.descriptor.at("application_platform_detection").null()&&frame.frame_platform==1)
                 reference_scope["application_environment"]=source.descriptor.at("application_platform_detection").at("android_application_environment");
             if(auto* fields=std::get_if<O>(&reference_scope.data)) {
                 fields->erase("frame_application");

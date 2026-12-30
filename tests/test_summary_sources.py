@@ -97,7 +97,7 @@ def test_summary_borrow_rejects_unbounded_or_unknown_sources(tmp_path,identities
         with owner.borrow(identities,lambda:None):pass
 
 
-@pytest.mark.parametrize('page', ['harmony', 'guest'])
+@pytest.mark.parametrize('page', ['harmony', 'guest', None])
 @pytest.mark.parametrize('cached', [False, True])
 @pytest.mark.parametrize('android', ['target', 'baseline'])
 def test_auto_operation_reads_use_android_source_on_both_report_pages(tmp_path, monkeypatch, page, cached, android):
@@ -109,8 +109,10 @@ def test_auto_operation_reads_use_android_source_on_both_report_pages(tmp_path, 
     raw = inputs(tmp_path).sources
     peer = 'target' if android == 'baseline' else 'baseline'
     sources = [raw[peer], raw[android], dict(raw[android], source_id='other')]
-    config = dict(frame_platform='auto', summary_architecture=summary_framewise.ARCHITECTURE)
+    selection = 'auto' if page else 'guest'
+    config = dict(frame_platform=selection, summary_architecture=summary_framewise.ARCHITECTURE)
     context = SimpleNamespace(manifest=dict(config=config, sources=sources), report_platform=page, run=tmp_path)
+    page = page or 'guest'
     receipts = [dict(source_id=peer, analysis_platform='all'),
                 dict(source_id=android, analysis_platform='aosp'),
                 dict(source_id='other', analysis_platform='all',
@@ -135,7 +137,7 @@ def test_auto_operation_reads_use_android_source_on_both_report_pages(tmp_path, 
     assert operation_agent_summary.add_summaries(context, dict(overview={}, sources=receipts)) is True
     assert requests == [(peer, page, 'guest' if page == 'guest' else None),
                         (android, 'aosp', 'aosp'), ('other', page, 'guest' if page == 'guest' else None)]
-    assert config['frame_platform'] == 'auto' and all('frame_platform' not in row for row in sources)
+    assert config['frame_platform'] == selection and all('frame_platform' not in row for row in sources)
 
 
 @pytest.mark.parametrize('side', ['target', 'baseline'])

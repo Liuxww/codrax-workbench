@@ -570,6 +570,7 @@ function updateRadarThresholdHelp() {
   const known=Number.isSafeInteger(threshold) && threshold>=0;
   $('radar-frames-threshold-number').placeholder=known ? String(threshold) : '6';
   const platform=$('platform-select').value;
+  $('guest-platform-help').hidden=platform!=='guest';
   $('radar-frames-threshold-number').disabled=$('radar-threshold-field').hidden || platform==='harmony';
   $('radar-threshold-help').textContent=platform==='harmony' ? harmonyRadarHelp :
     (known ? `配置帧数阈值：${threshold} 帧。` : '')+'安卓和卓易通按记录的丢帧数判断。留空沿用配置，填写 0 也有效。'+

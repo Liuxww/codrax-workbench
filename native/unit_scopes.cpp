@@ -169,7 +169,8 @@ std::string selected_platform(const Value& descriptor,const Value& row) {
     const auto& by_side=row.at("frame_platform_by_side");
     auto value=object(by_side)?text(by_side.at(text(descriptor.at("side")))):std::string();
     if(value.empty())value=text(row.at("frame_platform"));if(value.empty())value=text(row.at("platform"));
-    if(value.empty()||value=="auto")value=text(descriptor.at("frame_platform"));
+    if(value.empty()||value=="auto"||(value=="guest"&&!descriptor.at("application_platform_detection").null()))
+        value=text(descriptor.at("frame_platform"));
     if(value.empty())value=text(descriptor.at("platform"));
     if(value.empty())value=text(descriptor.at("analysis_platform"));
     std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return char(std::tolower(c));});
@@ -3358,6 +3359,7 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
         const bool threshold_samples=detection.at("_operation_threshold_counts").integer()!=0;
         const bool count_aosp=aosp_platform(normalize_platform(source_lease.descriptor,range_policy));
         const bool by_frame=source_lease.descriptor.at("auto_frame_groups").integer()!=0;
+        const bool check_parent=by_frame||source_lease.descriptor.at("frame_platform").text()=="guest";
         for(const auto& thread:source_lease.store->function_threads()) {
             if(!application_frame_thread(*source_lease.store,thread.first)||
                (by_frame&&excluded_auto_frame_owner(*source_lease.store,thread.first,by_frame)))continue;
@@ -3365,7 +3367,7 @@ void auto_interval_scopes(perfsage::unit::ScopePlan& plan,perfsage::unit::FrameD
             if((i&4095u)==0)check_cancelled(control);
             const auto& fn=thread.second[i];if(!fn.closed||fn.end()<=fn.start())continue;
             std::smatch match;if(!std::regex_search(fn.name(),match,frame_timeline))continue;
-            if(by_frame) {
+            if(check_parent) {
                 // A timeline annotation inside ReceiveVsync belongs to that
                 // callback. Do not also count it as an Android submission.
                 auto parent=fn.parent;
