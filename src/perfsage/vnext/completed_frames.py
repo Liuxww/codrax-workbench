@@ -341,19 +341,36 @@ def _save_database(run,request,outcome,guard,publication_guard,cancelled):
     return _reference(request,outcome,path,identity,digest)
 
 
-def committed_reference(run,request):
+def committed_reference(run,request,*,identity=None,require_complete=False,encoded=None):
     """Recover a finished publication, including reported-but-unfinished frames."""
     path=_read_path(run,request)
     if not Path(_native_path(path)).is_file():return None
-    identity=_request_identity(request)
+    identity=identity or _request_identity(request,encoded=encoded)
     with closing(sqlite3.connect(_read_uri(path),uri=True)) as db:
+        db.execute('BEGIN')
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='completed_unit'").fetchone():return None
         item=db.execute('SELECT data,digest FROM completed_unit WHERE identity=?',(identity,)).fetchone()
-    if item is None:return None
-    data,digest=item
-    if _digest(data)!=digest:raise NativeUnitRejected('completed frame metadata checksum mismatch')
-    saved=json.loads(data)
+        if item is None:return None
+        data,digest=item
+        if _digest(data)!=digest:raise NativeUnitRejected('completed frame metadata checksum mismatch')
+        saved=json.loads(data)
+        if require_complete:
+            # A successful header can include unfinished frames. Only a projection
+            # committed with that header can prove completion without decoding cards.
+            if str(_execution_status(saved['analysis'])).lower() not in ('succeeded','completed','pass'):return None
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='case_summary_v1'").fetchone():return None
+            projection=db.execute('SELECT data,digest FROM case_summary_v1 WHERE identity=? AND header=? '
+                                  'AND deferred IN (0,1)',(identity,digest)).fetchone()
+            if not projection:return None
+            packed,checksum=projection
+            if hashlib.sha256(packed).digest()!=checksum:
+                raise NativeUnitRejected('completed case summary checksum mismatch: '+request['unit_identity'])
+            rows=json.loads(zlib.decompress(packed))
+            if ([row['observation_id'] for row in rows]!=saved['frame_order'] or
+                    not all(row.get('frame_result_complete') is True for row in rows)):return None
+            observations=db.execute('SELECT observation FROM frame_result WHERE identity=? ORDER BY ordinal',(identity,))
+            if [row[0] for row in observations]!=saved['frame_order']:return None
     return dict(schema='completed-frame-result-reference/1',unit_identity=request['unit_identity'],
         analysis_fingerprint=request['analysis_fingerprint'],request_identity=identity,path=str(path),
-        frames=len(saved['frame_order']),reusable=False,source_identities=saved['receipt']['source_identities'],
+        frames=len(saved['frame_order']),reusable=require_complete,source_identities=saved['receipt']['source_identities'],
         implementation=request['implementation'],frame_card_schema=saved['analysis'].get('frame_card_schema'),header_sha256=digest)

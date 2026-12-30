@@ -24,7 +24,10 @@ def bounded_record(value):
     return True
 
 
-def _tokens(value,encoder,active,inline):
+def _tokens(value,encoder,active,inline,encoded=None):
+    if encoded and id(value) in encoded:
+        yield encoded[id(value)]
+        return
     if value is inline or bounded_record(value):
         yield encoder.encode(value)
         return
@@ -43,18 +46,18 @@ def _tokens(value,encoder,active,inline):
             for position,(key,child) in enumerate(value.items()):
                 if position:yield encoder.item_separator
                 yield encoder.encode(key);yield encoder.key_separator
-                yield from _tokens(child,encoder,active,inline)
+                yield from _tokens(child,encoder,active,inline,encoded)
             yield '}'
         else:
             yield '['
             for position,child in enumerate(value):
                 if position:yield encoder.item_separator
-                yield from _tokens(child,encoder,active,inline)
+                yield from _tokens(child,encoder,active,inline,encoded)
             yield ']'
     finally:active.remove(identity)
 
 
-def utf8_chunks(value, encoder, *, inline=None):
+def utf8_chunks(value, encoder, *, inline=None,encoded=None):
     """Preserve encoder bytes/order without assembling a complete container.
 
     An explicitly supplied metadata object is encoded as one token, as is
@@ -64,7 +67,7 @@ def utf8_chunks(value, encoder, *, inline=None):
     limit = 16384  # A Unicode code point needs at most four UTF-8 bytes.
     pending = []
     length = 0
-    for token in _tokens(value,encoder,set(),inline):
+    for token in _tokens(value,encoder,set(),inline,encoded):
         offset = 0
         while offset < len(token):
             count = min(limit - length, len(token) - offset)

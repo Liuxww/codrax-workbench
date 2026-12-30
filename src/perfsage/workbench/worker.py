@@ -573,7 +573,8 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
             # which bypass submit_analysis and its per-file checks.
             published_only=bool(resume_stage==PUBLISHED_FRAME_RESUME and job['explicit_resume'] and job['engine_run_id'])
             with store.db() as db:
-                require_available(db,request,allow_missing_inputs=published_only)
+                require_available(db,request,allow_missing_inputs=published_only,
+                    defer_files=job['explicit_resume'] and job['engine_run_id'] and request.get('kind','trace')=='trace')
             if (not job['engine_run_id'] and has_platform_case_filter(request) and
                 analysis_trace_count(store,request,only_side='target')==0):
                 unfiltered=dict(request,frame_platform='all',frame_platform_by_side={})
@@ -584,13 +585,17 @@ def execute_job(store,job_id,attempt,*,summary_model=None,compute_admission=None
             if projection.get('shared_downloads'):
                 if compute_admission is None:raise RuntimeError('version download pool missing from worker gate')
                 download_admission=compute_admission.acquire_download
+            status=reconcile_mapping(store,job)
+            if (job['explicit_resume'] and job['engine_run_id'] and request.get('kind','trace')=='trace'
+                    and (not status or status['run_id']!=job['engine_run_id'])):
+                raise WorkbenchError('invalid_frozen_request',409)
+            if job['explicit_resume']:
+                print('stage=resume_mapping job_id=%s attempt=%s status=%s run_id=%s' %
+                      (job_id,attempt,'found' if status else 'missing',status['run_id'] if status else '-'),flush=True)
             if request.get('kind','trace')=='trace' and owns_versions(store,request):
                 source_lifecycle=VersionSourceLifecycle(store,job,request,
                     lambda:cancellation_requested(store,job_id,attempt),
-                    progress,download_admission=download_admission)
-            status=reconcile_mapping(store,job)
-            if published_only and (not status or status['run_id']!=job['engine_run_id']):
-                raise WorkbenchError('invalid_frozen_request',409)
+                    progress,download_admission=download_admission,**({'mapped':True} if status else {}))
             if status is None and request.get('submission_identity')=='background-shared/1':
                 progress('submit',submission_identity='background')
                 from .analysis_reuse import background_shared_identity

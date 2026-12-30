@@ -62,6 +62,10 @@ def persist_analysis(context: AnalysisContext, validated: ValidatedAnalysis, *, 
     manifest = context.manifest
     result = validated.result
     if terminal:
+        from .summary_publication import SUMMARY_INPUT,save_summary_input
+        if ((context.run/SUMMARY_INPUT).is_file() and
+                (context.resumed_summary or {}).get('stage')!='ready'):
+            save_summary_input(context,result,cancelled,stage='ready')
         from .goal_review import delivery
         # A retry must replace the previous goal outcome even when all gaps closed.
         if outcome:=delivery(result):
@@ -305,7 +309,7 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
         return persist_analysis(context,ValidatedAnalysis(result=result,groups=[]),
             finding_reader=publication.finding_reader,cancelled=cancelled)
     publication.state['unit']='platforms'
-    finished=0
+    finished=len(publication.completed)
     with publication:
         def summarize(selected_context,cancelled):
             nonlocal finished
@@ -345,7 +349,11 @@ def _publish_platform_reports(context,result,rows,cancelled,*,resume=False):
                 reports[key]={**meta,'overview':scoped['overview']}
                 finished+=1
                 publication.platform_finished(key,finished)
-        run_platform_summaries(context,scheduled,summarize,cancelled)
+                if finished<len(scheduled):
+                    from .summary_publication import save_summary_input
+                    save_summary_input(context,dict(result,platform_reports=reports),cancelled,
+                                       stage='progress',completed=publication.completed)
+        run_platform_summaries(context,[key for key in scheduled if key not in publication.completed],summarize,cancelled)
         result=persist_analysis(context,ValidatedAnalysis(result=dict(result,platform_reports=reports),groups=[]),
             finding_reader=publication.finding_reader,cancelled=cancelled)
         publication.state.update(finished=len(scheduled),report_available=True)

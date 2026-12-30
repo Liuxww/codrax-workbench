@@ -41,7 +41,7 @@ def validate_version_provider(frozen,provider):
 
 
 class VersionSourceLifecycle:
-    def __init__(self,store,job,request,cancelled,progress,*,download_admission=None):
+    def __init__(self,store,job,request,cancelled,progress,*,download_admission=None,mapped=False):
         self.store,self.job,self.request=store,job,request
         self.download_admission=download_admission
         self.cancelled,self.progress=cancelled,progress
@@ -66,6 +66,7 @@ class VersionSourceLifecycle:
                 self._ownership.enter_context(version_trace_retention.gate(store,job['id']).hold())
                 self.budget=TraceBudget(store,job['id'])
                 self._ownership.callback(self.budget.close)
+            self.mapped=mapped
             self._plan()
             logging.getLogger(__name__).warning(
                 'stage=version_case_pipeline trace_workers=%s download_workers=%s resident_limit_bytes=%s sources=%s shared_downloads=%s',
@@ -146,10 +147,13 @@ class VersionSourceLifecycle:
             frozen=json.loads(data['request'])
             frozen['limits']=dict(frozen.get('limits',{}),**current_limits)
             from .dataset_deletion import require_available
-            with self.store.db() as db:require_available(db,{},data['id'])
+            with self.store.db() as db:require_available(db,{},data['id'],defer_files=self.mapped)
             if frozen.get('version_abandoned') or frozen.get('version_cleanup',{}).get('status') in ('cleaning','failed','released'):
                 raise WorkbenchError('version_data_cleaned',410)
             if not frozen.get('version_groups'):
+                # The acknowledged engine request already owns the ordinary
+                # side of a mixed comparison. Only download locators are needed.
+                if self.mapped:continue
                 entries=frozen_inputs(self.store,self.job,dict(self.request,dataset_ids=[data['id']]))
                 for entry in entries:
                     if entry['kind']!='trace':continue
@@ -190,11 +194,11 @@ class VersionSourceLifecycle:
                     row['plan_identity']=stable_id('source-plan',row)
                     entry=dict(dataset=data,request=frozen,group=group,item=item,context=context,source=row)
                     asset=legacy[data['id']].get(key)
-                    if asset and Path(asset['storage_path']).is_file():
+                    if asset:
                         entry['legacy_file']=asset
                     self.objects[ref]=entry
                     self.sources.append(row)
-        if not any(row['side']=='target' for row in self.sources):raise WorkbenchError('test_case_unavailable',409)
+        if not self.mapped and not any(row['side']=='target' for row in self.sources):raise WorkbenchError('test_case_unavailable',409)
 
     def _unit_key(self,sources):
         unit=stable_id('version-unit-inputs',[row['source_id'] for row in sources])
@@ -206,7 +210,9 @@ class VersionSourceLifecycle:
         directories={}
         weight=0
         for entry in entries:
-            if entry.get('legacy_file'):continue
+            if entry.get('legacy_file'):
+                if Path(entry['legacy_file']['storage_path']).is_file():continue
+                del entry['legacy_file']
             dataset=entry['dataset']['id']
             if dataset not in directories:
                 directories[dataset]=version_trace_files.cache_directory(

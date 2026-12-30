@@ -2191,7 +2191,9 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             with nullcontext(catalog) if catalog_only else store.db() as db:
                 from .dataset_deletion import require_available
                 frozen=json.loads(row['request'])
-                require_available(db,frozen,row['dataset_id'])
+                deferred=(row['engine_run_id'] and row['kind']=='analysis' and frozen.get('kind','trace')=='trace'
+                          and row['status'] in ('failed','cancelled','recovery_required'))
+                missing=require_available(db,frozen,row['dataset_id'],defer_files=deferred)
                 version_datasets(db,row['kind'],frozen,row['dataset_id'])
         except WorkbenchError as error:
             shared_denied=error.code in ('import_root_disabled','import_root_changed')
@@ -2205,6 +2207,7 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
             from .analysis_reuse import compatible_resume_run
             incompatible=(row['error_code']=='analysis_engine_changed' and
                           (catalog_only or not (published_run or compatible_resume_run(store,row))))
+            if missing:return ([] if incompatible else ['resume'])+deletion
             return (['rerun'] if incompatible else ['resume','rerun'])+deletion
         if row['status'] in ('completed','partial'):
             if catalog_only:return ['rerun']+archive_actions+deletion
@@ -2623,8 +2626,10 @@ def create_app(workspace, *, hosts=('127.0.0.1:8765',), origins=('http://127.0.0
                 result=request_cancel(db,job_id,expected_attempt=current['attempt'])
             else:
                 from .version_lifecycle import check_job
-                check_job(db,row['kind'],json.loads(row['request']),row['dataset_id'],ignore_job=job_id,
-                          allow_missing_inputs=resume_stage==PUBLISHED_FRAME_RESUME)
+                frozen=json.loads(row['request'])
+                check_job(db,row['kind'],frozen,row['dataset_id'],ignore_job=job_id,
+                          allow_missing_inputs=resume_stage==PUBLISHED_FRAME_RESUME,
+                          defer_files=row['engine_run_id'] and row['kind']=='analysis' and frozen.get('kind','trace')=='trace')
                 from .job_authority import request_resume
                 result=request_resume(db,job_id,current['attempt'],current['status'],actor['id'],
                                       compatible_engine_run_id=compatible_run,allow_incomplete_summary=allow_incomplete_summary,resume_stage=resume_stage)

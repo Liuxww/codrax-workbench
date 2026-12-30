@@ -12,8 +12,61 @@ from .execution_control import check_cancelled
 
 LOG=logging.getLogger(__name__)
 NAME='summary-progress.json'
+SUMMARY_INPUT='summary-input.json'
 PUBLISHED_FRAME_RESUME='published_frame_investigation'
 FRAME_HEADER=('schema','frame_card_schema','status','run_id','analysis_fingerprint')
+
+
+def save_summary_input(context,result,cancelled,*,stage,completed=()):
+    """Freeze the summary projection, not another copy of the frame population."""
+    from perfsage.report_recovery import fenced_json
+    from .frame_card_report import CardRecords
+    rows=result.get('findings')
+    if not isinstance(rows,CardRecords) or not (context.run/'native-unit-order.json').is_file():return
+    paths=rows.source.io_paths
+    snapshot=dict(schema='summary-input/1',progress=dict(stage=stage,completed=list(completed)),
+        result={k:v for k,v in result.items() if k!='findings'},
+        headers=[ref['header_sha256'] for ref in rows.source.references],
+        baseline_summaries=rows.baseline_summaries,platform_units=rows.platform_units,
+        inode_names=None if paths is None else {
+            source:[[dev,ino,name] for (dev,ino),name in names.items()]
+            for source,names in paths.names.items() if names})
+    fenced_json(context.run/SUMMARY_INPUT,snapshot,context.publication_guard,
+                lambda:check_cancelled(cancelled),ensure_ascii=False,separators=(',',':'))
+
+
+def restore_summary_input(run,manifest,fingerprint,cancelled):
+    """Only a matching immutable unit order may supply the saved frame reader."""
+    from .completed_reports import CompletedReportSource
+    from .frame_card_report import CardRecords
+    from .frame_card_records import SCHEMA
+    from .inode_paths import InodePaths
+    from .native_checkpoints import _document
+    from .completed_frames import _read_path
+    snapshot=_document(run/SUMMARY_INPUT)
+    result=snapshot['result']
+    if (snapshot['schema']!='summary-input/1' or result['run_id']!=run.name
+            or result['frame_card_schema']!=SCHEMA or result['analysis_fingerprint']!=fingerprint):
+        return None
+    order=_document(run/'native-unit-order.json')
+    if (order['schema']!='native-analysis-unit-order/1' or order['analysis_fingerprint']!=fingerprint
+            or order['implementation']!=native_unit.implementation_identity()):return None
+    refs=order['receipts']
+    if snapshot['headers']!=[ref['header_sha256'] for ref in refs]:
+        raise ValueError('summary input differs from committed frame headers')
+    for ref in refs:
+        check_cancelled(cancelled)
+        if ref['analysis_fingerprint']!=fingerprint or Path(ref['path'])!=_read_path(run,ref):
+            raise ValueError('summary input differs from frozen frame location')
+    source=CompletedReportSource(refs,cancelled)
+    if snapshot['inode_names'] is not None:
+        source.io_paths=InodePaths(manifest['sources'],cancelled)
+        source.io_paths.names={key:{(dev,ino):name for dev,ino,name in names}
+                               for key,names in snapshot['inode_names'].items()}
+    rows=CardRecords(source)
+    rows.platform_units=snapshot['platform_units']
+    rows.baseline_summaries=snapshot['baseline_summaries']
+    return dict(result,findings=rows),snapshot['progress']
 
 
 def published_frame_input(run, *, preview=False):
@@ -384,6 +437,7 @@ class SummaryPublication:
         self.saved_supplements={}
         self.frame_limited=Event()
         self.frame_progress={}
+        self.completed=list((getattr(context,'resumed_summary',None) or {}).get('completed',()))
         self.state=dict(stage='summarizing',run_id=context.manifest['run_id'],summary_unbounded=True,started_at=time(),finished=0,
             total=total,unit='operations',report_available=False,revision=0)
 
@@ -407,6 +461,8 @@ class SummaryPublication:
             with getattr(self.context,'publication_guard',nullcontext)():
                 check_cancelled(self.cancelled)
                 atomic_json(path,self.state,ensure_ascii=False)
+                if self.state.get('terminal_published'):
+                    (path.parent/SUMMARY_INPUT).unlink(missing_ok=True)
         except native_unit.NativeUnitCancelled:raise
         except Exception:
             check_cancelled(self.cancelled);LOG.exception('stage=summary_progress status=deferred')
@@ -418,10 +474,14 @@ class SummaryPublication:
                 check_cancelled(self.cancelled);LOG.exception('stage=summary_report_registration status=deferred')
 
     def __enter__(self):
+        from .frame_card_report import CardRecords
+        if isinstance(self.rows,CardRecords) and not self.context.resumed_summary:
+            save_summary_input(self.context,self.result,self.cancelled,stage='input')
         self._notify()
         return self
 
     def platform_finished(self,platform,finished):
+        self.completed.append(platform)
         self.state['finished']=finished
         for name in ('platform_progress','frame_progress'):
             if self.state.get(name,{}).get('platform')==platform:
@@ -473,6 +533,8 @@ class SummaryPublication:
             from .run_publication import persist_analysis
             from .run_pipeline import ValidatedAnalysis
             from .operation_agent_summary import pending_summary_snapshot
+            # A preview render can itself be interrupted after statistics completed.
+            save_summary_input(self.context,result,self.cancelled,stage='progress',completed=self.completed)
             snapshot=result if self.state.get('unit')=='frames' else pending_summary_snapshot(result,self.context.manifest.get('config') or {})
             persist_analysis(self.context,ValidatedAnalysis(result=snapshot,groups=[]),finding_reader=self.finding_reader,
                 cancelled=self.cancelled,terminal=False)

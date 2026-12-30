@@ -87,6 +87,32 @@ def test_admission_and_actions(ready,tmp_path,change):
         assert client.post(base+'/jobs',json=dict(payload,request_key='new'),headers=h).status_code==202
 
 
+def test_mapped_resume_skips_ordinary_side_of_version_plan(ready,monkeypatch):
+    from perfsage.workbench.version_source_lifecycle import VersionSourceLifecycle
+    store,client,h,_,payload,key,_=ready
+    job=begin(store,key)
+    request=json.loads(job['request'])
+    ack=worker.submit_analysis(store,job,request)
+    assert worker.reconcile_mapping(store,job)['run_id']==ack['run_id']
+    worker.finish(store,key,1,'failed','fixture_interruption')
+    with store.db(write=True) as db:
+        db.execute("UPDATE datasets SET request=json_set(request,'$.input_reconciliation',json(?)) WHERE id=?",
+                   (json.dumps(dict(missing_asset_ids=['offline'])),payload['dataset_ids'][0]))
+    assert client.post(API+'/jobs/'+key+'/resume',headers=h,json={}).status_code==202
+    resumed=begin(store,key,1)
+    monkeypatch.setattr(worker,'frozen_inputs',lambda *a,**k:pytest.fail('mapped ordinary Trace re-scanned'))
+    owner=VersionSourceLifecycle(store,resumed,request,lambda:False,lambda *a,**k:None,mapped=True)
+    try:assert not owner.sources
+    finally:owner.close()
+    calls=[]
+    def execute(workspace,run_id,**options):
+        calls.append((run_id,options['resume']))
+        return dict(run_id=run_id,status='cancelled')
+    monkeypatch.setattr(worker.tasks,'execute_task',execute)
+    worker.execute_job(store,key,2)
+    assert calls==[(ack['run_id'],True)]
+
+
 def test_revocation_after_resume_admission_stops_mapped_engine(ready,monkeypatch):
     store,client,h,_,_,key,row=ready
     job=begin(store,key)

@@ -82,6 +82,7 @@ class AnalysisContext:
     report_platform: Optional[str] = None
     operation_forecast: Optional['OperationForecast'] = field(default=None,repr=False,compare=False)
     summary_resources: Optional[SummaryResources] = field(default=None,repr=False,compare=False)
+    resumed_summary: Optional[dict] = None
 
     def execution_input(self):
         """Borrow frozen input and execution resources, without exposing Catalog."""

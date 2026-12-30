@@ -232,7 +232,7 @@ def test_explicit_version_retry_never_runs_operations_native_or_codrax(tmp_path,
             review=dict(version_input_id='superseded'))
         write_result(run/'analysis.json',saved)
     monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
-    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:None)
+    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:pytest.fail('saved version retry probed Trace'))
     monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
     def forbidden(*a,**k):raise AssertionError('version retry started other analysis')
     monkeypatch.setattr(native_execution,'run_trace',forbidden)
@@ -265,7 +265,7 @@ def test_explicit_version_retry_never_runs_operations_native_or_codrax(tmp_path,
     assert marker['terminal_published'] and marker['finished']==marker['total']==1
 
 
-@pytest.mark.parametrize('damage',['fingerprint','kernel','source','missing_analysis','schema'])
+@pytest.mark.parametrize('damage',['fingerprint','kernel','missing_analysis','schema'])
 def test_version_only_retry_rejects_invalid_saved_native_proof_without_fallback(tmp_path,monkeypatch,damage):
     from perfsage.vnext import engine,native_checkpoints,native_execution
     from perfsage.vnext.result_store import write_result
@@ -273,7 +273,6 @@ def test_version_only_retry_rejects_invalid_saved_native_proof_without_fallback(
     if damage=='schema':saved['frame_card_schema']='unknown';write_result(run/'analysis.json',saved)
     if damage=='missing_analysis':(run/'analysis.json').unlink()
     monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'changed' if damage=='fingerprint' else 'frozen')
-    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:'changed' if damage=='source' else None)
     monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:damage!='kernel')
     monkeypatch.setattr(native_execution,'run_trace',lambda *a,**k:pytest.fail('invalid version retry ran native fallback'))
     with pytest.raises(ValueError,match='retry proof'):engine._analyze_run(run,resume=True,resume_stage='version_summary_only')
@@ -1142,7 +1141,7 @@ def test_saved_summary_resume_survives_report_replacement_without_native_continu
     from perfsage.vnext.result_store import write_result,read_result
     run,saved=_saved_summary_fixture(tmp_path);publications=[]
     monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'frozen')
-    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:None)
+    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:pytest.fail('saved summary probed Trace'))
     monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:True)
     def forbidden(*a,**k):raise AssertionError('saved summary restarted native analysis')
     monkeypatch.setattr(native_execution,'run_trace',forbidden)
@@ -1173,7 +1172,7 @@ def test_saved_summary_resume_survives_report_replacement_without_native_continu
     assert json.loads((run/'summary-progress.json').read_text('utf8'))['terminal_published'] is True
 
 
-@pytest.mark.parametrize('mismatch',['fingerprint','kernel','source','status','schema'])
+@pytest.mark.parametrize('mismatch',['fingerprint','kernel','status','schema'])
 def test_saved_summary_resume_keeps_native_path_when_saved_analysis_cannot_be_reused(tmp_path,monkeypatch,mismatch):
     from perfsage.vnext import engine,native_checkpoints,native_execution
     from perfsage.vnext.result_store import write_result
@@ -1182,7 +1181,6 @@ def test_saved_summary_resume_keeps_native_path_when_saved_analysis_cannot_be_re
     if mismatch=='schema':saved['frame_card_schema']='different schema'
     write_result(run/'analysis.json',saved)
     monkeypatch.setattr(engine,'_analysis_fingerprint',lambda *a:'different' if mismatch=='fingerprint' else 'frozen')
-    monkeypatch.setattr(engine,'_source_snapshot_error',lambda *a:'source changed' if mismatch=='source' else None)
     monkeypatch.setattr(native_checkpoints,'completed_kernel_matches',lambda *a:mismatch!='kernel')
     def forbidden(*a,**k):raise AssertionError('unverified saved result entered summary-only path')
     monkeypatch.setattr(engine,'publish_trace',forbidden)
@@ -1194,7 +1192,9 @@ def test_saved_summary_resume_keeps_native_path_when_saved_analysis_cannot_be_re
 
 def test_cancellation_while_spooling_saved_summary_closes_owned_rows(tmp_path,monkeypatch):
     from perfsage.vnext import engine,native_checkpoints,native_execution,external_rows
-    run,_=_saved_summary_fixture(tmp_path);before=(run/'analysis.json').read_bytes();cancelled=[False];owned=[]
+    run,saved=_saved_summary_fixture(tmp_path)
+    (run/'analysis.json').write_text(json.dumps(saved),encoding='utf8')
+    before=(run/'analysis.json').read_bytes();cancelled=[False];owned=[]
     original=external_rows.JsonRows
     class TrackedRows(original):
         def __init__(self,*a,**k):super().__init__(*a,**k);owned.append(self)

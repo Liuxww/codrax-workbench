@@ -60,7 +60,7 @@ def _resume_sources_available(run,manifest,workers,cancelled):
 
 
 def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_guard=nullcontext,source_lifecycle=None,capture_case_receipt=False,cancelled=None,summary_model=None,summary_observer=None,resume_stage=None,compute_admission=None):
-    from .summary_publication import PUBLISHED_FRAME_RESUME,published_frame_input
+    from .summary_publication import PUBLISHED_FRAME_RESUME,published_frame_input,SUMMARY_INPUT,restore_summary_input
     if type(capture_case_receipt) is not bool:raise ValueError('derived receipt request must be boolean')
     if resume_stage not in (None,'version_summary_only',PUBLISHED_FRAME_RESUME):raise ValueError('unknown summary resume stage')
     if resume_stage and (not resume or capture_case_receipt):raise ValueError('summary resume requires explicit non-capture resume')
@@ -97,7 +97,17 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         analysis_fingerprint=_analysis_fingerprint(manifest,backend)
     existing_path=run/'analysis.json'
     summary_resume=None
-    if resume_published:
+    checkpoint=None
+    if (resume and not capture_case_receipt and not summary_published and resume_stage!='version_summary_only'
+            and (run/SUMMARY_INPUT).is_file()):
+        checkpoint=restore_summary_input(run,manifest,analysis_fingerprint,cancelled or (lambda:False))
+        if checkpoint and checkpoint[1]['stage']=='input' and existing_path.is_file():
+            # An intermediate report contains newer operation and frame conclusions.
+            checkpoint=None
+    if checkpoint:
+        if 'effective_operation_scopes' in checkpoint[0]:
+            manifest=dict(manifest,local_scopes=checkpoint[0]['effective_operation_scopes'])
+    elif resume_published:
         from .result_store import ResultReader
         saved_reader=ResultReader(existing_path)
         summary_resume=(saved_reader.read_metadata(),saved_reader)
@@ -116,12 +126,14 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                     write_json(summary_path,dict(run_id=manifest['run_id'],stage='native_resume',
                         summary_unbounded=False,terminal_published=False))
         from .native_checkpoints import completed_kernel_matches
+        from .frame_card_records import SCHEMA as FRAME_CARD_SCHEMA
         reusable=(existing.get('analysis_fingerprint')==analysis_fingerprint
+                and existing.get('run_id')==manifest['run_id']
                 and completed_kernel_matches(run)
                 and existing.get('status')=='succeeded' and (not capture_case_receipt
                     or _has_single_case_receipt(run,analysis_fingerprint))
-                and _resume_sources_available(run,manifest,workers,cancelled))
-        from .frame_card_records import SCHEMA as FRAME_CARD_SCHEMA
+                and (not capture_case_receipt and existing.get('frame_card_schema')==FRAME_CARD_SCHEMA
+                     or _resume_sources_available(run,manifest,workers,cancelled)))
         if resume_stage=='version_summary_only':
             from .summary_publication import version_summary_retry_input
             if not reusable or not version_summary_retry_input(run,existing):
@@ -135,7 +147,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
             if not report_path(run).is_file():
                 render_run(run,publication_guard=publication_guard,cancelled=cancelled or (lambda:False))
             return read_json(existing_path)
-    if resume_stage and summary_resume is None:raise ValueError('saved version summary retry proof is unavailable')
+    if resume_stage and summary_resume is None and not checkpoint:raise ValueError('saved version summary retry proof is unavailable')
     if summary_resume and 'effective_operation_scopes' in summary_resume[0]:
         manifest=dict(manifest,local_scopes=summary_resume[0]['effective_operation_scopes'])
     catalog=Catalog(run.parent/'catalog.sqlite');catalog.stage(manifest['run_id'],'analyze','running')
@@ -154,6 +166,7 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
         summary_model=summary_model,
         summary_observer=summary_observer,
         compute_admission=compute_admission,
+        resumed_summary=checkpoint[1] if checkpoint else None,
     )
     LOG.warning('run_id=%s stage=scope_catalog status=loaded cases=%d operations=%d origin=import_snapshot',
                 manifest['run_id'],len({row.get('test_case_name') for row in manifest.get('local_scopes') or []}),
@@ -161,11 +174,35 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
     from .native_execution import run_trace
     from perfsage.native_unit import NativeUnitCancelled
     try:
+        if checkpoint:
+            from .run_publication import persist_analysis,ValidatedAnalysis
+            from .summary_publication import SummaryPublication
+            restored,progress=checkpoint
+            reason='summary_'+progress['stage']
+            LOG.warning('run_id=%s stage=resume status=reused reason=%s',manifest['run_id'],reason)
+            append_event(run,run_id=manifest['run_id'],stage='resume',status='reused',reason=reason)
+            if progress['stage']=='input':
+                return publish_trace(context,restored,[],cancelled=cancelled or (lambda:False))
+            rows=restored['findings']
+            try:
+                if progress['stage']=='progress':
+                    from .run_publication import resume_frame_investigation
+                    return resume_frame_investigation(context,restored,rows,cancelled=cancelled or (lambda:False))
+                publication=SummaryPublication(context,restored,rows,cancelled or (lambda:False))
+                if summary:
+                    publication.state.update(unit=summary.get('unit','operations'),total=summary.get('total',0),
+                                             finished=summary.get('total',0),revision=summary.get('revision',0))
+                result=persist_analysis(context,ValidatedAnalysis(result=restored,groups=[]),
+                    finding_reader=publication.finding_reader,cancelled=publication.cancelled)
+                publication.state.update(stage='summary_finalization',summary_complete=True,report_available=True)
+                publication.published()
+                return result
+            finally:rows.close()
         if summary_resume is not None:
-            from contextlib import nullcontext
+            from contextlib import ExitStack
             from perfsage.memory_observation import MemoryObservation
             from .external_rows import JsonRows
-            from .result_store import PreviewRows
+            from .result_store import PreviewRows,ResultFindings
             observation=MemoryObservation('summary_resume',run.name,full=False,timing=True)
             observation.mark('start')
             existing,reader=summary_resume
@@ -177,8 +214,23 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
             if sealed:
                 reader.verify_frame_payload(check=check_resume)
                 observation.mark('verify_sealed_frames')
-            with nullcontext(PreviewRows(reader)) if sealed else JsonRows(directory=run) as rows:
-                if not sealed:
+            with ExitStack() as stack:
+                if sealed:
+                    rows=PreviewRows(reader)
+                elif reader.index_start is not None:
+                    # Pin the indexed generation across atomic preview replacements.
+                    import os,shutil
+                    from tempfile import TemporaryDirectory
+                    directory=stack.enter_context(TemporaryDirectory(dir=run,prefix='.summary-'))
+                    pinned=Path(directory)/existing_path.name
+                    check_resume()
+                    try:os.link(existing_path,pinned)
+                    except OSError:shutil.copyfile(existing_path,pinned)
+                    rows=ResultFindings(pinned)
+                    check_resume()
+                    observation.mark('pin_indexed_frames')
+                else:
+                    rows=stack.enter_context(JsonRows(directory=run))
                     for row in reader.iter_findings():
                         check_resume()
                         rows.append_row(row)
@@ -189,7 +241,9 @@ def _analyze_run(run_dir,*,workers=None,backend=None,resume=False,publication_gu
                 if resume_stage=='version_summary_only':
                     from .summary_publication import retry_version_summary
                     return retry_version_summary(context,dict(existing,findings=rows),rows,cancelled=cancelled or (lambda:False))
-                if resume_published:
+                if (resume_published or existing['overview'].get('operation_summary_completed_stages') or
+                        any(meta['overview'].get('operation_summary_completed_stages')
+                            for meta in existing.get('platform_reports',{}).values())):
                     from .run_publication import resume_frame_investigation
                     return resume_frame_investigation(context,dict(existing,findings=rows),rows,cancelled=cancelled or (lambda:False))
                 return publish_trace(context,dict(existing,findings=rows),[],cancelled=cancelled or (lambda:False))

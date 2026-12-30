@@ -186,7 +186,7 @@ def _snapshot_files(snapshots,paths,registered_digests=None):
         if canonical not in snapshots:snapshots[canonical]=_input_identity(canonical,{},registered_digests)
 
 
-def _verify_task_inputs(request):
+def _verify_task_inputs(request,*,imported=False):
     """Analysis inputs need availability; tools/other inputs keep their checks."""
     inputs=list(request.get('inputs',[]))+list(request.get('baseline') or [])
     if request.get('metrics'):inputs.append(request['metrics'])
@@ -198,7 +198,13 @@ def _verify_task_inputs(request):
         inputs.extend(context.get('operation_files',[]))
         inputs.extend(context.get('io_map_files',[]))
         if context.get('io_map_file'):inputs.append(context['io_map_file'])
-    analysis_inputs={str(_input_path(path,request['configuration'],request['sources'])) for path in inputs}
+    analysis_inputs={str(Path(path).absolute() if imported else _input_path(path,request['configuration'],request['sources']))
+                     for path in inputs}
+    # A durable import owns the observation set. Admission of unfinished
+    # units checks the actual files; tools still need their frozen digests.
+    sources={path:key for path,key in request['sources'].items()
+             if not imported or path not in analysis_inputs}
+    if not sources:return
     def verify(item):
         path,identity=item
         if str(_input_path(path,request['configuration'],request['sources'])) in analysis_inputs:
@@ -208,9 +214,9 @@ def _verify_task_inputs(request):
     from ..query_runtime import bounded_results
     from .phase_progress import PhaseProgress
     workers=max(1,int(request['configuration'].get('workers',8)))
-    with PhaseProgress('task_input_availability',inputs=len(request['sources']),workers=workers) as progress:
-        with ThreadPoolExecutor(max_workers=min(workers,max(1,len(request['sources'])))) as pool:
-            for count,_ in enumerate(bounded_results(pool,verify,request['sources'].items(),workers),1):
+    with PhaseProgress('task_input_availability',inputs=len(sources),workers=workers) as progress:
+        with ThreadPoolExecutor(max_workers=min(workers,len(sources))) as pool:
+            for count,_ in enumerate(bounded_results(pool,verify,sources.items(),workers),1):
                 progress.update(finished=count)
 
 
@@ -599,12 +605,15 @@ def _execute_window_task(workspace,run_id,*,resume,defer_retention,source_lifecy
             revision=_engine_revision()
             if revision!=request['engine_revision'] and not _engine_revisions(expected=request['engine_revision']):
                 raise EngineChangedError('engine changed; submit a new task')
-            _verify_task_inputs(request)
+            if request['kind']!='trace':_verify_task_inputs(request)
         if request['kind']=='trace':
             from .engine import create_run,analyze_run
             from ..runtime_storage import execution_directory
             execution=execution_directory(workspace,run_id,'trace',request.get('runtime_storage'))
-            if not (execution/'import.json').is_file():
+            imported=(execution/'import.json').is_file()
+            if resume_stage!=PUBLISHED_FRAME_RESUME:
+                _verify_task_inputs(request,imported=resume and imported)
+            if not imported:
                 marker=execution/'task-initialization.json'
                 initialization=stable_id('task-initialization',request)
                 if execution.exists():

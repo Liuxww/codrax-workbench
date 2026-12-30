@@ -762,6 +762,9 @@ class ResultFindings(Sequence):
     def __iter__(self):
         return self.reader.iter_findings()
 
+    def close(self):
+        """Each iteration owns its file handle. The caller owns the indexed file."""
+
     def __getitem__(self,index):
         positions=range(len(self))
         if isinstance(index,slice):

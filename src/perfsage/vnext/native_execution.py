@@ -111,6 +111,22 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
 
     # Only small references survive prefetch planning, never the frame payloads.
     verified_replays={}
+    if direct and resume and on_unit is None and jobs[0]['request'].get('frame_cards_only'):
+        from . import completed_frames as frame_store
+        from .native_checkpoints import _ENCODER
+        from concurrent.futures import ThreadPoolExecutor
+        from ..query_runtime import bounded_results
+        # Frozen marker history is shared by all batches of this run. Preserve
+        # the exact request bytes without walking that tree for every lookup.
+        first=jobs[0]['request']['manifest']
+        encoded={id(first[k]):_ENCODER.encode(first[k]) for k in ('frame_marker_history','frame_marker_batches') if k in first}
+        def replay(job):
+            return frame_store.committed_reference(run,job['request'],encoded=encoded,require_complete=True)
+        lanes=min(input_workers,len(jobs))
+        with PhaseProgress('resume_batches',total=len(jobs),workers=lanes) as progress, ThreadPoolExecutor(max_workers=lanes) as pool:
+            for index,ref in enumerate(bounded_results(pool,replay,jobs,lanes,check)):
+                if ref:verified_replays[id(jobs[index])]=ref
+                progress.update(finished=index+1,reused=len(verified_replays),pending=index+1-len(verified_replays))
     def prepare_input_state(job,input_resources):
         started=perf_counter()
         check();request=job['request']
@@ -121,7 +137,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
             if saved is not None:
                 # A committed header alone cannot prove that all frames completed.
                 # Use it only to confirm the already verified unit under the run lock.
-                current=frame_store.committed_reference(run,request)
+                current=frame_store.committed_reference(run,request,identity=saved['request_identity'])
                 if current is None or any(current[k]!=saved[k] for k in ('request_identity','path','header_sha256')):
                     saved=None
             if saved is None:
@@ -129,7 +145,7 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
                 if cached_outcome is not None:saved=frame_store.reference(run,request,cached_outcome)
         elif not direct:
             saved=_saved(root,request,resume=resume)
-        if (saved or completed_frames) and any(_source_snapshot_error(row) for row in request['manifest']['sources']):
+        if saved and not direct and stage!='fragment_inventory' and any(_source_snapshot_error(row) for row in request['manifest']['sources']):
             saved=None;completed_frames=[];cached_outcome=None
         working=dict(unit_id=request['unit_identity'],manifest=request['manifest'],sources=[],committed=False)
         if saved and saved.get('reusable'):
@@ -232,9 +248,9 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         saved=prepared['saved'];cached_outcome=prepared['cached']
         completion_workers=1 if parallel and compute_workers>1 else slots
         if saved and saved.get('reusable'):
-            # The prepared header may wait for a compute turn. Revalidate its
-            # frozen source before reuse; never publish a stale queued replay.
-            if any(_source_snapshot_error(row) for row in request['manifest']['sources']):
+            # Frame results and fragment inventories are self-contained. Other
+            # checkpoint kinds still depend on their prepared source assets.
+            if not direct and stage!='fragment_inventory' and any(_source_snapshot_error(row) for row in request['manifest']['sources']):
                 raise native_unit.NativeUnitRejected('source changed after checkpoint preparation')
             complete_compute()
             if on_unit is not None:
@@ -504,14 +520,15 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
     def needs_preparation(job):
         request=job['request']
         if direct and resume:
+            if id(job) in verified_replays:return False
             from . import completed_frames as frame_store
             completed,_=frame_store.load(run,request,tokens='none')
-            if completed is not None and not any(_source_snapshot_error(row) for row in request['manifest']['sources']):
+            if completed is not None:
                 if on_unit is None:
                     verified_replays[id(job)]=frame_store.reference(run,request,completed)
                 return False
         saved=None if direct else _saved(root,request,resume=resume)
-        if saved and not any(_source_snapshot_error(row) for row in request['manifest']['sources']):
+        if saved and (stage=='fragment_inventory' or not any(_source_snapshot_error(row) for row in request['manifest']['sources'])):
             # Recovery resolves its own durable assets once inside prepare.
             # Do not decode a large checkpoint again merely to speculate IO.
             return False
@@ -526,7 +543,8 @@ def _execute_jobs(run,jobs,config,workers,guard,cancelled,*,resume,lifecycle=Non
         if directory_io:
             from .io_converter import DirectoryMaps
             native_unit.require_io_mapping()
-            sources=[source for job in trace_jobs for source in job['request']['manifest']['sources']]
+            sources=[source for job in trace_jobs if id(job) not in verified_replays
+                     for source in job['request']['manifest']['sources']]
             with timing.phase('io_map_load','run',1,len(sources)):
                 maps=DirectoryMaps(run,sources,io_config,cancelled=stopped)
             LOG.warning('stage=io_map_load status=completed run_id=%s directories=%d errors=%d',

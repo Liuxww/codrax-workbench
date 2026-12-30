@@ -58,7 +58,7 @@ def _sources_identity(sources):
             'test_case_name', 'test_case_execution_id')
     return [{key: row[key] for key in keys if row.get(key) is not None} for row in sources]
 
-def _request_identity(request):
+def _request_identity(request,*,encoded=None):
     # Attempts and task-owned staging locations do not redefine an observation.
     values={key: value for key, value in request.items()
             if key not in ('attempt', 'input_assets', 'continuation', 'budget_receipt', 'execution_slots',
@@ -67,7 +67,7 @@ def _request_identity(request):
     # The same frozen policy is present in every unit. Use CPython's encoder
     # for this metadata while source lists, scopes and plans stay streamed.
     config=(request.get('manifest') or {}).get('config')
-    for chunk in utf8_chunks(values,_ENCODER,inline=config):digest.update(chunk)
+    for chunk in utf8_chunks(values,_ENCODER,inline=config,encoded=encoded):digest.update(chunk)
     return digest.hexdigest()
 
 def _save_outcome(root, request, outcome, guard, cancelled, *, prepared=None):

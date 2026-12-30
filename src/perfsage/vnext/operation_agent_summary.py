@@ -638,6 +638,16 @@ def add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,stati
     def check():check_cancelled(lambda:cancelled() or cancellation_requested(context.run))
     try:
         check()
+        # A legacy final export may have reached disk before its terminal marker.
+        # Without a new investigation endpoint there is no remaining work to dispatch.
+        overview=result['overview']
+        if (resume_investigation and overview.get('summary_levels_id')
+                and (overview.get('main_agent') or {}).get('final')
+                and (overview.get('agent_version_summary') or {}).get('status')=='succeeded'
+                and not overview.get('operation_summary_deep_pending')
+                and not (context.manifest['config'].get('codrax') or {}).get('executables')
+                and getattr(context,'summary_model',None) and context.summary_model.get('enabled') is False):
+            return result
         if (resume_investigation and not result['overview'].get('operation_summary_deep_pending')
                 and (context.manifest['config'].get('summary_architecture')!='langchain-framewise-codrax/1'
                      or (result.get('report_layout') or {}).get('has_baseline') is False)):
@@ -1552,7 +1562,9 @@ def _add_summaries(context,result,*,cancelled=lambda:False,on_progress=None,sour
                 row=dict(row,operation_evidence=dict(evidence,preanalysis_pair_differences=differences))
             if focus and inputs[key].get('focus_questions'):
                 if custom or focus.get('policy') in ('version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
-                    row=analysis_focus.measure(row,inputs[key]['focus_questions'],source_inputs,check)
+                    questions=inputs[key]['focus_questions']
+                    if not (saved_quick_summary and 'focus_facts' in evidence and evidence.get('focus_questions')==questions):
+                        row=analysis_focus.measure(row,questions,source_inputs,check)
                     if focus.get('policy') in ('version-goal/6','version-goal/7','version-goal/8','version-goal/9','version-goal/10','version-goal/11','version-goal/12','version-goal/13','version-goal/14'):
                         row['operation_evidence']['focus_facts']=analysis_focus.summary_facts(row)
                 else:

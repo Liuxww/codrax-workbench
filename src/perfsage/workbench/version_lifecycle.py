@@ -74,9 +74,9 @@ def version_datasets(db, kind, request, dataset_id=None):
     return result
 
 
-def check_job(db, kind, request, dataset_id=None, ignore_job=None, *, allow_missing_inputs=False):
+def check_job(db, kind, request, dataset_id=None, ignore_job=None, *, allow_missing_inputs=False,defer_files=False):
     from .dataset_deletion import require_available
-    require_available(db,request,dataset_id,allow_missing_inputs=allow_missing_inputs)
+    require_available(db,request,dataset_id,allow_missing_inputs=allow_missing_inputs,defer_files=defer_files)
     ids = version_datasets(db, kind, request, dataset_id)
     if not ids:
         return

@@ -46,7 +46,8 @@ def _trace_url(finding,trace_urls=None):
     if urlsplit(value).scheme in ('http','https'):
         return value
     if trace_urls is not None and value in trace_urls:return trace_urls[value]
-    try:uri=Path(value).resolve().as_uri()
+    # Frozen evidence paths already identify their capture, including offline mounts.
+    try:uri=Path(value).absolute().as_uri()
     except (OSError,ValueError):return value
     if trace_urls is not None:trace_urls[value]=uri
     return uri
