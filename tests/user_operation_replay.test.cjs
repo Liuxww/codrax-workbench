@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 require('../static/replay_artwork.js');
 require('../static/user_operation_replay.js');
 const {buildCase,timeline}=globalThis.PerfSageReplay;
-const {phoneStateAt,pageOffset,illustratedPage,pairedLayouts,pageAt}=globalThis.PerfSageReplay;
+const {phoneStateAt,pageOffset,illustratedPage,pageComparison,pageAt}=globalThis.PerfSageReplay;
 
 test('load is pending until a display witness, and unknown components use neutral content',()=>{
   const events=[[5,'route_load','harmony',{component:'HalfPage60'},'owner',3],
@@ -252,20 +252,43 @@ test('three paired swipes advance the simulated feed, not the desktop, and resto
   }
 });
 
-test('paired layouts require matching app, platform and route and carry no media facts',()=>{
+test('the same observed route keeps independent layout hints and phase anchors',()=>{
   const profile=globalThis.PerfSageArtwork.lookup('微信');
   const raw={component:'DetailPage',kind:'list'};
   const other={...raw,kind:'chat',feature:'MessageList',line:33};
-  const left={platform:'android',profile,pages:[[1,raw]]},right={...left,pages:[[2,other]]};
-  const shared=pairedLayouts(left,right);
-  assert.deepEqual(illustratedPage(profile,raw,shared),{...raw,kind:'chat',sharedLayout:true});
-  for(const patch of [{platform:'guest'},{profile:null},{pages:[[2,{...other,component:'Other'}]]}]){
-    assert.equal(pairedLayouts(left,{...right,...patch}).size,0);
-  }
+  assert.equal(illustratedPage(profile,other).kind,'chat');
+  assert.equal(illustratedPage(profile,raw,new Map([['DetailPage','chat']])).kind,'neutral');
   const lane=(at,from)=>({end:1000,visual:{platform:'android',contacts:[],signals:[
     [at,'router_page',null,null,'android',{component:'Detail',from},'owner']]}});
   assert.equal(phaseGuide(lane(50,'a'),lane(150,'a'))[1].shared,150);
   assert.equal(phaseGuide(lane(50,'a'),lane(150,'b')).length,1);
+});
+
+test('Harmony phase alignment keeps same-named destinations on distinct paths separate',()=>{
+  const lane=(route_key,from_key)=>({end:1000,events:[
+    [100,'nav_destination',null,null,'harmony',{component:'Detail',from:'Home',route_key,from_key},'owner']]});
+  assert.equal(phaseGuide(lane('a','b'),lane('a','b')).length,2);
+  assert.equal(phaseGuide(lane('a','b'),lane('a','c')).length,1);
+  assert.equal(phaseGuide(lane('a','b'),lane('c','b')).length,1);
+});
+
+test('page comparison follows only its bound producer and capture in both directions',()=>{
+  const clock={source_id:'B',thread_id:11,start_ns:0,end_ns:500000000};
+  const page_evidence={routes:[],features:[]};
+  const comparison={status:'unknown',peer:clock,target_only:[],baseline_only:[]};
+  const target={run:{side:'target'},raw:{page_evidence,page_comparison:comparison}};
+  const baseline={run:{side:'baseline'},raw:{...clock,page_evidence}};
+  assert.equal(pageComparison(target,baseline),comparison);
+  assert.equal(pageComparison(baseline,target),comparison);
+  for(const patch of [{source_id:'next'},{thread_id:22},{start_ns:12},{end_ns:300000000},{page_evidence:null}]){
+    const other={...baseline,raw:{...baseline.raw,...patch}};
+    assert.equal(pageComparison(target,other),undefined);
+    assert.equal(pageComparison(other,target),undefined);
+  }
+  assert.equal(pageComparison({...target,stepOnly:true},baseline),undefined);
+  assert.equal(pageComparison(target,{...baseline,stepOnly:true}),undefined);
+  assert.equal(pageComparison({...target,raw:{}},baseline),undefined);
+  assert.equal(pageComparison(target,undefined),undefined);
 });
 
 test('17 source occurrences yield 11 steps, keeping alternate frame clocks and repeated names',()=>{
@@ -659,6 +682,12 @@ test('page artwork follows owner navigation and seeks backwards without future c
   assert.equal(pageAt(g,10),undefined);
   assert.equal(pageAt(g,40).kind,'music');
   assert.equal(pageAt(g,60).kind,'list');
+  for(const platform of ['android','guest']){
+    const launch=name=>view(platform,[['activity_create','example.Home'],['view_type','SongListView'],
+      ['performResume',name]]);
+    assert.equal(pageAt(launch('example.Home'),20).kind,'music');
+    assert.equal(pageAt(launch('another.Home'),20).kind,'list');
+  }
   assert.equal(pageAt(view('android',[['view_type','VideoView']]),0).kind,'video');
 });
 
@@ -1699,6 +1728,31 @@ test('a music or live page keeps its foreground when an embedded web control dra
     assert.equal(globalThis.PerfSageReplay.illustratedPage(first.visual.profile,page).kind,expected);
     assert.equal(page.embeddedWeb.line,37);
   }
+});
+
+test('a chart from a different thread cannot displace the only pair of application page tracks',()=>{
+  const {counterpart,frameOperation,pageComparison}=globalThis.PerfSageReplay;
+  const bound={source_id:'b',thread_id:22,start_ns:0,end_ns:1e9};
+  const a={side:'target',platform:'harmony',test_scene_name:'launch',execution_id:4,operation_index:1,
+    atom_scene_operation:'open',source_id:'a',thread_id:11,start_ns:0,end_ns:1e9,
+    frames:'40000,10000;',events:[],gestures:[],page_evidence:{routes:[],features:[]}};
+  const b={...a,...bound,side:'baseline'};
+  a.page_comparison={peer:bound,status:'unknown',target_only:[],baseline_only:[]};
+  const item={test_scene_name:'launch',atom_scene_operation:'open',operation_ordinal:1,
+    replay_clock:{source_id:'a',thread_id:99},drawing_timeline:{series_id:'system',positions:[0,0]}};
+  const system={execution_id:4,target_tid:99,baseline_tid:98,target_source:'a',baseline_source:'b',
+    target:'0,80000,1;',baseline:'0,50000,1;',operation_duration_us:[1e6,1e6]};
+  const lane={execution_id:4,operation_ordinal:1,target:{source_id:'a',thread_id:11},baseline:bound};
+  const {owners,runs}=buildCase({frame:{user_operation_replays:[b,a],items:[item],drawing_series:{system}},
+    overview:{operation_comparison:{rows:[{...a,operation_alignment:[lane]}]}}},'launch');
+  const selected=owners.get(item),op=selected.op;
+  assert.equal(pageComparison(op,counterpart(runs,op))?.status,'unknown');
+  assert.deepEqual(timeline(op).frames,[[40000,10000]]);
+  assert.equal(timeline(op).marks.length,0);
+  const chart=frameOperation(selected);
+  assert.equal(chart.raw,undefined);
+  assert.equal(timeline(chart).marks[0].at,0);
+  assert.equal(pageComparison(chart,counterpart(runs,chart)),undefined);
 });
 
 test('drawing card supplies its baseline frames even with no separate baseline replay or jank card',()=>{

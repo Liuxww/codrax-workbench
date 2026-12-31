@@ -71,7 +71,11 @@ p.add_argument('--request');p.add_argument('--request-json')
 p.add_argument('--workbench-frame')
 p.add_argument('--htrace',action='append',default=[]);p.add_argument('--root-causes-out')
 p.add_argument('--report-html');p.add_argument('--report-md');p.add_argument('--log',action='append',default=[]);p.add_argument('--mode');p.add_argument('--calls',required=True);p.add_argument('--cache-dir');p.add_argument('--pipeline-max-steps',type=int)
-a=p.parse_args();packet=json.loads(Path(a.request_json or 'request.json').read_text('utf-8'))
+a=p.parse_args()
+# Standard frame requests own the report path and omit --request-json.
+# On Windows the child may run in a shorter working directory.
+request_path=Path(a.request_json) if a.request_json else Path(a.report_md or a.root_causes_out).with_name('request.json')
+packet=json.loads(request_path.read_text('utf-8'))
 kind=packet.get('analysis_task');mode='frame'
 interval=kind in ('trace_difference_analysis','single_trace_interval_analysis')
 if kind in ('frame_difference_analysis','single_frame_analysis','trace_difference_analysis','single_trace_interval_analysis'):
@@ -192,7 +196,7 @@ if mode!='frame':
  Path(a.report_html).write_text('<!doctype html><html><body><h1>'+text+'</h1><p>'+text+' saved evidence comparison.</p></body></html>',encoding='utf-8')
  Path(a.report_md).write_text('# '+text,encoding='utf-8')
 with Path(a.calls).open('a',encoding='utf-8') as stream:
- stream.write(json.dumps(dict(mode=mode,request=a.request_json or 'request.json',request_kind=kind))+chr(10))
+ stream.write(json.dumps(dict(mode=mode,request=str(request_path),request_kind=kind))+chr(10))
 ''',encoding='utf-8')
     return dict(enabled=False,semantic_version='deployment-acceptance-agent/1',timeout_seconds=30,
         executables=[dict(id='acceptance',path=sys.executable,args=[str(script),'--request','{request_prompt}',

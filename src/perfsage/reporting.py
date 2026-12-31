@@ -520,6 +520,12 @@ class ReportRenderer:
                     report_data=dict(report_data,frame=dict(report_data['frame'],
                         **{field:[share_ledgers(_compact_frame_item(item), field, pos)
                                   for pos, item in enumerate(items)]}))
+        # Keep the detailed control population in saved evidence, out of the page.
+        if (report_data.get('frame') or {}).get('user_operation_replays'):
+            frame=dict(report_data['frame'])
+            frame['user_operation_replays']=[{k:v for k,v in run.items() if k!='preceding_work'}
+                                             for run in frame['user_operation_replays']]
+            report_data=dict(report_data,frame=frame)
         context['report_data'] = report_data
         marker = '__CODRAX_STREAMED_REPORT_PAYLOAD_72dc93__'
         original = environment.filters['tojson']

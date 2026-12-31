@@ -48,12 +48,15 @@ function batchIndex(items,summary){
   const panels=items.map(({stem,platform,scene,stats,note},index)=>{
     const {operations,counts,coverage:c}=stats;
     const issues=counts.error+counts.review;
+    const pages=Object.entries(stats.pageComparison).filter(([,n])=>n)
+      .map(([k,n])=>quality.pageLabels[k]+' '+n).join(' · ');
     return '<a href="'+encodeURIComponent(stem)+'.acceptance.html">'+
       '<div><span>'+String(index+1).padStart(2,'0')+'</span>　'+esc(platforms[platform]||platform||'平台未知')+'　·　'+
-      (stats.paired?stats.paired+' 个双侧对照':'单侧或未配对')+'</div><h2>'+esc(scene)+'</h2>'+
+      '仅并排 '+c.stepOnly+' · 时序配对 '+stats.paired+'</div><h2>'+esc(scene)+'</h2>'+
+      (pages?'<div>'+pages+'</div>':'')+
       '<p>'+esc(note)+'</p><footer>'+operations+' 个操作　'+c.slowMarks+' 处慢放'+
       '<b class="'+(issues?'bad':counts.gap?'gap':'ok')+'">'+
-      (issues?issues+' 项需检查':counts.gap?counts.gap+' 项证据不足':'未发现异常')+'　→</b></footer></a>';
+      (issues?issues+' 项需检查':counts.gap?counts.gap+' 项证据不足':quality.labels.clean)+'　→</b></footer></a>';
   }).join('');
   const {operations,counts,failed}=summary;
   return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
@@ -65,7 +68,7 @@ function batchIndex(items,summary){
     'header{display:flex;flex-wrap:wrap;gap:12px 38px;margin:24px 0}strong{font-size:23px;margin-left:10px}'+
     'div{font-size:12px;color:#566e94}span{color:#2358ce;font-weight:bold}p{margin:0 0 18px}footer{margin-top:auto;padding-top:14px;border-top:1px solid #edf1fa}b{float:right}.gap{color:#634aba}.bad{color:#ac392d}.ok{color:#09795d}'+
     '</style><main><h1>用户操作回放 · 批量验收</h1><small>按目标与基线分别计数。选择报告可定位到操作和检查时刻。自动检查不能验证模拟画面与实机一致。</small>'+
-    '<header>'+[['已检查报告',items.length],['操作',operations],['一致性错误',counts.error],['待复核',counts.review],['证据不足',counts.gap],['未发现异常',counts.clean]]
+    '<header>'+[['已检查报告',items.length],['操作',operations],['一致性错误',counts.error],['待复核',counts.review],['证据不足',counts.gap],[quality.labels.clean,counts.clean]]
       .map(([name,n])=>'<div>'+name+'<strong>'+n+'</strong></div>').join('')+'</header>'+
     (failed?'<p class="bad">'+failed+' 份输入未完成，请检查命令行日志。</p>':'')+
     '<section>'+panels+'</section></main></html>';
@@ -86,7 +89,7 @@ function main(args){
   if(!files.length||check&&(output||record))throw new Error(
     'node tools/audit_user_replay.cjs [--deep] [--strict] [--out DIR] [--record NEW_DIR] FILE... or --verify FIXTURE...');
   for(const dir of [output,record])if(dir)fs.mkdirSync(dir,{recursive:true});
-  const summary={files:0,failed:0,operations:0,samples:0,paired:0,targets:0,flagged:0,coverage:{},reasons:{},
+  const summary={files:0,failed:0,operations:0,samples:0,paired:0,targets:0,flagged:0,coverage:{},reasons:{},pageComparison:{},
     counts:{error:0,review:0,gap:0,clean:0}};
   const used=new Set(),index=[],sequence=new Map();
   const legacy=args.every(x=>!x.startsWith('--'));
@@ -116,7 +119,8 @@ function main(args){
         const note=issue?'#'+(first.ordinal??'—')+' · '+quality.checks[issue.reason][1]+' · '+(issue.us/1e6).toFixed(3)+' s':
           first.insufficient?'未保存可核对的画面或输入':first.diagnostic+' · '+(first.app||'应用待确认')+' · '+first.name;
         index.push({stem,platform:first.platform,scene:first.scene+(result.cases>1?' 等 '+result.cases+' 个用例':''),
-          stats:{operations:result.operations,counts:result.counts,coverage:result.coverage,paired:result.paired},note});
+          stats:{operations:result.operations,counts:result.counts,coverage:result.coverage,paired:result.paired,
+            pageComparison:result.pageComparison},note});
       }
       if(record){
         const sample=fixture(report,audit,result);
@@ -126,7 +130,7 @@ function main(args){
       console.log(JSON.stringify({file,...stats}));
       summary.files++;
       for(const k of ['operations','samples','paired','targets','flagged'])summary[k]+=result[k];
-      for(const k of ['coverage','reasons','counts'])for(const [name,n] of Object.entries(result[k]))
+      for(const k of ['coverage','reasons','counts','pageComparison'])for(const [name,n] of Object.entries(result[k]))
         summary[k][name]=(summary[k][name]||0)+n;
       summary.unpairedTargets+=result.unpairedTargets;
       if(result.counts.error||(strict||legacy)&&result.flagged)process.exitCode=1;

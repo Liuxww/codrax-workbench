@@ -5290,10 +5290,23 @@ A observed_events(const V& source_events,const facts::Store& store,const std::st
             }
         }
     }
-    static const std::regex publish("^publishMotionEvent\\(inputChannel=(.*?),\\s*action=([0-9]+)\\)",std::regex::icase);
     struct Motion {double stamp;std::int64_t tid;std::string channel;int action;};std::vector<Motion> numeric;
     std::string app_lower=app;std::transform(app_lower.begin(),app_lower.end(),app_lower.begin(),[](unsigned char c){return char(std::tolower(c));});
-    for(const auto& thread:store.function_threads()){const auto* name=store.thread_name(thread.first);if(!name||name->find("InputDispatcher")==std::string::npos)continue;for(const auto& call:thread.second){std::smatch match;if(!std::regex_search(call.name(),match,publish))continue;auto channel=match[1].str();auto lower=channel;std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});if(!app_recipient||lower.find(app_lower)==std::string::npos)continue;try{numeric.push_back({double(call.start())/1000.-(operation?origin:0.),thread.first,channel,std::stoi(match[2].str())});}catch(const std::out_of_range&){}}}
+    for(const auto& thread:store.function_threads()){
+        const auto* name=store.thread_name(thread.first);
+        if(!name||name->find("InputDispatcher")==std::string::npos)continue;
+        for(const auto& call:thread.second){
+            std::smatch match;
+            if(!timeline::numeric_motion(call.name(),match))continue;
+            auto channel=match[1].str(),lower=channel;
+            std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});
+            if(!app_recipient||lower.find(app_lower)==std::string::npos)continue;
+            const auto action=match[2].str();
+            int value=0;
+            if(std::from_chars(action.data(),action.data()+action.size(),value).ec==std::errc{})
+                numeric.push_back({double(call.start())/1000.-(operation?origin:0.),thread.first,channel,value});
+        }
+    }
     std::sort(numeric.begin(),numeric.end(),[](const auto& x,const auto& y){return std::tie(x.stamp,x.tid,x.channel,x.action)<std::tie(y.stamp,y.tid,y.channel,y.action);});std::map<std::pair<std::int64_t,std::string>,int> gestures;
     for(const auto& m:numeric){explicit_channel=true;event_owner_tid=m.tid;const auto id=std::make_pair(m.tid,m.channel);if(m.action==0)gestures[id]=0;else if(m.action==2&&gestures.count(id))++gestures[id];else if(m.action==1||m.action==3){const auto previous=gestures.find(id);if(previous==gestures.end())continue;if(m.action==1)append_extracted(previous->second?"gesture":"click",m.stamp);gestures.erase(previous);}}
     std::stable_sort(events.begin(),events.end(),[](const V& a,const V& b){return value(a,"timestamp")<value(b,"timestamp");});
@@ -5332,19 +5345,8 @@ void annotate_events(A& frames,const V& source_events,const facts::Store& store,
         auto it=std::lower_bound(calls.begin(),calls.end(),start,[](const auto& f,I t){return f.start()<t;});
         for(;it!=calls.end()&&it->start()-start<duration*1000.;++it) {
             if(!it->closed||it->asynchronous)continue;
-            std::string_view raw=it->name();
-            if(raw.substr(0,2)=="H:") {
-                if(!harmony)continue;
-                raw.remove_prefix(2);
-            }
-            if(harmony) {
-                if(raw.find("JsUIAbility::On")==raw.npos&&raw.find("onPage")!=0)continue;
-            } else if(raw.find("perform")!=0&&raw.find("MSG_WINDOW_FOCUS_CHANGED")!=0&&
-                      raw.find("onWindowFocusChanged")!=0&&raw.find("windowFocusChanged")!=0&&
-                      raw.find(" visibilityChanged oldVisibility=")==raw.npos)continue;
             timeline::Point point{it->start(),tid,it->pid,it->line,it->end(),{},{},{}};
-            if(!timeline::describe(point,it->name()))continue;
-            const auto name=timeline::phase_identity(point,resumed);
+            const auto name=timeline::matching_phase(point,it->name(),harmony,resumed);
             if(name.empty())continue;
             marks.emplace_back(O{{"us",(it->start()-start)/1000},{"key",name}});
         }
@@ -5509,17 +5511,6 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         return std::lower_bound(calls.begin(),calls.end(),start,
             [](const auto& call,I time){return call.start()<time;});
     };
-    static const std::regex activity(R"(^(activity(Start|Resume|Pause|Pasue|Stop)|perform(Start|Resume|Pause|Stop):([^ ]+))$)",std::regex::icase);
-    static const std::regex ability(R"((?:^|\s|:)JsUIAbility::On(Start|Foreground|Background|Stop|SceneCreated|SceneDestroyed)\b)");
-    static const std::regex stage(R"((?:^|[^\w])(onWindowStageCreate|onWindowStageWillDestroy|onWindowStageDestroy)\b)");
-    static const std::regex dispatch(R"(^publishMotionEvent\(inputChannel=(.*?),\s*action=([0-3])\))");
-    static const std::regex channel_package(R"(([a-zA-Z][\w]*(?:\.[\w]+)+)/([\w.$]+))");
-    static const std::regex action(R"(\bACTION_(DOWN|MOVE|UP|CANCEL)\b)");
-    static const std::regex page(R"((NavDestination(?:Change|OnShown|OnHidden)|loadContent)(?:[: ]+([^ ,|]+))?)");
-    static const std::regex focus(R"((?:windowFocusChanged|onWindowFocusChanged|MSG_WINDOW_FOCUS_CHANGED)(?:[: =]+(true|false|0|1)\b)?)",std::regex::icase);
-    static const std::regex gesture(R"((ClickGesture|PanGesture)::(?:OnAction|SendCallbackMsg)(?:\b|\())");
-    static const std::regex pointer(R"(\b(?:pointerId|pointer_id|windowId|window_id)[:= ]+([0-9]+))");
-    static const std::regex host_launch(R"(\[Window\]startSceneFromIcon bundleName:\s*([\w.]+))");
     std::map<std::string,const facts::Function*> packages;
     std::multimap<I,std::string_view> callers;
     const bool oh=platform=="harmony"||platform=="openharmony";
@@ -5569,16 +5560,9 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
         const auto tid=it->tid;
         const auto& name=it->name();
         if(name.empty())return;
-        std::smatch m,component;
-        if(guest&&name.find("startSceneFromIcon")!=std::string::npos&&std::regex_search(name,m,host_launch)) {
-            signals.push_back({it,m[1].str(),"host","window","request","launch_from_icon",{}, {},0,false});
-            return;
-        }
-        if(name.rfind("publishMotionEvent",0)==0&&std::regex_search(name,m,dispatch)&&
-                std::regex_search(m[1].first,m[1].second,component,channel_package)) {
-            const auto app=component[1].str();
-            signals.push_back({it,app,guest?"guest":"android","input","dispatch",
-                std::string(1,"DUMC"[m[2].str()[0]-'0']),component[2].str(),m[1].str(),0,false});
+        if(auto dispatch=timeline::external_input(name,guest)){
+            signals.push_back({it,dispatch->app,dispatch->layer,dispatch->category,dispatch->phase,
+                dispatch->kind,dispatch->object,dispatch->channel,0,false});
             return;
         }
         if(owner==owners.end()||tid!=owner->second.pid)return;
@@ -5591,46 +5575,7 @@ V operation_behavior(const facts::Store& store,const std::string& platform,I sta
             signals.push_back({it,app,layer,std::move(category),std::move(phase),std::move(kind),
                 std::move(object),std::move(stream),owner->second.pid,activation});
         };
-        if(!harmony&&(name.rfind("activity",0)==0||name.rfind("perform",0)==0||
-                name.rfind("Activity",0)==0)&&std::regex_match(name,m,activity)) {
-            auto kind=(m[2].matched?m[2]:m[3]).str();
-            std::transform(kind.begin(),kind.end(),kind.begin(),[](unsigned char c){return char(std::tolower(c));});
-            if(kind=="pasue")kind="pause";
-            append("lifecycle","callback",kind,m[4].str(),kind=="resume");
-        } else if(harmony&&name.find("JsUIAbility::On")!=std::string::npos&&std::regex_search(name,m,ability)) {
-            const auto action=m[1].str();
-            if(action=="SceneCreated"||action=="SceneDestroyed")
-                append("window","callback",action);
-            else append("lifecycle","callback",action=="Foreground"?"resume":action=="Background"?"pause":
-                action=="Start"?"start":"stop",{},action=="Foreground");
-        } else if(!harmony&&name=="bindApplication") {
-            append("lifecycle","callback","bind");
-        } else if(harmony&&name.find("WindowStage")!=std::string::npos&&std::regex_search(name,m,stage)) {
-            append("window","callback",m[1].str());
-        } else if((name.find("Focus")!=std::string::npos||name.find("FOCUS_CHANGED")!=std::string::npos)&&
-                   std::regex_search(name,m,focus)) {
-            const auto state=m[1].str();
-            append("window","callback",state.empty()?"focus_change":state=="true"||state=="1"?"focus_gain":"focus_loss",
-                {},state=="true"||state=="1");
-        } else if(!harmony&&name=="MSG_DISPATCH_APP_VISIBILITY") {
-            append("window","callback","visibility_change");
-        } else if(harmony&&(name.find("NavDestination")!=std::string::npos||
-                   name.find("loadContent")!=std::string::npos)&&std::regex_search(name,m,page)) {
-            append("page",m[1].str()=="loadContent"?"request":"callback",m[1].str(),m[2].str());
-        } else if(harmony&&name.find("Gesture::")!=std::string::npos&&std::regex_search(name,m,gesture)) {
-            append("input","recognition",m[1].str()=="ClickGesture"?"click":"pan",{},true);
-        } else if(!harmony&&name.find("ACTION_")!=std::string::npos&&std::regex_search(name,m,action)) {
-            std::string stream;
-            for(std::sregex_iterator id(name.begin(),name.end(),pointer),last;id!=last;++id)
-                stream+=id->str()+"\n";
-            append("input","receive",m[1].str().substr(0,1),{},false,stream);
-        } else if(harmony) {
-            using Touch=oh_frame_events::Touch;
-            const auto parsed=oh_frame_events::parse(name);
-            if(parsed.touch!=Touch::none)
-                append("input","receive",parsed.touch==Touch::down?"D":parsed.touch==Touch::move?"M":
-                    parsed.touch==Touch::up?"U":"C",{},false,parsed.pointer);
-        }
+        timeline::behavior_marker(name,harmony,append);
     };
     StartupWindow startup;
     for(const auto& [tid,calls]:store.function_threads()) {

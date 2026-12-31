@@ -84,7 +84,10 @@ def test_seed_and_two_distinct_peers_are_selected_from_same_operation(reports,se
         with patch.object(store,'runtime_storage',wraps=store.runtime_storage) as storage, \
              patch.object(inputs,'resolve_relative',wraps=inputs.resolve_relative) as checked:
             result=query.read(job,'调度等待',filters=dict(replay_threshold_ns=4_000_000))
-        storage.assert_called_once_with()
+        # One resolver request opens a connection and delegates the settings read to it.
+        request, read = storage.call_args_list
+        assert request.kwargs == {'db': None}
+        assert isinstance(read.kwargs['db'], sqlite3.Connection)
         assert {Path(call.args[1]).name for call in checked.call_args_list}=={report_path.name,path.name,NAME}
         assert (project['id'],'raw_trace.read') in checks
         assert [f['observation_id'] for f in result['observations']]==['seed']

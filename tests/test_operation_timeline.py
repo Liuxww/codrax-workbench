@@ -10,7 +10,7 @@ T = 1_000_000_000
 
 
 def scan(tmp_path, marks, *, side='single', platform='guest', owners=None,
-         drawing=None, origin=T, operation='open', application='org.sample'):
+         drawing=None, origin=T, operation='open', application='org.sample', preceding_work=False):
     path = tmp_path / (side+'.ftrace')
     rows = []
     for us, tid, pid, name in marks:
@@ -21,7 +21,19 @@ def scan(tmp_path, marks, *, side='single', platform='guest', owners=None,
                          side=side, application=application, operation=operation, execution_id='A',
                          marker_pids=owners or {'guest': 20, 'host': 10}, drawing_tid=100,
                          origin_ns=origin, operation_end_ns=T+100000, observation_ns=(T,T+100000),
-                         drawing=drawing)
+                         drawing=drawing,preceding_work=preceding_work)
+
+
+@pytest.mark.parametrize('platform,callback,method',[
+    ('android','Choreographer#doFrame ','Reader#open'),
+    ('guest','Choreographer#doFrame ','Reader#open'),
+    ('harmony','H:ReceiveVsync ','H:Reader::Open')])
+def test_work_between_callbacks_is_owner_only(tmp_path,platform,callback,method):
+    result=scan(tmp_path,[(1,100,20,callback+'1'),(4,100,20,method),
+        (6,100,30,'Other#owner'),(8,110,20,'Other#thread'),(10,100,20,'url https://secret'),
+        (12,100,20,method),(14,100,20,callback+'2'),(16,100,20,'Later#work')],
+        platform=platform,owners={platform:20},preceding_work=True)
+    assert result['preceding_work']==[[1,2,14,[['method',method.removeprefix('H:'),4,3,2,2]]]]
 
 
 @pytest.mark.parametrize('platform', ['harmony','android','guest'])

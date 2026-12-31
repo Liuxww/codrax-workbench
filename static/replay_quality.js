@@ -1,7 +1,7 @@
 // Same presentation audit for standalone reports and offline batch acceptance.
 // No access to Trace readers, matching or cause decisions.
 globalThis.PerfSageReplayQuality=(()=>{
-  const {buildCase,timeline,phoneStateAt,pageOffset,illustratedPage,counterpart,pairedLayouts,
+  const {buildCase,timeline,phoneStateAt,pageOffset,illustratedPage,counterpart,pageComparison,
     applicationMotion,slowRange}=globalThis.PerfSageReplay;
   const checks={
     duplicate_step:['error','同一执行内步骤重复'],
@@ -10,7 +10,6 @@ globalThis.PerfSageReplayQuality=(()=>{
     seek_mismatch:['error','反向定位与顺播状态不同'],
     invalid_slow_window:['error','丢帧未落在慢放区间'],
     invalid_transition:['error','应用过渡方向或进度异常'],
-    check_paired_layout:['review','同路由双侧布局不同'],
     check_short_route:['review','路由短暂切回'],
     check_short_transition:['review','画面短暂切回'],
     check_same_route_switch:['review','同路由素材反复切换'],
@@ -29,7 +28,9 @@ globalThis.PerfSageReplayQuality=(()=>{
     missing_pair:['gap','双侧报告缺少可对照步骤']
   };
   const levels=['error','review','gap','clean'];
-  const labels={error:'一致性错误',review:'待复核',gap:'证据不足',clean:'未发现异常'};
+  const labels={error:'一致性错误',review:'待复核',gap:'证据不足',clean:'回放检查未见异常'};
+  const pageLabels={same_route:'路由相同',different_route:'路由不同',incomplete:'路径记录不完整',
+    unknown:'页面证据不足',incomparable:'不可比较',unavailable:'无绑定的页面对照'};
   function reportOf(input){
     const body=input.analysis||input;
     if(body.frame)return body;
@@ -69,6 +70,7 @@ globalThis.PerfSageReplayQuality=(()=>{
       multipleApps:0,web:0,appSwitch:0,transition:0,gestureTransition:0,systemTransition:0,
       handoffIllustration:0,hostGesture:0,guestGesture:0,slowMarks:0,limited:0,stepOnly:0};
     const result={hasCards:Array.isArray(report.frame.items),operations:0,targets:0,samples:0,paired:0,flagged:0,coverage,reasons:{},issues:[],steps:[],
+      pageComparison:Object.fromEntries(Object.keys(pageLabels).map(k=>[k,0])),
       counts:{error:0,review:0,gap:0,clean:0},mode:deep?'deep':'boundary'};
     const cases=groups(report);
     result.cases=cases.size;
@@ -101,19 +103,15 @@ globalThis.PerfSageReplayQuality=(()=>{
           seen.add(key);
           const peer=run.side==='target'&&counterpart(runs,op);
           if(run.side==='target')result.targets++;
-          if(peer){
+          if(peer?.stepOnly){
+            coverage.stepOnly++;
+            step.pair='step';
+          }else if(peer){
             result.paired++;
-            if(peer.stepOnly)coverage.stepOnly++;
-            step.pair=peer.stepOnly?'step':'timeline';
-            const other=timeline(peer).visual;
-            const layouts=v&&other?pairedLayouts(v,other):[];
-            for(const [name,kind] of layouts){
-              for(const side of [v,other]){
-                const page=side.pages.find(([,x])=>x?.component===name)?.[1];
-                if(page&&!page.search&&illustratedPage(side.profile,page,layouts)?.kind!==kind)
-                  flag('check_paired_layout',side===v?page.since:0,page.line);
-              }
-            }
+            step.pair='timeline';
+            // A route difference is an observation, not a replay error.
+            step.pageComparison=pageComparison(op,peer)?.status??'unavailable';
+            result.pageComparison[step.pageComparison]++;
           }else if(run.side==='target'&&pairedReport)flag('missing_pair',0);
           if(!v)flag('missing_replay',0);
           else {
@@ -133,7 +131,7 @@ globalThis.PerfSageReplayQuality=(()=>{
         }
       }
     }
-    result.unpairedTargets=pairedReport?result.targets-result.paired:0;
+    result.unpairedTargets=pairedReport?result.targets-result.paired-coverage.stepOnly:0;
     result.passPercent=result.operations?Math.round(10000*result.counts.clean/result.operations)/100:null;
     return result;
   }
@@ -348,5 +346,5 @@ globalThis.PerfSageReplayQuality=(()=>{
     }
     return picked;
   }
-  return {reportOf,inspect,audit,samples,labels,levels,checks};
+  return {reportOf,inspect,audit,samples,labels,pageLabels,levels,checks};
 })();

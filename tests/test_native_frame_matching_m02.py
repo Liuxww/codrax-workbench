@@ -373,7 +373,12 @@ def test_missing_baseline_is_unknown_instead_of_measured_zero(tmp_path):
     assert missing['inventory_status'] == 'unknown'
     assert all(missing[field] is None for field in ('frame_count', 'normal_frames', 'anomaly_frames', 'unknown_frames'))
     assert missing['mechanism_examined'] is None
-    assert document['counts']['unmatched'] == 1 and not document['baseline_references']
+    retained, = document['rows']
+    assert retained['comparison_exclusion'] == 'missing_trace'
+    assert document['comparison_exclusions'] == {'missing_trace': 1}
+    assert document['counts']['excluded'] == document['excluded_frame_count'] == 1
+    assert document['comparable_frame_count'] == document['counts']['unmatched'] == 0
+    assert not document['baseline_references']
 
 
 def test_comparison_budget_still_controls_reference_queries(tmp_path):

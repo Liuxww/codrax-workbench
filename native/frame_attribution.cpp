@@ -1139,7 +1139,7 @@ std::string load_object(const std::string& raw,bool android,const ArtLoad& art,
        starts("Router Page from ")||starts("NavDestination Page from ")) {
         timeline::Point point{};
         point.layer="harmony";
-        if((!android||raw.compare(0,2,"H:")==0)&&timeline::replay_page(point,n,false)&&point.params.count("component"))
+        if((!android||raw.compare(0,2,"H:")==0)&&timeline::page_point(point,n)&&point.params.count("component"))
             return "页面 "+point.params.at("component").text();
     }
     if(family=="texture_upload"||family=="image_decode"||starts("StartDecoding imageInfo: ")||

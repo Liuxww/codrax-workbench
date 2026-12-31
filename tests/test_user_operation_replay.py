@@ -82,7 +82,7 @@ def test_replay_input_and_session_markers_keep_layer_and_owner(tmp_path, monkeyp
     marks = [(i*3+2,100,100,s) for i,s in enumerate(names)]
     marks.extend([(71,201,201,click),(74,201,201,mode),(77,201,201,'IC.showRequestFromIme')])
     args = dict(platform=platform, owners={layer:100})
-    assert not any(e['kind']=='system_interaction' for e in scan(tmp_path,marks,**args)['events'])
+    public = scan(tmp_path,marks,**args)['events']
     execute = native_unit.execute
 
     def replay(request, **kwargs):
@@ -90,7 +90,8 @@ def test_replay_input_and_session_markers_keep_layer_and_owner(tmp_path, monkeyp
         return execute(request, **kwargs)
 
     monkeypatch.setattr(native_unit, 'execute', replay)
-    events = [e for e in scan(tmp_path,marks,**args)['events'] if e['kind']=='system_interaction']
+    assert scan(tmp_path,marks,**args)['events'] == public
+    events = [e for e in public if e['kind']=='system_interaction']
     expected = ['WMS_FLOATING','WMS_DRAG_BOUNDS','WMS_KEYBOARD_BOUNDS','ACE_CLICK','IME_REQUEST_SHOW','ACE_FLING']
     if platform != 'harmony':
         expected = ['IME_REQUEST_SHOW','IME_ANIMATION','IME_REQUEST_HIDE']
@@ -141,7 +142,7 @@ def test_owner_only_replay_overlay_focus_and_activity(tmp_path, monkeypatch, pla
     args = dict(platform=platform,owners={layer:pid})
     kinds = {'field_focus','custom_keyboard_close','modal_visible','modal_removed','activity_intent','activity_destroy',
              'text_click','touch_listener'}
-    assert not any(e['kind'] in kinds for e in scan(tmp_path, marks, **args)['events'])
+    public = scan(tmp_path, marks, **args)['events']
     execute = native_unit.execute
 
     def replay(request, **kwargs):
@@ -150,6 +151,7 @@ def test_owner_only_replay_overlay_focus_and_activity(tmp_path, monkeypatch, pla
 
     monkeypatch.setattr(native_unit, 'execute', replay)
     rows = scan(tmp_path, marks, **args)['events']
+    assert public == rows
     expected = [('modal_visible',{}),('modal_removed',{}),('field_focus',{'node_id':7}),
                 ('custom_keyboard_close',{'node_id':7}),('text_click',{'node_id':31})] if platform=='harmony' else [
                     ('activity_intent',{}),('activity_destroy',{'component':'org.sample.Home'}),
@@ -157,8 +159,9 @@ def test_owner_only_replay_overlay_focus_and_activity(tmp_path, monkeypatch, pla
     assert [(e['kind'],e['params']) for e in rows if e['kind'] in kinds] == expected
 
 
-def test_harmony_route_leaves_are_replay_only_and_owner_scoped(tmp_path, monkeypatch):
+def test_harmony_route_leaves_are_shared_and_owner_scoped(tmp_path, monkeypatch):
     from perfsage import native_unit
+    from perfsage.vnext.contracts import stable_id
     from test_operation_timeline import scan
 
     marks = [(1, 100, 100, 'H:load page: pages/Home?key=secret'),
@@ -167,9 +170,13 @@ def test_harmony_route_leaves_are_replay_only_and_owner_scoped(tmp_path, monkeyp
              (13, 100, 100, 'H:NavDestination Page from AlbumPage to PhotoGrid'),
              (17, 100, 100, 'H:NavDestination Page from PhotoGrid to private title'),
              (21, 101, 100, 'H:Router Main Page: OtherThread'),
-             (25, 100, 200, 'H:Router Main Page: OtherOwner')]
+             (25, 100, 200, 'H:Router Main Page: OtherOwner'),
+             (29, 100, 100, 'H:Navigation Main Page: feature/pages/Home|M0539'),
+             (33, 100, 100, 'H:NavDestination Page from null to feature/pages/Home, navDesitinationName: private'),
+             (37, 100, 100, 'H:Router Page from NA to pages/Home(id:1)|M0539'),
+             (41, 100, 100, 'H:NavDestination Page from pages/Home to undefined')]
     args = dict(platform='harmony', owners={'harmony': 100})
-    assert not scan(tmp_path, marks, **args)['events']
+    public = scan(tmp_path, marks, **args)['events']
     execute = native_unit.execute
 
     def replay(request, **kwargs):
@@ -178,10 +185,55 @@ def test_harmony_route_leaves_are_replay_only_and_owner_scoped(tmp_path, monkeyp
 
     monkeypatch.setattr(native_unit, 'execute', replay)
     events = scan(tmp_path, marks, **args)['events']
+    assert events == public
+    home = stable_id('route', 'pages/Home')
+    nested = stable_id('route', 'feature/pages/Home')
     assert [(e['kind'], e['params']) for e in events] == [
-        ('route_load', {'component': 'Home'}), ('router_main', {'component': 'Home'}),
-        ('router_page', {'from': 'Home', 'component': 'AlbumPage'}),
-        ('nav_destination', {'from': 'AlbumPage', 'component': 'PhotoGrid'})]
+        ('route_load', {'component': 'Home', 'route_key': home}),
+        ('router_main', {'component': 'Home', 'route_key': home}),
+        ('router_page', {'from': 'Home', 'from_key': home, 'component': 'AlbumPage',
+                         'route_key': stable_id('route', 'pages/AlbumPage')}),
+        ('nav_destination', {'from': 'AlbumPage', 'component': 'PhotoGrid'}),
+        ('unnamed_route', {}),
+        ('navigation_main', {'component': 'Home', 'route_key': nested}),
+        ('nav_destination', {'component': 'Home', 'route_key': nested}),
+        ('router_page', {'component': 'Home', 'route_key': home}),
+        ('unnamed_route', {})]
+    assert all(token not in str(events) for token in ('secret', 'private', 'pages/'))
+
+
+@pytest.mark.parametrize('platform,layer', [('aosp', 'android'), ('guest', 'guest')])
+def test_activity_replay_class_identity_and_first_draw(tmp_path, monkeypatch, platform, layer):
+    from perfsage import native_unit
+    from test_operation_timeline import scan
+
+    names = ['performCreate:org.sample/.Home', 'performStart:org.sample/.Home',
+             'activityResume:org.sample/.Home', 'draw-VRI[Home]', 'draw-VRI[Home]',
+             'performPause:org.sample/.Home', 'performRestart:org.sample/.Reader',
+             'performNewIntent:org.sample/.Reader', 'performResume:org.sample/.Reader',
+             'performStop:org.sample/.Home', 'performDestroy:org.sample/.Home', 'draw-VRI[Reader]',
+             'performResume:org.sample.Reader', 'performPause:org.sample.Reader', 'draw-VRI[Reader]',
+             'performResume:org.sample.Reader', 'performStop:org.sample.Reader', 'draw-VRI[Reader]',
+             'performCreate:org.sample/.Reader?secret', 'performDestroy:org.sample/.Reader#secret']
+    marks = [(i * 3 + 1, 100, 20, name) for i, name in enumerate(names)]
+    marks.extend([(70, 101, 20, names[0]), (73, 100, 99, names[0]), (76, 100, 20, 'H:Navigation Main Page: Host')])
+    execute = native_unit.execute
+
+    def replay(request, **kwargs):
+        request['operation_timeline']['replay_interactions'] = 1
+        return execute(request, **kwargs)
+
+    monkeypatch.setattr(native_unit, 'execute', replay)
+    events = scan(tmp_path, marks, platform=platform, owners={layer: 20})['events']
+    home = {'component': 'org.sample.Home', 'package': 'org.sample'}
+    reader = {'component': 'org.sample.Reader', 'package': 'org.sample'}
+    assert [(e['kind'], e['params']) for e in events if e['params'].get('package')] == [
+        ('activity_create', home), ('performStart', home), ('activityResume', home), ('performPause', home),
+        ('activity_restart', reader), ('activity_intent', reader), ('performResume', reader),
+        ('performStop', home), ('activity_destroy', home)]
+    assert [e['params'] for e in events if e['kind'] == 'draw'] == [
+        {'activity_draw': 1}, {}, {'activity_draw': 1}, {}, {}]
+    assert all(token not in str(events) for token in ('secret', 'Host', '_vri'))
 
 
 @pytest.mark.parametrize('platform,layer', [('aosp', 'android'), ('guest', 'guest')])
@@ -207,7 +259,7 @@ def test_replay_view_types_require_owner_inflation(tmp_path, monkeypatch, platfo
                                    operations=True, frame_cards=True, overrides={'frame_platform': platform})
     row, = prepare(outcome, manifest)['analysis']['user_operation_replays']
     assert [e[1:5] for e in row['events'] if e[1] in {'activity_create', 'view_type', 'router_page'}] == [
-        ['activity_create', layer, {'component': 'EntryActivity'}, 'owner'],
+        ['activity_create', layer, {'component': 'org.sample.EntryActivity'}, 'owner'],
         ['view_type', layer, {'component': 'FancyImageView'}, 'owner'],
         ['view_type', layer, {'component': 'ComposeView'}, 'owner']]
     assert any(e[1] == 'compose' for e in row['events'])
@@ -315,7 +367,14 @@ def test_replay_survives_checkpoint_and_offline_report(tmp_path):
         result['findings'].close()
     html = ''.join(render_chunks(path))
     data = json.JSONDecoder().raw_decode(html.split('const REPORT_DATA = ', 1)[1])[0]
-    assert data['frame']['user_operation_replays'] == prepared['analysis']['user_operation_replays']
+    saved = json.loads(path.read_bytes())['user_operation_replays']
+    assert saved == prepared['analysis']['user_operation_replays']
+    assert all('page_evidence' in row for row in saved)
+    assert any('page_comparison' in row for row in saved)
+    # The checkpoint retains the investigation population. The public replay
+    # must carry all other fields, including the physical comparison binding.
+    assert data['frame']['user_operation_replays'] == [
+        {k: v for k, v in row.items() if k != 'preceding_work'} for row in saved]
     assert data['frame']['items'][0]['replay_clock']['source_id'] == 'main'
     assert 'globalThis.PerfSageReplay=' in html
 
@@ -387,13 +446,13 @@ def test_short_swipe_retains_boundaries_only_for_exact_app_channel(tmp_path):
 
 
 @pytest.mark.parametrize('platform,layer', [('guest','guest'),('aosp','android')])
-def test_dispatch_channel_matching_is_replay_only(tmp_path, monkeypatch, platform, layer):
+def test_dispatch_channel_matching_is_shared(tmp_path, monkeypatch, platform, layer):
     from perfsage import native_unit
     from test_operation_timeline import scan
     marks = [(i*5, 200, 200, 'publishMotionEvent(inputChannel=ab '+name+' (server), action=ACTION_MOVE)')
              for i,name in enumerate(['org.sample/Home','org.sample.more/View','PointerEventDispatcher0'],1)]
     args = dict(platform=platform, owners={layer:100})
-    assert not any('app_channel' in e['params'] for e in scan(tmp_path,marks,**args)['events'])
+    public = scan(tmp_path,marks,**args)['events']
     execute = native_unit.execute
 
     def replay(request, **kwargs):
@@ -402,6 +461,7 @@ def test_dispatch_channel_matching_is_replay_only(tmp_path, monkeypatch, platfor
 
     monkeypatch.setattr(native_unit, 'execute', replay)
     rows = scan(tmp_path, marks, **args)['events']
+    assert rows == public
     assert [e['params'].get('app_channel') for e in rows] == [1,None,None]
     assert all(e['scope']=='context' and e['layer']==layer for e in rows)
 
@@ -537,7 +597,10 @@ def test_harmony_projection_retains_node_motion_page_and_focus_context(tmp_path)
     result=execute(tmp_path,producer('org.sample',platform='harmony'),None,selected_platform='harmony',
                    application_name='',frame_cards=True,target_calls=calls)
     row,=result['analysis']['user_operation_replays']
-    assert row['page_context'][0][1:4]==['route_load','harmony',{'component':'HalfPage60'}]
+    kind, layer, route = row['page_context'][0][1:4]
+    assert (kind, layer) == ('route_load', 'harmony')
+    assert route == dict(component='HalfPage60', route_key=route['route_key'])
+    assert route['route_key'].startswith('route-') and 'pages/' not in route['route_key']
     assert 'private' not in str(row)
     assert row['focus_context'][0][3]['node']==str((100<<32)+1)
     assert all(e[0]>=0 for e in row['events'])

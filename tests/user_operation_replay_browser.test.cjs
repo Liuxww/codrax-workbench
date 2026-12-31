@@ -109,6 +109,287 @@ async function main(){
       assert.equal(await dialog.locator('.replay-info h3').innerText(),await cue.textContent());
       await dialog.evaluate(el=>el.close());
     }
+    const [target]=tracks('guest');
+    target.page_evidence={routes:[[50000,'performResume','HomeActivity',30]],
+      features:[[120000,'view_type','CoverImageView',62],[900000,'view_type','LateTitle',84]]};
+    const peer={source_id:'b',thread_id:22,start_ns:0,end_ns:1e9};
+    const baseline={...target,...peer,side:'baseline',
+      page_evidence:{routes:[[100000,'performResume','HomeActivity',12]],features:[]},
+      events:target.events.map(e=>e[0]===50000?[100000,...e.slice(1)]:e)};
+    target.page_comparison={peer,status:'same_route',target_only:[0],baseline_only:[],target_outside:[1],
+      progress:{index:0,target_us:50000,baseline_us:100000}};
+    const dialog=page.locator('dialog.user-replay[open]');
+    const evidence=dialog.locator('.replay-evidence');
+    const reading=dialog.locator('.replay-reading');
+    const reveal=evidence.locator(':scope > summary');
+    const openPair=(aligned,a=target,b=baseline,at)=>page.evaluate(({target,baseline,aligned,at})=>{
+      const lane={execution_id:4,operation_ordinal:1,target:{source_id:'s',thread_id:10},
+        baseline:{source_id:'b',thread_id:22}};
+      const report={frame:{user_operation_replays:[target,baseline]}};
+      if(aligned)report.overview={operation_comparison:{rows:[{...target,operation_alignment:[lane]}]}};
+      if(at==null)return PerfSageReplay.open(report,target,'operation');
+      const card={test_scene_name:target.test_scene_name,atom_scene_operation:target.atom_scene_operation,
+        operation_ordinal:1,target:{frame_duration_ms:50},
+        replay_clock:{...lane.target,start_us:0,end_us:1000000,callback_us:at}};
+      report.frame.items=[card];
+      PerfSageReplay.open(report,card,'frame');
+    },{target:a,baseline:b,aligned,at});
+    await openPair(true);
+    assert.equal(await reading.isVisible(),false);
+    assert.equal(await evidence.evaluate(el=>el.open),false);
+    assert.match(await reveal.innerText(),/组件加载可能不同/);
+    assert.doesNotMatch(await reveal.innerText(),/HomeActivity|CoverImageView/);
+    await reveal.click();
+    assert.match(await evidence.innerText(),/目标 0.050 s .*基线 0.100 s/);
+    assert.equal(await evidence.locator('button.solo').innerText(),'CoverImageView');
+    assert.equal(await evidence.locator('button.outside').innerText(),'LateTitle');
+    assert.equal(await evidence.locator('[aria-current]').count(),0);
+    await evidence.locator('button.solo').click();
+    assert.match(await evidence.innerText(),/Trace 行 62/);
+    assert.match(await evidence.locator('[data-side="target"] [aria-current]').innerText(),/HomeActivity/);
+    assert.equal(await dialog.locator('[data-side="target"] .replay-time').innerText(),'0.120 s');
+    await dialog.locator('input').fill('0');
+    assert.equal(await evidence.locator('[aria-current]').count(),0);
+    await dialog.locator('select[aria-label="版本"]').selectOption('1');
+    assert.equal(await evidence.locator('[data-side="target"] button.solo').count(),1);
+    await reveal.click();
+    await evidence.locator('[data-side="baseline"] button').click();
+    assert.equal(await dialog.locator('[data-side="baseline"] .replay-time').innerText(),'0.100 s');
+    await dialog.locator('.replay-mode').click();
+    assert.equal(await evidence.locator('button.solo').count(),0);
+    assert.doesNotMatch(await evidence.innerText(),/CoverImageView/);
+    await dialog.evaluate(el=>el.close());
+    const interpretation={
+      target:'目标加载了封面相关内容。',baseline:'基线恢复了首页。',
+      difference:'恢复首页后，只有目标记录了封面组件。',impact:'两侧工作量可能不同，不能据此判定版本回退。',
+      target_refs:[['features',0],['routes',0],['media_tracks',1]],baseline_refs:[['routes',0]],
+      first:{target:['features',0]}
+    };
+    target.media_tracks=[['audio_write',30,[[70000,50]]],['video_output',31,[[152000,71]]]];
+    target.page_comparison.interpretation=interpretation;
+    await openPair(true);
+    assert.equal(await reading.isVisible(),true);
+    assert.equal(await evidence.evaluate(el=>el.open),false);
+    for(const field of ['target','baseline','difference','impact'])
+      assert.ok((await reading.innerText()).includes(interpretation[field]));
+    assert.equal(await reading.locator('.replay-reading-difference button').count(),1);
+    await reading.getByRole('button',{name:/定位首次观测到的差异，目标 0.120 s/}).click();
+    assert.equal(await dialog.locator('[data-side="target"] .replay-time').innerText(),'0.120 s');
+    assert.equal(await evidence.evaluate(el=>el.open),false);
+    await reading.getByRole('button',{name:'核对基线依据'}).click();
+    assert.equal(await evidence.evaluate(el=>el.open),true);
+    assert.equal(await evidence.locator('button.cited').count(),4);
+    assert.match(await evidence.innerText(),/Trace 行 12/);
+    assert.equal(await dialog.locator('[data-side="baseline"] .replay-time').innerText(),'0.100 s');
+    await evidence.locator('button.cited',{hasText:'视频缓冲到达'}).click();
+    assert.match(await evidence.innerText(),/TID 31 .*Trace 行 71/);
+    assert.equal(await dialog.locator('[data-side="target"] .replay-time').innerText(),'0.152 s');
+    await dialog.locator('select[aria-label="版本"]').selectOption('1');
+    await reading.getByRole('button',{name:'核对目标依据'}).click();
+    assert.match(await evidence.innerText(),/Trace 行 62/);
+    await dialog.locator('.replay-mode').click();
+    assert.equal(await reading.isVisible(),false);
+    assert.equal(await reading.textContent(),'');
+    await dialog.evaluate(el=>el.close());
+    const rawPoints=Array.from({length:42},(_,i)=>[210000000+i,'component_type','ShelfLayout',400+i,
+      'guest',23,10,33,'other',null,{}]);
+    rawPoints[41]=[270000000,'class_descriptor','Loader$onPageSelected$1',441,'guest',23,10,10,'drawing',null,{}];
+    await openPair(true,{...target,page_evidence:{...target.page_evidence,observations:rawPoints},
+      analysis_frames:[[40,200000000,270000000,0],[41,270000000,290000000,1],[42,269999999,300000000,0]],
+      page_comparison:{...target.page_comparison,interpretation:{...interpretation,
+        target_refs:[['observations',41],['features',0]]}}});
+    await reading.getByRole('button',{name:'核对目标依据'}).click();
+    const extra=evidence.locator('details').filter({hasText:'页面与线程记录'});
+    assert.match(await extra.innerText(),/类描述符（未确认调用）/);
+    const location=evidence.locator('[data-side="target"] .replay-evidence-cap b');
+    assert.match(await location.innerText(),/分析帧 41、42$/);
+    assert.match(await location.getAttribute('title'),/分析帧 41 \[270000000, 290000000\) ns/);
+    assert.equal(await dialog.locator('[data-side="target"] .replay-time').innerText(),'0.270 s');
+    await extra.getByText('显示后续记录').click();
+    assert.equal(await extra.locator('button').count(),42);
+    assert.match(await extra.locator('button').last().getAttribute('title'),/marker PID 23.*TID 33.*记录 440/);
+    await dialog.evaluate(el=>el.close());
+    await openPair(false);
+    assert.equal(await reading.isVisible(),false);
+    assert.match(await dialog.locator('.replay-reference').innerText(),/仅作参考.*未确认两侧操作对应/);
+    assert.match(await evidence.innerText(),/仅并排参考/);
+    assert.equal(await evidence.locator('button.solo').count(),0);
+    await dialog.evaluate(el=>el.close());
+    target.page_comparison.peer={...peer,thread_id:999};
+    await openPair(true);
+    assert.equal(await reading.isVisible(),false);
+    assert.match(await reveal.innerText(),/未绑定页面对照/);
+    await dialog.evaluate(el=>el.close());
+    await openPair(false,{...target,page_evidence:null},{...baseline,page_evidence:null});
+    assert.equal(await evidence.isVisible(),false);
+    assert.match(await dialog.locator('.replay-reference').innerText(),/仅作参考/);
+    await dialog.evaluate(el=>el.close());
+    for(const platform of ['guest','android','harmony']){
+      const harmony=platform==='harmony';
+      const kind=harmony?'nav_destination':'performResume';
+      const from=harmony?'Feed':'FeedActivity',to=harmony?'Detail':'DetailActivity';
+      const change=harmony?{basis:'explicit',from,from_key:'module-a'}:{basis:'pause',from,activation:'start'};
+      const a=tracks(platform)[0];
+      const current={...a,page_evidence:{
+        routes:[[50000,kind,from,30],[80000,kind,from,31],[230000,kind,to,55]],features:[],
+        transitions:[{kind:'first'},{kind:'repeat',from,basis:'previous'},
+          {kind:'switch',...change,from_line:harmony?55:43,draw:4}],
+        lifecycle:[[50000,kind,from,30],[80000,kind,from,31],
+          [210000,harmony?'page_hide':'performPause',from,43],
+          [230000,kind,to,55],[310000,'draw','',72]]},
+        page_comparison:{peer,status:'different_route',divergence_index:2,baseline_divergence_index:1,
+          divergence_kind:'origin',target_only:[],baseline_only:[],
+          interpretation:{...interpretation,target:'目标记录了列表和详情。',baseline:'基线记录了搜索和详情。',
+            target_refs:[['routes',2]],baseline_refs:[['routes',1]],
+            first:{target:['routes',2],baseline:['routes',1]},difference:'详情的来源不同。'}}
+      };
+      const other={...a,...peer,side:'baseline',page_evidence:{
+        routes:[[40000,kind,from,7],[180000,kind,to,21]],features:[],
+        transitions:[{kind:'first'},{kind:'switch',...(harmony?{...change,from_key:'module-b'}:{from:'Search',basis:'pause'})}]}};
+      await openPair(true,current,other);
+      assert.equal(await evidence.evaluate(el=>el.open),false);
+      assert.doesNotMatch(await reading.innerText(),/Feed|Detail|Search/);
+      await reading.getByRole('button',{name:/定位首次观测到的差异，基线 0.180 s/}).click();
+      assert.equal(await dialog.locator('[data-side="baseline"] .replay-time').innerText(),'0.180 s');
+      await reading.getByRole('button',{name:'核对目标依据'}).click();
+      const left=evidence.locator('[data-side="target"]');
+      const right=evidence.locator('[data-side="baseline"]');
+      const trigger=left.locator('button.divergence.cited');
+      assert.match(await trigger.innerText(),/来源分歧.*Feed.*Detail.*0.230 s.*绘制 0.310 s/);
+      assert.match(await trigger.getAttribute('title'),/Trace 行 55.*来源行 (43|55).*绘制行 72/);
+      assert.match(await left.innerText(),/上次记录 Feed.*重复记录/);
+      assert.match(await right.locator('button.divergence.cited').innerText(),
+        harmony?/同名，路径不同.*Feed → Detail/:/Search.*切换.*Detail/);
+      assert.doesNotMatch(await evidence.innerText(),/module-[ab]/);
+      assert.doesNotMatch(await evidence.innerText(),/返回上页|已上屏/);
+      const life=left.locator('.replay-evidence-lifecycle');
+      assert.equal(await life.evaluate(el=>el.open),false);
+      await life.locator('summary').click();
+      await life.locator('button',{hasText:'窗口绘制'}).click();
+      assert.equal(await dialog.locator('[data-side="target"] .replay-time').innerText(),'0.310 s');
+      assert.match(await left.innerText(),/Trace 行 72/);
+      await dialog.evaluate(el=>el.close());
+
+      // The saved comparison can locate an earlier event than the model's
+      // cited route. Use the original clocks even during phase alignment.
+      current.frames='0,8000;100000,50000;200000,120000,1;400000,60000,1;550000,50000,1;950000,80000;';
+      const verdict=current.page_comparison.comparability={
+        level:'partial',reason:'origin',title:'仅共同前段可比',reference_only:false,
+        difference:'进入详情前的来源页面不同。',scope:'只比较分歧前的首页恢复。',stages:['首页恢复'],
+        first:{target:['lifecycle',2],baseline:['routes',1]},
+        frames:{
+          target:[{start_us:100000,end_us:150000,relation:'after',gap_us:60000},
+            {start_us:200000,end_us:320000,relation:'inside',gap_us:0},
+            {start_us:400000,end_us:460000,relation:'before',gap_us:190000},
+            {start_us:950000,end_us:1030000,relation:'before',gap_us:740000,crosses_end:true}],
+          baseline:[{start_us:210000,end_us:330000,relation:'before',gap_us:30000}]
+        }
+      };
+      await openPair(true,current,other);
+      const text=await reading.innerText();
+      assert.ok(text.startsWith(verdict.title),text);
+      assert.ok(text.includes(verdict.difference)&&text.includes(verdict.scope)&&text.includes('首页恢复'));
+      assert.ok(text.includes(current.page_comparison.interpretation.difference));
+      assert.ok(!text.includes(current.page_comparison.interpretation.impact));
+      assert.doesNotMatch(text,/Feed|Detail|Search/);
+      assert.equal(await evidence.evaluate(el=>el.open),false);
+      const timing=side=>reading.locator('.replay-reading-timing[data-side="'+side+'"]');
+      assert.match(await timing('target').innerText(),/差异在帧内.*最长卡顿帧.*200.*320/);
+      assert.match(await timing('baseline').innerText(),/差异在帧开始前 30 ms/);
+      await reading.getByRole('button',{name:/定位首次观测到的差异，目标 210 ms/}).click();
+      assert.equal(await dialog.locator('[data-side="target"] .replay-time').innerText(),'0.210 s');
+      assert.equal(await evidence.evaluate(el=>el.open),false);
+      const janks=dialog.locator('.replay-lane[data-side="target"] .replay-janks');
+      assert.equal(await janks.getByRole('button').count(),5);
+      await janks.getByRole('button',{name:/0.100 s/}).click();
+      assert.match(await timing('target').innerText(),/差异在帧结束后 60 ms.*所选卡顿帧/);
+      await janks.getByRole('button',{name:/0.400 s/}).click();
+      assert.match(await timing('target').innerText(),/差异在帧开始前 190 ms/);
+      await janks.getByRole('button',{name:/0.950 s/}).click();
+      assert.match(await timing('target').innerText(),/帧尾超出操作范围/);
+      await janks.getByRole('button',{name:/0.550 s/}).click();
+      assert.match(await timing('target').innerText(),/所选帧未匹配.*无法判断/);
+      assert.match(await timing('baseline').innerText(),/差异在帧开始前 30 ms/);
+      await timing('baseline').getByRole('button').click();
+      assert.equal(await dialog.locator('[data-side="baseline"] .replay-time').innerText(),'0.210 s');
+      await reading.getByRole('button',{name:'核对目标依据'}).click();
+      assert.match(await left.innerText(),/Trace 行 55/);
+      await dialog.evaluate(el=>el.close());
+      await openPair(true,current,other,100000);
+      assert.match(await timing('target').innerText(),/差异在帧结束后 60 ms.*所选卡顿帧/);
+      await dialog.evaluate(el=>el.close());
+      await openPair(true,current,other,-1000);
+      assert.match(await timing('target').innerText(),/所选帧未匹配.*无法判断/);
+      await dialog.evaluate(el=>el.close());
+
+      // Registered operation evidence must be explicit. An aligned pair
+      // of trace windows can still be useful for scene review only.
+      current.page_comparison.comparability={...verdict,reference_only:true};
+      current.page_comparison.interpretation.impact='允许直接比较耗时';
+      current.page_comparison.interpretation.difference=verdict.difference;
+      await openPair(true,current,other);
+      const reference=await reading.innerText();
+      assert.match(reference,/^仅作参考.*未确认两侧操作对应/);
+      assert.match(reference,/仅可核对首页恢复.*不能跨版本对比/);
+      assert.equal(reference.split(verdict.difference).length,2);
+      assert.doesNotMatch(reference,/仅共同前段可比|允许直接比较耗时|只比较分歧前/);
+      assert.match(reference,/目标记录了列表和详情/);
+      assert.equal(await reading.locator('.replay-reading-difference button').count(),2);
+      await dialog.evaluate(el=>el.close());
+
+      // A lone baseline observation cannot locate a target event or turn a
+      // long callback into a confirmed jank interval.
+      delete current.page_comparison.interpretation;
+      current.page_comparison.comparability={...verdict,reference_only:true,level:'incomparable',title:'页面路径不同，不能直接对比',
+        difference:'只有基线有该记录。',first:{baseline:['routes',1]},stages:[],scope:'暂无可比阶段。',
+        frames:{baseline:[{start_us:210000,end_us:330000,relation:'boundary',gap_us:0}]}};
+      await openPair(true,current,other);
+      assert.match(await reading.innerText(),/^页面路径不同，不能直接对比/);
+      assert.match(await reading.innerText(),/两侧记录仅作参考/);
+      assert.equal(await reading.locator('.replay-reading-difference button').count(),1);
+      assert.match(await timing('target').innerText(),/未定位.*无法判断/);
+      assert.match(await timing('baseline').innerText(),/边界.*无法判断/);
+      assert.equal(await timing('target').getByRole('button').count(),0);
+      await dialog.locator('.replay-mode').click();
+      assert.equal(await reading.isVisible(),false);
+      assert.equal(await reading.textContent(),'');
+      await dialog.evaluate(el=>el.close());
+      current.page_comparison.comparability.frames={};
+      other.frames='210000,120000;';
+      await openPair(true,current,other);
+      assert.match(await timing('baseline').innerText(),/没有已确认的卡顿帧/);
+      assert.equal(await dialog.locator('.replay-lane[data-side="baseline"] .replay-janks button').count(),0);
+      await dialog.evaluate(el=>el.close());
+
+      current.page_comparison={peer,status:'same_route',target_only:[],baseline_only:[],comparability:{
+        level:'candidate',reason:'same',title:'页面路径一致，需核对负载',reference_only:false,
+        first:{},frames:{},difference:'共同范围内未见路径差异。',scope:'只核对入口。',stages:['入口']
+      }};
+      await openPair(true,current,other);
+      assert.match(await reading.innerText(),/^页面路径一致，需核对负载/);
+      assert.match(await reading.innerText(),/没有定位到差异点/);
+      assert.equal(await reading.getByRole('button').count(),0);
+      await dialog.evaluate(el=>el.close());
+      console.log(platform+' replay comparison, frame selection and missing evidence passed');
+    }
+    await page.setViewportSize({width:390,height:760});
+    target.page_comparison={peer,status:'different_route',divergence_index:0,target_only:[],baseline_only:[],
+      interpretation:{...interpretation,target:'登录页面。'.repeat(28),baseline:'首页。',target_refs:[['routes',0]],
+        difference:'双方进入不同页面。',impact:'<script>throw 1</script>',
+        first:{target:['routes',0],baseline:['routes',0]}}};
+    target.page_evidence.routes[0][2]='org.example.'.repeat(9)+'LoginActivity';
+    target.page_evidence.features=Array.from({length:20},(_,i)=>[100000+i*1000,'view_type','Item'+i,100+i]);
+    await openPair(true);
+    assert.equal(await reading.locator('script').count(),0);
+    assert.ok(await reading.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.clientHeight<=innerHeight*.35));
+    await reading.getByRole('button',{name:/定位首次观测到的差异，基线 0.100 s/}).click();
+    assert.equal(await dialog.locator('[data-side="baseline"] .replay-time').innerText(),'0.100 s');
+    await reveal.click();
+    assert.equal(await evidence.locator('button.divergence').count(),2);
+    assert.ok(await evidence.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await evidence.locator('[data-side="target"] button').last().click();
+    assert.match(await evidence.innerText(),/Trace 行 119/);
+    await dialog.evaluate(el=>el.close());
   }finally{
     await browser.close();
   }

@@ -211,14 +211,16 @@ globalThis.PerfSageReplay=(()=>{
         }
         // Classify the clock before any entry point chooses a default card.
         // Opening a timeline must not change the result of a later open.
-        for(const ref of op.cards)if((ref.position==null||op.raws.length>1)&&
-          op.raw?.thread_id!=null&&ref.clock.thread_id!=null&&
-          String(ref.clock.thread_id)!==String(op.raw.thread_id))ref.otherThread=true;
+        for(const ref of op.cards){
+          const tid=ref.clock.thread_id??ref.series?.[run.side+'_tid'];
+          if(op.raw?.thread_id!=null&&tid!=null&&String(tid)!==String(op.raw.thread_id))ref.otherThread=true;
+        }
         if(op.raw&&op.series){
           if(run.side==='baseline'&&op.series.baseline_tid!=null){
             if(String(op.series.baseline_tid)!==String(op.raw.thread_id))op.series=undefined;
-          }else if(op.raws.length>1){
-            op.series=op.cards.find(ref=>ref.series&&ref.clock.thread_id===op.raw.thread_id)?.series;
+          }else if(op.raws.length>1||op.cards.some(ref=>ref.series===op.series&&ref.otherThread)){
+            op.series=op.cards.find(ref=>ref.series&&!ref.otherThread&&
+              String(ref.clock.thread_id??ref.series[run.side+'_tid'])===String(op.raw.thread_id))?.series;
           }
         }
         const compatible=op.tracks.filter(({track})=>!op.raw||
@@ -614,7 +616,19 @@ globalThis.PerfSageReplay=(()=>{
   }
 
   const pointTitles={
+    class_descriptor:'类描述符（未确认调用）',component_type:'组件类型记录',preload_call:'预加载调用',
+    fragment_onCreate:'Fragment 创建',fragment_onCreateView:'Fragment 创建视图',
+    fragment_onStart:'Fragment 启动',fragment_onResume:'Fragment 恢复',fragment_onPause:'Fragment 暂停',
+    fragment_onStop:'Fragment 停止',fragment_onDestroyView:'Fragment 销毁视图',fragment_onDestroy:'Fragment 销毁',
+    fragment_hidden_changed:'Fragment 隐藏状态变化',fragment_visible_hint:'Fragment 可见性提示',
+    fragment_request:'Fragment 事务请求',selection_request:'请求选中',page_selected:'分页选中回调',
+    tab_selected:'标签选中回调',destination_changed:'导航目的地变化',destination_shown:'目的地显示',
+    destination_hidden:'目的地隐藏',content_request:'内容加载请求',unnamed_route:'未具名路由',
+    unnamed_load:'未具名加载请求',window_visibility:'窗口可见性通知',
+    onWindowStageCreate:'窗口阶段创建',onWindowStageWillDestroy:'窗口阶段即将销毁',
+    onWindowStageDestroy:'窗口阶段销毁',click_gesture:'点击手势识别',pan_gesture:'拖动手势识别',input_receive:'输入接收',
     router_main:'主页面',router_page:'页面路由',nav_destination:'导航目标',route_load:'请求加载',
+    navigation_main:'导航入口',navigation:'导航变化',activity_restart:'重新启动页面',
     text_click:'文本节点点击回调',touch_listener:'控件收到触摸',
     modal_visible:'模态页进入完成',modal_removed:'模态页退出完成',
     field_focus:'输入框获得焦点',custom_keyboard_close:'关闭自定义键盘',
@@ -2411,7 +2425,7 @@ globalThis.PerfSageReplay=(()=>{
         if(scope==='owner'&&(kind==='modal_visible'||kind==='modal_removed')){
           add(key,at,pointTitles[kind]);
         }else if(scope==='owner'&&params?.component&&['router_page','router_main','nav_destination'].includes(kind)){
-          add(key+':'+(params.from||''),at,'页面切换');
+          add([key,params.from||'',params.route_key||'',params.from_key||''].join(':'),at,'页面切换');
         }else if(kind==='buffer_available'&&!buffer){
           add(key,at,'首次缓冲可用');buffer=true;
         }else if(['performResume','performPause','ability_resume','ability_pause','page_show','page_hide','focus_change','resume','pause'].includes(kind)){
@@ -2495,38 +2509,30 @@ globalThis.PerfSageReplay=(()=>{
     return [domain,major&&labels[major.name]+' '+Number(major.duration_ms??major.value).toFixed(1)+' ms',
       blocker?'阻塞线程 '+blocker.thread_name+' '+(blocker.exclusive_us/1000).toFixed(1)+' ms':fn].filter(Boolean).join(' · ');
   }
-  // Share decoration only for the same observed route in an already paired
-  // operation. A cue, timestamp, item position or frame never crosses sides.
-  function pairedLayouts(left,right){
-    const shared=new Map(),a=left?.profile,b=right?.profile;
-    if(!a||a!==b||left.platform!==right.platform)return shared;
-    const routes=v=>{
-      const map=new Map();
-      for(const [,page] of v.pages){
-        if(!page?.component||page.inherited)continue;
-        const name=page.component;
-        const kind=page.kind==='list'&&!page.feature?'':page.kind;
-        if(!map.has(name)||!map.get(name))map.set(name,kind);
-        else if(kind&&map.get(name)!==kind)map.set(name,'conflict');
-      }
-      return map;
-    };
-    const other=routes(right);
-    for(const [route,kind] of routes(left)){
-      if(!other.has(route)||artwork.panelFor(a,route))continue;
-      const peer=other.get(route),layout=kind||peer;
-      if((!kind||!peer)&&['feed','gallery','chat','music','map','video'].includes(layout))
-        shared.set(route,layout);
-    }
-    return shared;
+  // Compare only the physical clocks bound by the analysis. Step-only playback
+  // and an alternate producer must not inherit another track's comparison.
+  function pageComparison(op,peer){
+    if(!peer||op.stepOnly||peer.stepOnly)return;
+    const [target,baseline]=op.run.side==='target'?[op.raw,peer.raw]:[peer.raw,op.raw];
+    const comparison=target?.page_comparison;
+    if(!comparison||!target.page_evidence||!baseline?.page_evidence)return;
+    if(['source_id','thread_id','start_ns','end_ns'].every(k=>comparison.peer[k]===baseline[k]))
+      return comparison;
   }
-  function illustratedPage(profile,observed,shared){
+  function transitionTitle(step,name){
+    const action={first:'首次记录',switch:'切换',revisit:'再次出现',resume:'恢复',repeat:'重复记录',recreate:'同名重新创建'}[step.kind];
+    const origin=step.basis==='pause'?step.from+' 暂停或停止后，':step.basis==='previous'?'上次记录 '+step.from+'，':'';
+    const destination=step.basis==='explicit'&&step.from?step.from+' → '+name:name;
+    const activation={create:'创建',restart:'重新启动',start:'启动'}[step.activation];
+    return [origin+action+' '+destination,activation].filter(Boolean).join(' · ');
+  }
+  function illustratedPage(profile,observed){
     // A category poster is not evidence of video playback. Only measured
     // output advances the video. Keep routed panels and other media intact.
     const route=observed?.component?.split(/[./]/).at(-1);
     if(observed?.kind==='list'&&!observed.feature&&!observed.source&&!observed.search&&
        pageComponent(route||observed.componentHint||'')&&!artwork.panelFor(profile,observed.component)&&
-       !shared?.has(observed.component)&&!liveRoute(route)&&
+       !liveRoute(route)&&
        !(profile?.type==='short'&&/^(?:Main|Home)(?:Activity|Page)$/.test(route)))
       return {...observed,kind:'neutral'};
     if(profile?.type==='short'&&liveRoute(route)&&
@@ -2538,9 +2544,6 @@ globalThis.PerfSageReplay=(()=>{
     if(profile?.type==='short'&&(!observed||observed.kind==='list'||childOnly)&&
        !observed?.search&&!artwork.panelFor(profile,observed?.component))
       return {...observed,kind:'video',poster:true};
-    const layout=shared?.get(observed?.component);
-    if(layout&&observed.kind==='list'&&!observed.feature&&!observed.source&&!observed.search)
-      return {...observed,kind:layout,sharedLayout:true};
     const fallback=['gallery','map'].includes(profile?.type)?profile.type:'list';
     if(!observed)return profile?.shortcuts?{kind:fallback}:null;
     return observed.kind==='list'&&!observed.feature&&fallback!=='list'?
@@ -2761,7 +2764,7 @@ globalThis.PerfSageReplay=(()=>{
         poster:script.kind==='video'&&!observedPage?.source,search:false,tabs:false};
     }else if(phone.mini&&(!observedPage?.source||observedPage.kind==='web')&&!observedPage?.modal){
       state={...observedPage,kind:'list',mini:phone.mini,search:false,tabs:false};
-    }else state=illustratedPage(visual?.profile,observedPage,phone.layouts);
+    }else state=illustratedPage(visual?.profile,observedPage);
     const captionLine=screen.closest('.replay-lane').querySelector('.replay-page-source');
     // Only a route on the displayed track can name the page. Keep operation
     // hints, control updates and the other version's layout out of this label.
@@ -3087,7 +3090,15 @@ globalThis.PerfSageReplay=(()=>{
     dialog.setAttribute('aria-label','用户操作回放');
     dialog.innerHTML=`<header><strong>用户操作回放</strong><span></span><button type="button" class="pager-btn">关闭</button></header>
       <div class="replay-choices"><select aria-label="版本"></select><select aria-label="执行 ID"></select><select aria-label="操作"></select><button type="button" class="pager-btn replay-auto" aria-pressed="false" hidden>自动切换执行 ID</button><button type="button" class="pager-btn replay-mode" hidden></button></div>
-      <div class="replay-note" hidden></div><div class="replay-sync" hidden></div><div class="replay-lanes">
+      <strong class="replay-reference" hidden></strong>
+      <div class="replay-reading" hidden></div>
+      <details class="replay-evidence" hidden>
+        <summary><strong></strong><span></span></summary>
+        <div class="replay-evidence-grid"></div>
+        <div class="replay-evidence-key"></div>
+      </details>
+      <div class="replay-note" hidden></div>
+      <div class="replay-sync" hidden></div><div class="replay-lanes">
       <section class="replay-lane"><div class="replay-heading"></div><div class="replay-body">
         <div class="replay-device"><div class="replay-foreground"></div><div class="replay-shell"><div class="replay-screen">
           <div class="replay-home" hidden><div></div><strong></strong></div>
@@ -3115,7 +3126,7 @@ globalThis.PerfSageReplay=(()=>{
       </div></section></div>
       <footer><button type="button" class="pager-btn">播放</button><button type="button" class="pager-btn">从头播放</button>
       <input aria-label="操作进度" type="range" min="0" step="1" value="0"><output></output>
-      <select aria-label="播放速度"><option>手势、滚动与丢帧慢放</option><option>原速</option><option>2 倍速</option></select></footer>`;
+      <select aria-label="播放速度"><option>手势、滚动与卡顿帧慢放</option><option>原速</option><option>2 倍速</option></select></footer>`;
     document.body.append(dialog);
     const $=s=>dialog.querySelector(s);
     $('header span').textContent=scene||'未提供用例';
@@ -3136,6 +3147,7 @@ globalThis.PerfSageReplay=(()=>{
     };
     let run,op,t=0,playing=false,raf,previous,start,end,views,marks,compareBoth=true;
     let byPhase=true;
+    const selectedTimes=new WeakMap();
     const versions=['target','baseline'].filter(s=>runs.some(r=>r.side===s));
     const matches=x=>x.name===item.atom_scene_operation&&
       (item.operation_ordinal==null||String(x.ordinal)===String(item.operation_ordinal));
@@ -3189,9 +3201,14 @@ globalThis.PerfSageReplay=(()=>{
       const ref=selected&&op===selected.op?current.cards.find(c=>c.card===selected.ref.card):op?.cards.find(c=>!c.otherThread);
       const peer=main?.end&&!ref?.otherThread?counterpart(runs,current):null;
       const paired=!!peer&&compareBoth;
+      const comparison=paired?pageComparison(current,peer):null;
+      const warning=$('.replay-reference');
+      warning.hidden=!!comparison||versions.length<2||!compareBoth;
+      warning.textContent=warning.hidden?'':!peer?'仅作参考，未找到对应的另一侧操作，不能比较性能':
+        peer.stepOnly?'仅作参考，操作步骤相同，未确认两侧操作对应':'仅作参考，缺少与本次操作绑定的页面对照';
       const note=$('.replay-note');
       note.hidden=versions.length<2&&!peer;
-      note.textContent=paired?'按操作起点同步 · 任一侧丢帧时两侧同步慢放 · 同一时刻不代表已匹配同一帧':
+      note.textContent=paired?'按操作起点同步 · 任一侧遇到卡顿帧时两侧同步慢放 · 同一时刻不代表已匹配同一帧':
         peer?'仅显示当前版本':'未找到已对齐的另一侧操作，仅显示当前版本';
       mode.hidden=!peer;
       mode.textContent=paired?'仅看当前版本':'并排对比';
@@ -3209,6 +3226,15 @@ globalThis.PerfSageReplay=(()=>{
           const duration=Math.round(reference.card.target?.frame_duration_ms*1000);
           if(duration>0)track={...track,end:duration,local:true,marks:[{at:0,duration,card:reference.card}]};
         }
+        // A confirmed frame need not have its own card. Supplement this
+        // view only, leaving the cached timeline and display signals intact.
+        const frames=comparison?.comparability?.frames?.[o.run.side];
+        if(frames?.length){
+          const points=new Map(track.marks.map(m=>[m.at,m]));
+          for(const {start_us:at,end_us} of frames)
+            if(!points.has(at))points.set(at,{at,duration:end_us-at});
+          track={...track,marks:[...points.values()].sort((a,b)=>a.at-b.at)};
+        }
         const focus=o&&o===selected?.op?(track.local?0:reference.at):null;
         return {root,op:o,track,ref:reference,focus};
       });
@@ -3219,11 +3245,8 @@ globalThis.PerfSageReplay=(()=>{
       }
       if(paired&&peer.stepOnly){
         note.textContent='同一执行、同一步骤 · 仅按操作起点并排，未确认阶段或帧对应'+(start<0?' · 浅紫为操作前':'');
-      }else if(paired){
-        const layouts=pairedLayouts(views[0].track.visual,views[1].track.visual);
-        for(const view of views)view.layouts=layouts;
       }
-      const anchors=paired&&!peer.stepOnly?phaseGuide(views[0].track,views[1].track):[];
+      const anchors=paired&&!peer.stepOnly&&!comparison?.comparability?.reference_only?phaseGuide(views[0].track,views[1].track):[];
       const aligned=byPhase&&anchors.length>1;
       const sync=$('.replay-sync');
       sync.replaceChildren();sync.hidden=anchors.length<2;
@@ -3251,6 +3274,7 @@ globalThis.PerfSageReplay=(()=>{
       });
       start=Math.min(...views.map(v=>v.toShared(v.track.start||0)));
       end=Math.max(...views.map(v=>v.toShared(v.track.end)));
+      renderPageEvidence(comparison);
       marks=views.flatMap(v=>v.track.marks.map(m=>{
         const [a,b]=slowRange(m);
         return {at:v.toShared(a),until:v.toShared(b)};
@@ -3266,6 +3290,268 @@ globalThis.PerfSageReplay=(()=>{
       previous=performance.now();paint();
       if(playing)raf=requestAnimationFrame(tick);
       else if(continuous)raf=requestAnimationFrame(advance);
+    }
+    function renderPageEvidence(comparison){
+      const panel=$('.replay-evidence'),grid=$('.replay-evidence-grid'),reading=$('.replay-reading');
+      const interpretation=comparison?.interpretation,verdict=comparison?.comparability;
+      const first=verdict?.first??interpretation?.first??{};
+      reading.replaceChildren();
+      reading.hidden=!interpretation&&!verdict;
+      reading.scrollTop=0;
+      panel.open=false;
+      grid.replaceChildren();
+      panel.hidden=!views.some(v=>v.track.raw?.page_evidence);
+      if(panel.hidden){
+        if(views.length===2)$('.replay-note').textContent+=' · 未保存页面对照证据';
+        return;
+      }
+      const paired=views.length===2;
+      panel.querySelector('summary strong').textContent=paired?'查看对照证据':'查看页面证据';
+      const hasOnly=comparison&&(comparison.target_only.length||comparison.baseline_only.length);
+      const reason=verdict?.reason??comparison?.divergence_kind;
+      const origin=reason==='origin';
+      const divergenceIndices={target:comparison?.divergence_index,
+        baseline:comparison?.baseline_divergence_index??comparison?.divergence_index};
+      let divergenceLabel=origin?'来源分歧':'首处分歧';
+      if(origin||reason==='destination'){
+        const [left,right]=views.map(v=>{
+          const index=divergenceIndices[v.op.run.side],proof=v.track.raw.page_evidence;
+          return origin?proof.transitions[index].from:proof.routes[index][2];
+        });
+        if(left===right)divergenceLabel+='（同名，路径不同）';
+      }
+      const legacy={
+        different_route:origin?'记录的来源页面不同':'记录的页面路径有分歧',
+        same_route:'记录的页面路径相同'+(hasOnly?' · 组件加载可能不同':''),
+        incomplete:'路径记录不完整，无法判断是否分歧',
+        unknown:'页面记录不足，无法判断',
+        incomparable:'应用身份不支持对照'
+      };
+      panel.querySelector('summary span').textContent=!reading.hidden?'':paired?
+        (comparison?legacy[comparison.status]+' · 仅作参考，性能可比性未核验':'仅并排参考，未绑定页面对照'):'本次操作的主线程记录';
+      const legend=['本步主线程的切换、绘制和组件记录无法确认实际画面'];
+      if(interpretation&&['target','baseline'].some(side=>interpretation[side+'_refs'].some(([group])=>group==='media_tracks')))
+        legend.push('媒体记录来自应用进程，仅供判断场景');
+      const progress=comparison?.progress;
+      if(progress){
+        const target=views.find(v=>v.op.run.side==='target');
+        const name=target.track.raw.page_evidence.routes[progress.index][2];
+        legend.push((name||'共同路由')+' 距操作起点，目标 '+seconds(progress.target_us)+' / 基线 '+seconds(progress.baseline_us));
+      }
+      if(interpretation)legend.push('带星号的记录为解读依据');
+      if(hasOnly)legend.push('橙色仅单侧记录，另一侧可能漏采');
+      if(progress)legend.push('时刻差不能直接判为性能回退');
+      if(comparison?.target_outside?.length||comparison?.baseline_outside?.length)
+        legend.push('灰色虚线超出共同范围，不参与差异判断');
+      const [a,b]=views.map(v=>v.track.raw);
+      if(a&&b&&a.end_ns-a.start_ns!==b.end_ns-b.start_ns)legend.push('两侧采集窗口长度不同');
+      $('.replay-evidence-key').textContent=legend.join(' · ');
+      for(const view of views){
+        const {op,track,toShared}=view;
+        const raw=track.raw,side=op.run.side,proof=raw?.page_evidence;
+        const column=document.createElement('div');
+        column.dataset.side=side;
+        const cap=document.createElement('div');
+        cap.className='replay-evidence-cap';
+        const heading=document.createElement('b');
+        const source=proof?[raw.application_identity?.name,'TID '+raw.thread_id,raw.source_id].filter(Boolean).join(' · '):'';
+        const label=[side==='target'?'目标':'基线',layers[raw?.platform]].filter(Boolean).join(' · ');
+        heading.textContent=label+' · '+(proof?'TID '+raw.thread_id+' · '+(raw.application_identity?.name||'应用未确认'):'未保存证据');
+        heading.title=source;
+        cap.append(heading);
+        column.append(cap);
+        grid.append(column);
+        if(!proof)continue;
+        const points={};
+        view.evidenceButtons=points;
+        const only=new Set(comparison?.[side+'_only']);
+        const outside=new Set(comparison?.[side+'_outside']);
+        view.recentRoute=document.createElement('span');
+        cap.append(view.recentRoute);
+        const groups=[['routes',proof.transitions?'切换时间线':'路径',proof.routes]];
+        if(proof.observations?.length){
+          const detail=document.createElement('details'),summary=document.createElement('summary');
+          detail.className='replay-evidence-lifecycle';
+          summary.textContent='页面与线程记录 · '+proof.observations.length+' 条';
+          detail.append(summary);
+          column.append(detail);
+          const listed=points.observations=[];
+          const show=index=>{
+            const [ns,kind,name,line,layer,marker,pid,tid,role,end,fields]=proof.observations[index];
+            const at=ns/1000;
+            const caption=[kind==='render_task'?'节点渲染任务':pointTitles[kind]||kind,name,
+              fields.position!=null?'位置 '+fields.position:'',fields.state,fields.action,
+              role==='drawing'?'绘制线程':role==='other'?'其他线程':'线程角色未知','TID '+tid,
+              (ns/1e6).toFixed(6)+' ms'].filter(Boolean).join(' · ');
+            const button=buttons(detail,caption,()=>{
+              seek(toShared(at));
+              const frames=raw.analysis_frames?.filter(([,begin,stop])=>begin<=ns&&ns<stop);
+              const location=frames?.length?' · 分析帧 '+frames.map(([id])=>id).join('、'):'';
+              heading.textContent=label+' · '+caption+location;
+              heading.title=[button.title,...(frames||[]).map(([id,begin,stop])=>
+                '分析帧 '+id+' ['+begin+', '+stop+') ns')].join(' · ');
+            });
+            button.title=[raw.source_id,layers[layer], 'marker PID '+marker,'PID '+(pid??'未知'),
+              caption,end==null?'':('结束偏移 '+end+' ns'),'记录 '+line].filter(Boolean).join(' · ');
+            listed[index]=button;
+          };
+          for(const [group,index] of interpretation?.[side+'_refs']||[])if(group==='observations')show(index);
+          let cursor=0;
+          const more=buttons(detail,'显示后续记录',()=>{
+            const stop=Math.min(cursor+40,proof.observations.length);
+            for(;cursor<stop;cursor++)if(!listed[cursor])show(cursor);
+            if(cursor===proof.observations.length)more.remove();
+            else detail.append(more);
+          });
+          detail.ontoggle=()=>{if(detail.open&&!cursor)more.click();};
+        }
+        if(proof.lifecycle?.length)groups.push(['lifecycle','生命周期与绘制',proof.lifecycle]);
+        groups.push(['features','组件',proof.features]);
+        const media=interpretation?.[side+'_refs'].filter(([group])=>group==='media_tracks')||[];
+        if(media.length)groups.push(['media_tracks','媒体',media.map(([,i])=>{
+          const [kind,tid,[[at,line]]]=raw.media_tracks[i];
+          return [at,kind,mediaLabels[kind],line,tid,i];
+        })]);
+        for(const [group,title,records] of groups){
+          const row=document.createElement(group==='lifecycle'?'details':'div');
+          row.className='replay-evidence-'+group;
+          points[group]=[];
+          if(group==='routes'){
+            view.routeButtons=row.children;
+            row.classList.toggle('timeline',!!proof.transitions);
+          }
+          if(group==='lifecycle'){
+            const summary=document.createElement('summary');
+            summary.textContent=title+' · '+records.length+' 条';
+            row.append(summary);
+          }else row.append(title);
+          if(!records.length)row.append('未记录');
+          records.forEach(([at,kind,name,line,tid,stream],index)=>{
+            const type=pointTitles[kind]||mediaLabels[kind]||kind;
+            const step=group==='routes'&&proof.transitions?.[index];
+            const draw=step&&step.draw!=null&&proof.lifecycle[step.draw];
+            const divergence=verdict?first[side]?.[0]===group&&first[side][1]===index:
+              group==='routes'&&index===divergenceIndices[side];
+            const solo=group==='features'&&only.has(index);
+            const unpaired=group==='features'&&outside.has(index);
+            const caption=step?transitionTitle(step,name):group==='lifecycle'?[type,name].filter(Boolean).join(' · '):name||type;
+            const text=(divergence?divergenceLabel+' · ':'')+caption+
+              (group==='routes'||group==='lifecycle'?' · '+seconds(at):'')+(draw?' · 绘制 '+seconds(draw[0]):'');
+            const position=(at/1000).toFixed(3)+' ms'+(line?' · Trace 行 '+line:'');
+            const owner=tid?[raw.application_identity.name,'TID '+tid,raw.source_id].join(' · '):source;
+            const info=[owner,type,caption!==type&&caption,position,step?.from_line&&'来源行 '+step.from_line,
+              draw&&'绘制行 '+draw[3],divergence?divergenceLabel:unpaired?'超出共同范围':solo?'仅本侧记录':''].filter(Boolean).join(' · ');
+            const b=buttons(row,text,()=>{
+              seek(toShared(at));
+              heading.textContent=label+(tid?' · TID '+tid:'')+' · '+position+' · '+(name||type);
+              heading.title=info;
+            });
+            points[group][stream??index]=b;
+            b.title=info;
+            b.setAttribute('aria-label','定位到'+info);
+            b.classList.toggle('solo',solo);
+            b.classList.toggle('outside',unpaired);
+            b.classList.toggle('divergence',divergence);
+          });
+          column.append(row);
+        }
+      }
+      if(reading.hidden)return;
+      // References are indices into this lane's saved events. Never seek on
+      // the other recording's clock, including in phase-aligned playback.
+      const referenceOnly=verdict?.reference_only!==false;
+      const title=document.createElement('strong');
+      title.textContent=!verdict?'仅作参考，性能可比性未核验':referenceOnly&&verdict.level!=='incomparable'?
+        '仅作参考，未确认两侧操作对应':verdict.title;
+      title.dataset.level=verdict?.level||'unknown';
+      const note=document.createElement('small');
+      const located=Object.keys(first).length>0;
+      note.textContent='据 Trace 推断，实际画面未核实'+(verdict&&located?' · 时间相对各侧操作起点，先后关系不能证明因果':'');
+      title.append(note);
+      reading.append(title);
+      const line=(key,label,text)=>{
+        const row=document.createElement('div'),name=document.createElement('b');
+        name.textContent=label;
+        row.className='replay-reading-'+key;
+        row.append(name,text);
+        reading.append(row);
+        return row;
+      };
+      const difference=line('difference',located?'首次差异':'差异',(verdict||interpretation).difference);
+      for(const view of views){
+        const side=view.op.run.side;
+        if(!first[side])continue;
+        const [group,index]=first[side];
+        const [at]=view.track.raw.page_evidence[group][index];
+        const text=(side==='target'?'目标':'基线')+' '+(verdict?at/1000+' ms':seconds(at));
+        const point=view.evidenceButtons[group][index];
+        const jump=buttons(difference,text,()=>point.click());
+        jump.title='定位首次观测到的差异 · '+point.title;
+        jump.setAttribute('aria-label','定位首次观测到的差异，'+text);
+      }
+      if(verdict){
+        const scope=referenceOnly?(verdict.stages.length?'仅可核对'+verdict.stages.join('、')+'等事件':'两侧记录仅作参考')+
+          '，不能跨版本对比阶段耗时或归因。':verdict.scope;
+        line('scope','可比阶段',scope);
+        if(!located)line('explanation','卡顿时序','没有定位到差异点，无法判断与卡顿帧的先后。');
+        else for(const view of views){
+          const {op,track,focus,toShared}=view,side=op.run.side;
+          const timing=document.createElement('span');
+          timing.setAttribute('aria-live','polite');
+          const row=line('timing',side==='target'?'目标':'基线',timing);
+          row.dataset.side=side;
+          if(!first[side]){
+            timing.textContent='未定位本侧差异，无法判断与卡顿帧的先后';
+            continue;
+          }
+          const frames=verdict.frames?.[side]||[];
+          const longest=frames.reduce((a,b)=>!a||b.end_us-b.start_us>a.end_us-a.start_us?b:a,null);
+          const showFrame=at=>{
+            // null means operation playback. An unlocated selected card
+            // has no offset and must not borrow the longest frame.
+            const frame=at===null?longest:frames.find(f=>f.start_us===at);
+            if(!frame){
+              timing.textContent=at===null?'没有已确认的卡顿帧，无法判断先后':'所选帧未匹配到本侧证据，无法判断先后';
+              return;
+            }
+            const {start_us,end_us,gap_us,relation}=frame;
+            timing.textContent={
+              before:'差异在帧开始前 '+gap_us/1000+' ms',
+              inside:'差异在帧内',
+              after:'差异在帧结束后 '+gap_us/1000+' ms，不能解释该帧卡顿',
+              boundary:'帧边界不确定，无法判断先后'
+            }[relation];
+            const label=(at===null?'最长卡顿帧 ':'所选卡顿帧 ')+start_us/1000+'–'+end_us/1000+' ms';
+            buttons(timing,label,()=>seek(toShared(start_us)));
+            if(frame.crosses_end)timing.append('（帧尾超出操作范围）');
+          };
+          showFrame(selectedTimes.get(track.raw)??focus);
+          view.selectFrame=at=>{
+            selectedTimes.set(track.raw,at);
+            showFrame(at);
+          };
+        }
+      }
+      if(!interpretation)return;
+      const agent=document.createElement('strong');
+      agent.textContent='Agent 场景解读';
+      reading.append(agent);
+      for(const view of views){
+        const side=view.op.run.side;
+        const row=line(side,side==='target'?'目标':'基线',interpretation[side]);
+        const refs=interpretation[side+'_refs'].map(([group,index])=>view.evidenceButtons[group][index]);
+        for(const point of refs)point.classList.add('cited');
+        if(refs.length)buttons(row,'核对依据',()=>{
+          panel.open=true;
+          refs[0].closest('details').open=true;
+          refs[0].click();
+          refs[0].focus();
+        }).setAttribute('aria-label',side==='target'?'核对目标依据':'核对基线依据');
+      }
+      if(verdict&&interpretation.difference!==verdict.difference)line('explanation','场景差异',interpretation.difference);
+      // Legacy reports have no measured scope. A model observation must
+      // never broaden the stages in a saved comparison.
+      if(!verdict)line('impact','性能对比',interpretation.impact);
     }
     function renderDevice(root,op,track,ref){
       const $=s=>root.querySelector(s);
@@ -3317,12 +3603,12 @@ globalThis.PerfSageReplay=(()=>{
         visual?.profile?.name||track.replayApp?.name||app||'应用未确认';
       $('.replay-app-name').textContent=$('.replay-launch-name').textContent=name;
     }
-    function renderLane({root,op,track,ref,focus,toShared},span){
+    function renderLane({root,op,track,ref,focus,toShared,selectFrame},span){
       const $=s=>root.querySelector(s),canvas=$('canvas'),ctx=canvas.getContext('2d');
       const owner=op?.run||run;
       root.dataset.side=owner.side;
       $('.replay-heading').textContent=(owner.side==='target'?'目标':'基线')+'　'+label(owner)+'　·　'+
-        seconds(track.end)+'　·　'+track.marks.length+' 处丢帧'+
+        seconds(track.end)+'　·　'+track.marks.length+' 个卡顿帧标记'+
         (owner.sourceCount>1&&op?.source?' · '+(op.source===owner.primarySource?'主录制':'其他录制'):'');
       canvas.onclick=e=>seek(Math.min(toShared(track.end),start+span*e.offsetX/canvas.clientWidth));
       const visual=track.visual;
@@ -3378,7 +3664,10 @@ globalThis.PerfSageReplay=(()=>{
       janks.replaceChildren();
       for(const mark of marks){
         const selected=mark.at===focus;
-        const b=buttons(janks,(selected?'当前帧 ':'丢帧 ')+seconds(mark.at),()=>seek(toShared(mark.at)));
+        const b=buttons(janks,(selected?'当前帧 ':'卡顿帧 ')+seconds(mark.at),()=>{
+          selectFrame?.(mark.at);
+          seek(toShared(mark.at));
+        });
         b.className=selected?'current':'jank';
         b.title=mark.card?.target?.root_cause||'定位至问题帧';
       }
@@ -3392,7 +3681,7 @@ globalThis.PerfSageReplay=(()=>{
         b.title=event[1]+scope+(event[7]?' · Trace 行 '+event[7]:'');
       }
       $('.replay-key').textContent=track.local?'仅有帧长记录 · 本段不代表完整操作':
-        (marks.length?'红色为丢帧 · ':'')+(track.holds?.some(h=>h.display)?'显示信号间隔，应用关联仅供参考':'以回调模拟停顿，非实测上屏')+
+        (marks.length?'红色为卡顿帧 · ':'')+(track.holds?.some(h=>h.display)?'显示信号间隔，应用关联仅供参考':'以回调模拟停顿，非实测上屏')+
         (op?.raw?.platform==='guest'?' · 宿主与客体未确认同帧':'');
       ctx.clearRect(0,0,canvas.width,canvas.height);
       if(end){
@@ -3480,7 +3769,20 @@ globalThis.PerfSageReplay=(()=>{
       return label;
     }
 
-    function paintLane({root,op,track,ref,focus,toShared,layouts},t,span){
+    function paintLane(view,t,span){
+      const {root,op,track,ref,focus,toShared}=view;
+      if(view.routeButtons){
+        const routes=track.raw.page_evidence.routes;
+        const index=lastAt(routes,t)-1;
+        const route=view.routeButtons[index];
+        if(route!==view.lastRoute){
+          view.lastRoute?.removeAttribute('aria-current');
+          route?.setAttribute('aria-current','true');
+          view.lastRoute=route;
+          view.recentRoute.textContent=route?'最近路由 · '+routes[index][2].split('.').at(-1):'';
+          view.recentRoute.title=route?.title||'';
+        }
+      }
       const $=s=>root.querySelector(s);
       const {end,marks,events,stages,frames}=track;
       const current=t<end&&marks.findLast(m=>(m.displayFrom<=t&&t<m.displayTo)||(m.at<=t&&t<m.at+Math.max(90000,m.duration||0)));
@@ -3490,7 +3792,6 @@ globalThis.PerfSageReplay=(()=>{
       const phone=phoneStateAt(track,t);
       const shown=phone.displayTrack;
       if(root.shownTrack!==shown)renderDevice(root,op,shown,ref);
-      if(shown===track)phone.layouts=layouts;
       const front=phone.foreground,badge=$('.replay-foreground');
       const caption=applicationBadge(phone,t);
       if(badge.textContent!==caption.text)badge.textContent=caption.text;
@@ -3520,10 +3821,10 @@ globalThis.PerfSageReplay=(()=>{
       const slowed=current&&playing&&speed.selectedIndex===0&&t<Math.max(slowEnd(current),current.displayTo??current.at);
       const alert=$('.replay-alert');
       alert.hidden=!current;
-      if(current)alert.textContent=slowed?'丢帧 · 8 倍慢放':'丢帧 '+seconds(current.at);
+      if(current)alert.textContent=slowed?'卡顿帧 · 8 倍慢放':'卡顿帧 '+seconds(current.at);
       const info=$('.replay-info');
       info.classList.toggle('problem',Boolean(current));
-      $('h3').textContent=!end?'缺少操作时间范围':current?(here?'当前帧 · ':'')+'丢帧 '+seconds(current.at):
+      $('h3').textContent=!end?'缺少操作时间范围':current?(here?'当前帧 · ':'')+'卡顿帧 '+seconds(current.at):
         t===end?'本次操作播放完成':action||name||op.name;
       $('h3').title=$('h3').textContent;
       $('.replay-info p').textContent=!end?'仅保留了目录或帧卡，无法确定完整操作时序。':
@@ -3531,7 +3832,7 @@ globalThis.PerfSageReplay=(()=>{
           stage>=0?'绘制段 '+(stage+1):'',slowed?'慢放 8 倍':''].filter(Boolean).join(' · '):
         track.visual?.launchHint&&t<track.visual.opened?'按操作名示意 · 未确认启动入口':
         track.visual?.launch!=null&&t<track.visual.opened?'启动包名匹配 · 未确认点击目标':
-        t<0?'操作前的采集上下文 · 不计入操作耗时与丢帧统计':
+        t<0?'操作前的采集上下文 · 不计入操作耗时与卡顿帧统计':
         track.visual?.inferred&&t<track.visual.opened?'启动过程示意 · 入口未确认':
         $('.replay-tasks.measured:not([hidden])')?'RS 绘制矩形 · 内容与层叠次序为示意':
         action&&track.visual?.tasks.some(q=>q.begin<=t&&t<q.end)?'多任务动效来自 Trace · 相邻卡片与布局为示意':
@@ -3626,5 +3927,5 @@ globalThis.PerfSageReplay=(()=>{
   const knownSignal=k=>typeof k==='string'&&(Object.hasOwn(pointTitles,k)||pageKinds.has(k)||
     ['scale','translate','bounds','bind','navigation'].includes(k));
   const knownMedia=k=>typeof k==='string'&&Object.hasOwn(mediaLabels,k);
-  return {nodeAt,knownScene,knownSignal,knownMedia,open,reviewOperation,buildCase,timeline,frameOperation,counterpart,phaseGuide,convertTime,screenClock,phoneStateAt,applicationBadge,applicationMotion,slowRange,pageOffset,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage,pairedLayouts};
+  return {nodeAt,knownScene,knownSignal,knownMedia,open,reviewOperation,buildCase,timeline,frameOperation,counterpart,phaseGuide,convertTime,screenClock,phoneStateAt,applicationBadge,applicationMotion,slowRange,pageOffset,frameDetail,scrollAt,scrollPosition,fingerPosition,touchTrail,surfaceAt,motionRect,pageAt,mediaAt,twoFingerPose,desktopOffset,nextCaseOperation,illustratedPage,pageComparison};
 })();

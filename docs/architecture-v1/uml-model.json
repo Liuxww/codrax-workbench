@@ -185,6 +185,7 @@
         "local_input_inventory.reconcile_local_inputs: local ENOENT only, outside SQL IO, active/path-alias fencing, CAS unavailable + revision; preserve history; regular list refresh reconciles, polling reads persisted availability",
         "local_input_inventory.project_asset_sizes: local stored path deduplication; shared refs excluded; deletion-pending bytes retained; no filesystem IO in chunk admission",
         "prepare(selection, actor): ManifestRef",
+        "shared_versions?: root_id -> relative_path -> unique SWVersion from phone.info beside inode TXT; manifest and summary only",
         "prepare_inventory(selection): ManifestRef",
         "Trace/inode/operations reuse: availability and ownership only; retain first digest as registered identity; no repeat content hash or timestamp comparison",
         "window_tasks execution input gate: Trace and capture auxiliaries require availability only; tool/script and other input checks remain; initial task identity format unchanged",
@@ -2735,6 +2736,7 @@
       "implementation": "src/perfsage/vnext/frame_card_records.py",
       "members": [
         "Carry user_operation_replays from native/unit_replay_projection.h once per source and operation into the saved frame checkpoint",
+        "user_replay::PageEvidence.observe records routes and component work per owner and original clock. compare_pages uses the existing paired physical lanes to publish page_comparison with peer identity, route progress, divergence and feature indices inside and outside common coverage. The player and offline audit use pageComparison on those exact clocks. No layout is borrowed across versions.",
         "timeline::scan -> user_replay::project: optional Android and guest input_notify, input_dispatch and input_delivery params.x/y. The replay player uses attributed dispatch or delivery timing for illustrations only. Desktop and launch selection retains a single source clock.",
         "Production reports embed the playback controls only. tools/audit_user_replay.cjs uses static/replay_quality.js and static/replay_review.js for offline checks and review of saved operations. tools/replay_regression.cjs verifies frozen pseudonymous states",
         "static/user_operation_replay.js: applicationChanges and applicationMotion select a single outgoing illustration per lane on the saved operation clock without altering focus receipts, frame timing or alignment",

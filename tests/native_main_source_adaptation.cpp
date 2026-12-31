@@ -550,14 +550,19 @@ void verify_block_windows(const std::filesystem::path& root){
                 if(mode==3)policy["_operation_preemption"]=1;
             }
             const auto prior=input.sys;
+            const auto prior_blocks=input.text_blocks,prior_mapped=mapped.front().text_blocks;
             const auto baseline=load_sources(A{source},A{source},policy,memory);
             const auto actual=load_sources(A{source},A{source},policy,chunked);
             const auto* expected=baseline.entries.front().store;
             const auto* found=actual.entries.front().store;
             if(!expected||!found)throw std::runtime_error(baseline.entries.front().descriptor.json()+actual.entries.front().descriptor.json());
-            assert(!input.raw&&input.text.empty());
-            if(sys)assert(input.sys&&(!mode||input.sys==prior));
-            else assert(input.text_blocks&&mapped[0].text_complete);
+            assert(!input.raw&&mapped.front().raw&&mapped.front().raw->size==input.source_bytes);
+            if(sys)assert(input.sys&&(!mode||input.sys==prior)&&!input.text_blocks&&!mapped.front().text_blocks);
+            else {
+                // Both readers retain the catalogue's block index across window queries.
+                assert(input.text_blocks&&mapped.front().text_blocks);
+                if(mode)assert(input.text_blocks==prior_blocks&&mapped.front().text_blocks==prior_mapped);
+            }
             assert(expected->decode_statistics.json()==found->decode_statistics.json());
             // Empty windows can still carry source resource points without
             // any retained event line. Compare their in-memory projection.

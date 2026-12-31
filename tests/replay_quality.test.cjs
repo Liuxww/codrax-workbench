@@ -185,13 +185,50 @@ test('selection never falls back to a different execution, source, side or opera
   const report={frame:{user_operation_replays:[a,b,{...a,source_id:'again',execution_id:'new'}]}};
   const result=audit(report);
   const {runs}=replay.buildCase(report,a.test_scene_name);
-  assert.equal(result.paired,1);assert.equal(result.coverage.stepOnly,1);
+  assert.equal(result.paired,0);assert.equal(result.coverage.stepOnly,1);
   const item=result.steps.find(s=>s.side==='baseline');
   assert.equal(replay.reviewOperation(runs,item).raw,b);
   for(const field of ['source','ordinal','executionId','side','name'])
     assert.equal(replay.reviewOperation(runs,{...item,[field]:'wrong'}),undefined);
   assert.equal(replay.reviewOperation([...runs,...runs],item),undefined);
 });
+for(const platform of ['harmony','guest','android']){
+  test(platform+' separates step-only playback, timeline pairing and bound page evidence',()=>{
+    const kind=platform==='harmony'?'router_page':'performResume';
+    const track=(name,patch={})=>row(platform,{...patch,
+      events:[[4000,kind,platform,{component:name},'owner',4]],
+      page_evidence:{routes:[[4000,kind,name,4]],features:[]}});
+    const a=track('privateA'),b=track('privateB',{side:'baseline',source_id:'other',thread_id:17});
+    const lane=({source_id,thread_id,start_ns,end_ns})=>({source_id,thread_id,start_ns,end_ns});
+    a.page_comparison={peer:lane(b),status:'different_route',target_only:[],baseline_only:[]};
+    const report={frame:{user_operation_replays:[a,b]}};
+    const only=audit(report);
+    assert.equal(only.paired,0);
+    assert.equal(only.coverage.stepOnly,1);
+    assert.equal(only.pageComparison.different_route,0);
+    assert.equal(only.steps[0].pair,'step');
+    assert.equal(only.steps[0].pageComparison,undefined);
+    report.overview={operation_comparison:{rows:[{test_scene_name:a.test_scene_name,
+      atom_scene_operation:a.atom_scene_operation,operation_alignment:[{target:lane(a),baseline:lane(b),
+        execution_id:a.execution_id,operation_ordinal:1}]}]}};
+    for(const deep of [true,false]){
+      const bound=audit(report,{deep});
+      assert.equal(bound.paired,1);
+      assert.equal(bound.coverage.stepOnly,0);
+      assert.equal(bound.counts.clean,2);
+      assert.equal(bound.pageComparison.different_route,1);
+      assert.equal(bound.steps.find(s=>s.side==='target').pageComparison,'different_route');
+      assert.equal(bound.steps.find(s=>s.side==='baseline').pageComparison,undefined);
+    }
+    a.page_comparison.peer.start_ns++;
+    const mismatch=audit(report);
+    assert.equal(mismatch.paired,1);
+    assert.equal(mismatch.pageComparison.different_route,0);
+    assert.equal(mismatch.pageComparison.unavailable,1);
+    delete a.page_comparison;
+    assert.deepEqual(audit(report).pageComparison,mismatch.pageComparison);
+  });
+}
 test('explicit coverage holes stay in the denominator and are not playable',()=>{
   const a=row();
   const report={frame:{user_operation_replays:[a]},overview:{operation_execution_coverage:{

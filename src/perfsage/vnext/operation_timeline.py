@@ -5,7 +5,7 @@ from perfsage import native_unit
 def read_timeline(source, configuration, *, origin_ns, operation_end_ns, marker_pids,
                   application='', operation='', execution_id='', side='single',
                   observation_ns=None, drawing_tid=0, drawing=None,
-                  include_context=False, cancelled=lambda: False):
+                  include_context=False, preceding_work=False, cancelled=lambda: False):
     """Read one source and clock. PID keys are host/guest, harmony or android.
 
     drawing is one physical lane from drawing_lanes. The caller specifies the
@@ -16,6 +16,8 @@ def read_timeline(source, configuration, *, origin_ns, operation_end_ns, marker_
                  marker_pids=marker_pids, application=application, operation=operation,
                  execution_id=execution_id, drawing_tid=drawing_tid, drawing=drawing,
                  context='all' if include_context else 'selected')
+    if preceding_work:
+        query['preceding_work']=1
     receipt = native_unit.execute(dict(
         schema='native-summary-frame-scan-request/1', source=source, configuration=configuration,
         start_ns=start, end_ns=end, thread_id=0, operation_behavior_only=True,
