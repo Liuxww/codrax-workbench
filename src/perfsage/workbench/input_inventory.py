@@ -1,5 +1,6 @@
 """Preparation-time input roles and scoped auxiliary inventories."""
 from pathlib import Path, PurePosixPath
+import re
 
 from ..vnext.input_formats import TRACE_EXTENSIONS
 
@@ -34,8 +35,9 @@ def input_kind(path):
 
 
 def shared_directory_kind(path):
-    """Raw shared intake: hitrace/.sys or .ftrace, named operation TXT, inode."""
+    """Raw shared inputs and optional phone metadata (never an inode map)."""
     path=PurePosixPath(str(path).replace('\\','/'))
+    if path.name.lower()=='phone.info':return 'phone_info'
     if path.name.lower().endswith('.txt.ftrace'):
         return None
     if operation_case_name(path) is not None:
@@ -43,6 +45,16 @@ def shared_directory_kind(path):
     # Other StepInfo-derived formats remain explicit/legacy inputs only.
     if auxiliary_kind(path)=='io_map':return 'io_map'
     return 'trace' if path.parent.name.lower()=='hitrace' and path.suffix.lower() in ('.sys','.ftrace') else None
+
+
+def phone_versions(path):
+    """Only retain SWVersion from the optional device metadata."""
+    try:
+        with path.open(encoding='utf-8-sig') as lines:
+            return {match[1].strip() for line in lines
+                    if (match:=re.match(r'\s*SWVersion\s*[:：]\s*(\S.*)',line))}
+    except (OSError,UnicodeError):
+        return set()
 
 
 def auxiliary_directory(path):

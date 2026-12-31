@@ -13,6 +13,7 @@ def manifest_summary(manifest):
     # Catalog case names (including asset-to-catalog fallbacks) come from the current request.
     return encode(dict(
         root_revisions=root_revisions(manifest),
+        shared_versions=manifest.get('shared_versions',{}),
         comparison_capabilities=metadata.get('comparison_capabilities'),
         preparation_warnings=metadata.get('warnings',[]),
         test_cases=choices({},manifest),

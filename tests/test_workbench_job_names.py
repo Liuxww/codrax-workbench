@@ -1,7 +1,8 @@
 """Task names use registered metadata, without accessing shared files or providers."""
 import json
 import pytest
-from test_workbench_inputs import environment
+from test_workbench_inputs import environment, admit, TRACE
+from perfsage.workbench.inputs import prepare_dataset
 from perfsage.workbench.job_names import artifact_name, display_name, report_version_names
 from perfsage.workbench.storage import encode
 
@@ -37,6 +38,81 @@ def test_version_roles_legacy_fallback_and_frozen_name(environment):
         db.execute('UPDATE datasets SET request=?',('{}',))
         assert display_name(db,dict(job,projection=encode({'display_name':name})))==name
         assert display_name(db,dict(job,project_id='other'),['fallback.sys'])=='fallback.sys'
+
+
+@pytest.mark.parametrize('platform',['harmony','guest','aosp'])
+def test_shared_version_report_uses_prepared_phone_version_per_selection(environment,platform,monkeypatch):
+    from perfsage.vnext.configuration import load_configuration
+    from perfsage.workbench import worker
+    store,root=environment
+    sources=[]
+    for folder,side,version in [('batch105','target','OS 6.0.105'),('batch100','baseline','')]:
+        sources.append(dict(root_id='root',relative_path=folder,side=side))
+        capture=root/folder/'music_01'
+        (capture/'hitrace').mkdir(parents=True)
+        (capture/'hitrace'/'a.sys').write_bytes(TRACE)
+        (capture/'inode.txt').write_text('{}')
+        (capture/'phone.info').write_text(f'ID: private\n SWVersion ： {version}  \n',encoding='utf-8-sig')
+        (root/folder/'phone.info').write_text('SWVersion: unrelated')
+    identity=admit(store,sources)
+    manifest=prepare_dataset(store,identity,workers=2)
+    assert not manifest['errors'] and len(manifest['entries'])==4
+    assert 'private' not in encode(manifest)
+    (root/'batch105'/'music_01'/'phone.info').write_text('SWVersion: changed')
+    request=dict(dataset_ids=[identity],frame_platform=platform,test_case_names=['music'],configuration=load_configuration())
+    with store.db(write=True) as db:
+        db.execute("INSERT INTO jobs(id,project_id,creator,kind,request_key,request_digest,request,status,attempt,created,updated) "
+                   "VALUES('job','project','user','analysis','phone','digest',?,'running',1,0,0)",(encode(request),))
+        job=dict(db.execute("SELECT * FROM jobs WHERE id='job'").fetchone())
+        assert artifact_name(db,job,'report.html')=='OS 6.0.105vsbatch100.html'
+        assert display_name(db,job)=='目标：batch105；基线：batch100'
+        assert report_version_names(db,'project',dict(request,kind='startup'))['target']=='batch105'
+        assert report_version_names(db,'project',dict(dataset_ids=[identity]))['target']=='batch105'
+    monkeypatch.setattr(worker.tasks,'submit_trace_task',lambda *args,**kwargs:kwargs['configuration'])
+    config=worker.submit_analysis(store,job,request)
+    assert config['report_summary_scope']=='version' and config['frame_platform']==platform
+    assert config['report_version_names']==dict(target='OS 6.0.105',baseline='batch100')
+
+
+def test_new_shared_version_separates_completed_reports_without_changing_raw_analysis(environment):
+    from perfsage.workbench.analysis_reuse import analysis_identity
+    store,root=environment
+    folder=root/'music_01'/'hitrace'
+    folder.mkdir(parents=True)
+    (folder/'a.sys').write_bytes(TRACE)
+    (root/'inode.txt').write_text('{}')
+    keys=[]
+    for version in ('105','106'):
+        (root/'phone.info').write_text('SWVersion: '+version)
+        with store.db(write=True) as db:
+            dataset(db,version,dict(sources=[dict(root_id='root',relative_path='.')]))
+        prepare_dataset(store,version,workers=1)
+        request=dict(dataset_ids=[version])
+        with store.db() as db:
+            keys.append((analysis_identity(db,'project',request,'engine'),
+                         analysis_identity(db,'project',dict(request,test_case_names=['music']),'engine')))
+    assert all(keys[0]+keys[1])
+    assert keys[0][0]==keys[1][0] and keys[0][1]!=keys[1][1]
+
+
+@pytest.mark.parametrize('values,expected',[
+    ([b'SWVersion: 1.2.3',b'SWVersion: 1.2.3'],'1.2.3'),
+    ([b'SWVersion: 1.2.3',b'SWVersion: 2.0'],'approved'),
+    ([b'OtherSWVersion: 42',b'SWVersion: \xff'],'approved'),
+])
+def test_shared_version_root_selection_and_role_override(environment,values,expected):
+    store,root=environment
+    for index,value in enumerate(values):
+        capture=root/f'music_{index}'
+        (capture/'hitrace').mkdir(parents=True)
+        (capture/'hitrace'/'a.sys').write_bytes(TRACE)
+        (capture/'inode.txt').write_text('{}')
+        (capture/'phone.info').write_bytes(value)
+    identity=admit(store,[dict(root_id='root',relative_path='.')])
+    prepare_dataset(store,identity,workers=2)
+    request=dict(dataset_ids=[identity],dataset_roles={identity:'baseline'},test_case_name='music')
+    with store.db() as db:
+        assert report_version_names(db,'project',request)==dict(baseline=expected)
 
 
 def test_report_filename_requires_complete_version_labels(environment):

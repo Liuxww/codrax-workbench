@@ -619,6 +619,7 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
     if not isinstance(sources, list) or not sources:
         raise WorkbenchError('invalid_input_sources')
     candidates, errors, total = [], [], 0
+    shared_versions={}
     selection=request.get('trace_selection')
     trace_names=set(selection['filenames']) if selection else None
     matched_names=set()
@@ -635,7 +636,7 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
     from .input_progress import InputProgress
     with InputProgress(progress,workers=workers,dataset_id=dataset['id']) as reporter:
         from perfsage.vnext.importer import directory_trace_candidate
-        from .input_inventory import input_kind,shared_directory_kind
+        from .input_inventory import input_kind,shared_directory_kind,phone_versions
         def selection_key(side,kind,path):
             return side,kind,os.path.normcase(os.path.abspath(str(path)))
         def found_file(side,kind,path):
@@ -680,13 +681,20 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                 for key,count in scan_metrics.items():scan_diagnostics[key]+=count
                 scanned_directories+=scan_counts[0]
                 scanned_files+=scan_counts[1]
+                phones=[]
+                inode_dirs=set()
                 for current,info in observations:
                     _check_cancel(cancelled)
-                    if stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_file_attributes',0)&0x400):
+                    alias=stat.S_ISLNK(info.st_mode) or bool(getattr(info,'st_file_attributes',0)&0x400)
+                    shared_kind=shared_directory_kind(current) if shared_trace_directory else None
+                    if shared_kind=='phone_info':
+                        if not alias and stat.S_ISREG(info.st_mode):phones.append(current)
+                        continue
+                    if alias:
                         errors.append(dict(name=current.name,error_code='path_alias_forbidden'))
                         continue
                     if filter_trace_entries:
-                        selected_kind=(shared_directory_kind(current) if shared_trace_directory else
+                        selected_kind=(shared_kind if shared_trace_directory else
                                        input_kind(current)) if directory_input else 'trace'
                         if not selected_kind:continue
                         if selected_kind=='trace' and directory_input and not directory_trace_candidate(current):continue
@@ -723,8 +731,16 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
                         if (item['root_id'] in immutable_roots and selected_kind=='trace'
                                 and (setting is not None or current.suffix.lower() in ('.sys','.ftrace','.systrace'))):item['immutable_source']=True
                     candidates.append(item)
+                    if shared_kind=='io_map' and current.suffix.lower()=='.txt':
+                        inode_dirs.add(current.parent)
                     if source.get('root_id'):selected[key]=item['fingerprint']
                     found_file(side,selected_kind,current)
+                siblings=[phone for phone in phones if phone.parent in inode_dirs]
+                versions=set()
+                for _,values in _input_results(siblings,phone_versions,workers,cancelled):
+                    versions.update(values)
+                if len(versions)==1:
+                    shared_versions.setdefault(source['root_id'],{})[source['relative_path']]=versions.pop()
             except WorkbenchError as exc:
                 if exc.code=='input_unavailable':raise WorkbenchError('input_unavailable',503,retryable=True) from None
                 if exc.code in ('cancelled', 'capacity_exceeded', 'file_limit_exceeded', 'input_changed',
@@ -737,6 +753,7 @@ def _discover(store, dataset, request, cancelled, limits, progress=None, *, work
             scanned_directories=scanned_directories,scanned_files=scanned_files,found_counts=found_counts,diagnostics=scan_diagnostics)
         if diagnostics is not None:diagnostics.update(scan_diagnostics)
         manifest=dict(schema=1, frozen=True, complete=False, entries=[], candidates=candidates, errors=errors)
+        if shared_versions:manifest['shared_versions']=shared_versions
         if selection:
             from .trace_selection import digest
             manifest['trace_selection']=dict(unique_count=len(trace_names),matched_count=len(matched_names),

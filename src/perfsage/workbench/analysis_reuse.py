@@ -163,12 +163,14 @@ def submission_identity(store, project, value, engine_revision,*,workers=None):
 def analysis_identity(db, project, request, engine_revision, *, verify_files=True):
     assets = {}
     inputs = []
+    has_shared_versions=False
     for dataset_id in request['dataset_ids']:
         row = db.execute('SELECT status,manifest FROM datasets WHERE id=? AND project_id=?',
                          (dataset_id, project)).fetchone()
         if not row or row['status'] != 'ready':
             return None
         manifest = json.loads(row['manifest'] or '{}')
+        if manifest.get('shared_versions'):has_shared_versions=True
         entries = manifest.get('entries', [])
         if not entries or not manifest.get('complete') or manifest.get('errors'):
             return None
@@ -226,6 +228,10 @@ def analysis_identity(db, project, request, engine_revision, *, verify_files=Tru
     if policy:semantic['case_platform_policy']=policy
     if selected_cases(request):
         semantic['test_case_names']=selected_cases(request)
+    if has_shared_versions:
+        from .job_names import report_version_names,version_report
+        if version_report(request):
+            semantic['report_version_names']=report_version_names(db,project,request)
     if 'radar_frames_gt' in request:
         semantic['radar_frames_gt']=request['radar_frames_gt']
     if 'history_comparison_pairs' in request:

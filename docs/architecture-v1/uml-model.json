@@ -100,6 +100,7 @@
         "version_query jank_only?: bool -> VersionCatalog.query(filters) -> selected_lookup_request(filters.jank_only); tool owns filtering; version-import unchanged",
         "shared submit: metadata-only acceptance; worker resolves prepared manifest identity cache and completed-result reuse",
         "job_names.display_name(metadata): source label frozen at submission; read-only legacy projection",
+        "job_names.report_version_names: shared version reports use prepared shared_versions by root and selection, then directory name; preserve task roles and separate reports by resolved labels",
         "identifiers: timestamped project/dataset/job IDs; existing formats remain readable",
         "window_tasks.submit(..., run_id=None): new Workbench runs share the job suffix; existing mappings and engine input snapshots retain their identities",
         "job detail related_ids and shared task search resolve registered datasets, runs and report revisions through existing ownership",
@@ -135,7 +136,8 @@
     "InputPreparationPort": {
       "kind": "interface",
       "members": [
-        "prepare(selection, actor): ManifestRef"
+        "prepare(selection, actor): ManifestRef",
+        "shared_versions?: root_id -> relative_path -> unique SWVersion from phone.info beside inode TXT; manifest and summary only"
       ]
     },
     "WorkflowPort": {

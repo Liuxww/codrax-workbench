@@ -28,7 +28,7 @@ def catalog_version_name(db,project,record,version_id):
     return version_id
 
 
-def _selection_labels(db,project,data,override=None):
+def _selection_labels(db,project,data,override=None,*,shared_versions=None):
     labels=[]
     groups=data.get('version_groups') or data.get('version_selection') or []
     if groups:
@@ -39,7 +39,8 @@ def _selection_labels(db,project,data,override=None):
     shared=[source for source in data.get('sources',[]) if source.get('root_id')]
     if shared:
         for source in shared:
-            name=_leaf(source.get('relative_path'))
+            path=source.get('relative_path')
+            name=(shared_versions or {}).get(source['root_id'],{}).get(path) or _leaf(path)
             if not name:
                 root=db.execute('SELECT path,label FROM import_roots WHERE id=? AND project_id=?',
                     (source['root_id'],project)).fetchone()
@@ -49,16 +50,24 @@ def _selection_labels(db,project,data,override=None):
     return labels
 
 
+def version_report(request):
+    return request.get('kind','trace')=='trace' and bool(request.get('test_case_names') or
+        request.get('test_case_name') or request.get('workbench_agent_policy') or request.get('analysis_intent'))
+
+
 def report_version_names(db,project,request,*,for_filename=False):
     """Selected version/directory labels with task-local roles, in selection order."""
     labels=[]
     roles=request.get('dataset_roles') or {}
-    version_scope=request.get('test_case_names') or request.get('test_case_name')
+    version_scope=version_report(request)
     for identity in dict.fromkeys(request.get('dataset_ids') or []):
-        row=db.execute('SELECT request FROM datasets WHERE id=? AND project_id=?',
+        row=db.execute("SELECT d.request,json_extract(s.summary,'$.shared_versions') AS versions "
+                       'FROM datasets d LEFT JOIN dataset_manifest_summaries s '
+                       'ON s.dataset_id=d.id WHERE d.id=? AND d.project_id=?',
                        (identity,project)).fetchone()
         data=_object(row['request']) if row else {}
-        selected=_selection_labels(db,project,data,roles.get(identity))
+        versions=_object(row['versions']) if row and version_scope else None
+        selected=_selection_labels(db,project,data,roles.get(identity),shared_versions=versions)
         if for_filename and not selected:return {}
         if for_filename and not (data.get('version_groups') or data.get('version_selection')):
             # Shared version directories may carry a build number. Individual
