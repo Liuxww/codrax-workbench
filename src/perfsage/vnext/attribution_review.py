@@ -281,6 +281,10 @@ def preserve(summary, facts, *, single=False):
                     item['sample_observations'].append(counter)
 
 
+def visible_independent_samples(fact):
+    return (sample for sample in fact.get('independent_samples',()) if sample['status'] in ('observed','not_seen'))
+
+
 def apply_comparisons(summary, facts, *, frame_priority=False):
     """Publish scoped measurements before editorial ranking and evidence binding."""
     kept=[]
@@ -361,7 +365,7 @@ def apply_comparisons(summary, facts, *, frame_priority=False):
                     item['text']=proof+'\n'+item['text']
         item['title']=fact['headline']
     for item in kept:
-        for sample in facts[item['refs'][0]].get('independent_samples',()) if item['refs'] else ():
+        for sample in visible_independent_samples(facts[item['refs'][0]]) if item['refs'] else ():
             if sample['observation'] in item['text']:
                 continue
             label='同执行独立观察' if sample['scope']=='anchors' else '同操作独立观察'

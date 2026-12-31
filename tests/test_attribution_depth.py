@@ -905,12 +905,19 @@ def test_version_wait_threads_use_saved_target_frames_and_separate_wakers(platfo
 
 
 def test_version_issue_shows_independent_peaks_and_counterexamples_outside_measured_delta():
+    from perfsage.vnext.attribution_review import apply_comparisons
     from perfsage.vnext.finding_evidence import operation_key
     row=dict(test_scene_name='启动')
     sample=dict(target_frame='x',status='observed',scope='anchors',execution='1',headline='超出样本峰值',
                 observation='VSync 3 负载超过基线峰值 9.140 ms。')
     fact=dict(operation='a',kind='preanalysis_root',pair_summary=dict(metric='负载',pairs=2,delta_ns=6000000),
               independent_samples=[sample,dict(sample,target_frame='y',headline='',observation='VSync 5 未超过基线峰值。')])
+    missing=dict(sample,target_frame='z',status='unknown',headline='',observation='缺少可核实的独立回调样本。')
+    fact['independent_samples'].append(missing)
+    summary=dict(items=[dict(refs=['A'],text='观察')])
+    apply_comparisons(summary,{'A':fact})
+    notes=summary['items'][0]['sample_observations']
+    assert len(notes)==2 and all('缺少' not in note for note in notes)
     item=dict(priority='P1',case_count=1,refs=['A','B'],title='遍历耗时增加 6 ms',text='3 对可比帧，配对差异',reason='',limit='')
     ir=dict(overview=dict(text='基线未丢帧的配对帧上，目标较慢。'),items=[item],
             bindings={r:dict(operation_id=operation_key(row)) for r in item['refs']})
@@ -919,6 +926,9 @@ def test_version_issue_shows_independent_peaks_and_counterexamples_outside_measu
     assert '配对' not in html and '可比帧' not in html
     assert '1 帧超过各自基线样本峰值 · 查看 2 帧详情' in html
     assert html.count('9.140 ms')==1 and '未超过基线峰值' in html and '15.140 ms' not in html
+    assert missing['observation'] not in html
+    fact['independent_samples']=[missing]
+    assert 'independent-evidence' not in operation_summary.version_findings_html(ir,[row],{'A':fact,'B':fact})
 
 
 def test_saved_lock_marker_tid_and_waker_investigation_are_distinct():

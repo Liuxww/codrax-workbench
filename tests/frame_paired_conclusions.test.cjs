@@ -116,6 +116,20 @@ assert.doesNotMatch(singlePanel,/新增|基线帧根因/);
 assert.match(newPanel,/新增问题（未匹配基线帧） · \+2\.000 ms/);
 assert(newPanel.includes(ctx.displayedFrameRows(unmatchedCard)[0].root_cause));
 assert.equal(JSON.stringify(unmatchedCard),unmatchedBefore);
+const noSample={scope:'anchors',status:'unknown',observation:'主线程 measure 调用累计墙钟耗时缺少可核实的独立回调样本。'};
+const noScope={status:'unknown',reason:'no_unique_execution_scope'};
+const noContrast=ctx.frameCard({...unmatchedCard,independent_samples:[noSample,noScope]},0);
+assert.doesNotMatch(noContrast,/独立对照|独立回调样本|无法比较|data-independent-sample/);
+assert.equal(noContrast,unmatchedHtml);
+const fallbackOnly=ctx.frameCard({...item,difference_investigation:null,independent_samples:[noSample]},0);
+assert.match(fallbackOnly,/基线仅供参考/);
+assert.doesNotMatch(fallbackOnly,/独立对照|已匹配|差异分析/);
+const mixedContrast=ctx.frameCard({...unmatchedCard,independent_samples:[noSample,
+  {scope:'operation',status:'observed',observation:'未超过基线样本峰值。'},
+  {scope:'operation',status:'not_seen',observation:'未观察到同组调用。'}]},0);
+assert.match(mixedContrast,/同操作独立对照[\s\S]*未超过基线样本峰值[\s\S]*未观察到同组调用/);
+assert.doesNotMatch(mixedContrast,/独立回调样本|锚点间独立对照/);
+assert.match(mixedContrast,/新增问题[^<]* · \+2\.000 ms/);
 // Previewing a candidate doesn't turn the unmatched accounting into a measured comparison.
 ctx.preview={...unmatchedCard,preanalysis_candidates:[{source_id:'b',thread_id:1,frame_id:9,start_ns:10,end_ns:20}]};
 ctx.frame.candidate_details={'b:1:9:10:20':{baseline:item.baseline}};

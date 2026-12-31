@@ -4143,7 +4143,7 @@ def _version_operation_scope(bound, members, counts, names, operation_link, sing
 
 def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single=False):
     """Order the display without renumbering the reviewed findings."""
-    from .attribution_review import version_impact_headlines
+    from .attribution_review import version_impact_headlines, visible_independent_samples
     from .summary_framewise import wait_threads_html
     indices = {operation_key(row):i for i,row in enumerate(rows)}
     catalog_indices = {label:indices[info['operation_id']] for label,info in ir.get('operation_context',{}).items()
@@ -4270,7 +4270,7 @@ def version_findings_html(ir, rows, facts, audit=None, directory=None, *, single
                 fact=facts[ref]
                 index=operations[fact['operation']]
                 label=rows[index].get('test_scene_name') or fact['operation']
-                for sample in fact.get('independent_samples',()):
+                for sample in visible_independent_samples(fact):
                     independent.setdefault((index,sample['target_frame'],sample['observation']),sample)
                 detail=''
                 if fact.get('scope')=='issue_comparison':

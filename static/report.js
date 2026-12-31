@@ -4332,8 +4332,10 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
         .map(([key,name])=>({name,value:durationRange(groupPanel.scheduler_ranges_ns[key]),unit:' ms'}));
       groupPanel={...groupPanel,scheduler_threads:[{role:'main',available:true,thread_id:groupPanel.scheduler_range_thread_id,metrics}]};
     }
-    const independent=side==='baseline'?[]:i.independent_samples||[];
-    const independentOnly=independent.length&&!framePairAttribution(i)&&!i.difference_investigation&&
+    const samples=side==='baseline'?[]:i.independent_samples||[];
+    const independent=samples.filter(sample=>sample.status!=='unknown'&&sample.observation);
+    // Hiding an unavailable observation must not promote a fallback to a measured pair.
+    const independentOnly=(matched?samples:independent).length&&!framePairAttribution(i)&&!i.difference_investigation&&
       !i.difference_results?.length;
     const priority=reverse&&i.baseline_match?.baseline_priority==='jank'?'P1 目标丢帧':i.baseline_match?.baseline_priority&&baselinePriorityLabel[i.baseline_match.baseline_priority];
     const priorityBadge=priority&&!singleDataset&&!selectedBaseline&&!option?.preview
@@ -4400,7 +4402,7 @@ const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.len
           : showPair?pairedFrameAnalysis(i):targetFrameAnalysis(i.target,singleTitle,i.key_evidence)}
           ${(showPair&&!independentOnly)||newFrame?frameDifferenceAnalysis(i):''}
           ${independent.length?analysisResultList([],independent[0].scope==='operation'?'同操作独立对照（非帧对）':'同执行锚点间独立对照（非帧对）',[],true,
-            independent.map(sample=>'<div class="analysis-result-evidence" data-independent-sample>'+esc(sample.observation||'缺少唯一可核实的双侧执行范围，无法比较。')+'</div>').join('')):''}
+            independent.map(sample=>'<div class="analysis-result-evidence" data-independent-sample>'+esc(sample.observation)+'</div>').join('')):''}
           ${selectedBaseline&&activeBaseline&&(framePairAttribution(i)?.status==='measured'||i.difference_investigation?.attribution||i.conclusion_mode==='difference'&&i.difference_results?.length)?
             `<details class="analysis-result-group"><summary>预分析差异${i.baseline?.vsync_id!=null?' · 基线 VSync '+esc(i.baseline.vsync_id):''}</summary>
               ${frameDifferenceAnalysis(i)}</details>`:''}
