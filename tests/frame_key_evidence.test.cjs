@@ -33,6 +33,26 @@ for(const value of ['measure','3.25 ms','5.50 ms','worker','8.00 ms','6.00 ms','
 assert(html.includes('关键证据'));
 assert(!html.includes('分析项'));
 assert.equal(context.compactCauseEvidence({cause:'only text',evidence:'no data'},false),'');
+const readyEpisodes=Array.from({length:5},(_,i)=>{
+  const peer={thread_id:100+i,thread_name:'dispatch-'+i,process_id:99,process_name:'app',
+    cpu:2,priority:80,start_us:1000*i,end_us:1000*i+100*(i+1),source_line:300+i};
+  return {thread_id:10,priority:120,scope:'last_cpu',source_line:300+i,direct:peer,
+    competitors:[{...peer,thread_id:200+i,thread_name:'other-'+i,source_line:400+i,
+      start_us:peer.end_us,end_us:peer.start_us+600}]};
+});
+const readyHtml=context.compactCauseEvidence(null,false,{ready_threads:readyEpisodes});
+const visible=readyHtml.replace(/<details class="ready-more">[\s\S]*?<\/table><\/div><\/details>/g,'');
+assert.equal((readyHtml.match(/class="ready-more"/g)||[]).length,2);
+for(let i=0;i<5;i++){
+  assert.equal(visible.includes('dispatch-'+i),i>=2);
+  assert.equal(visible.includes('other-'+i),i<3);
+  for(const name of ['dispatch-','other-'])assert(readyHtml.includes(name+i));
+}
+assert(readyHtml.includes('上次运行核')&&readyHtml.includes('切入记录 #304'));
+const noDirect=context.compactCauseEvidence(null,true,{target_ready_threads:[{thread_id:1,priority:7}],
+  baseline_ready_threads:readyEpisodes});
+assert(noDirect.includes('目标帧 直接抢占线程（0）')&&noDirect.includes('未观测到直接抢占'));
+assert(noDirect.includes('基线帧 竞争线程（5）'));
 const comparison=context.compactCauseEvidence({comparison_tables:[{title:'函数',rows:[{name:'measure',metric:'total_time',unit:'ms',target:21,baseline:6,delta:15}]}]},true);
 for(const value of ['函数对比','measure','21.00','6.00','15.00'])assert(comparison.includes(value));
 assert(comparison.includes('<th>目标</th><th>基线</th><th>差值（目标−基线）</th>'));

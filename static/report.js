@@ -2256,6 +2256,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
              // A measured new lock point does not need an inferred owner.
              missingWaitDetail:delta&&data.wait_increases&&!waitDetails&&lock.observed_side!=='target',
              priority_pairs:worker?.priority_pairs,target_priority_pairs:waitDetails?undefined:lock.target_priority_pairs,
+             ready_threads:worker?.ready_threads,target_ready_threads:lock.target_ready_threads,
+             baseline_ready_threads:lock.baseline_ready_threads,
               baseline_priority_pairs:waitDetails?undefined:lock.baseline_priority_pairs,
               // A lock can have multiple owners. Only the named leader explains this
               // cause. A lock-total delta alone does not identify a blocking thread.
@@ -2530,7 +2532,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
         if(mechanism==='wakeup_unobserved')facts.push('已确认上层等待和阻塞线程。阻塞线程切出后至再次运行前未观测到唤醒事件，无法区分等待与排队时长，也无法确认主动休眠');
         if(mechanism==='relation_only')facts.push('已确认等待方与阻塞线程的依赖关系。本项只计入尚未由具体原因解释的等待时长，无法确认阻塞线程自身的耗时原因');
         if(['sustained_low','other_frequency','unknown_priority','ready'].includes(mechanism))facts.push(label);
-        if(unified&&mechanism==='cpu_competition'){
+        if(unified&&mechanism==='cpu_competition'&&!data.ready_threads&&!frame.targetLedger?.ready_threads&&
+          !workerRow?.ready_threads&&!workerRow?.target_ready_threads&&!workerRow?.baseline_ready_threads){
           facts.push(...scheduling);
           const peers=new Map();
           for(const peer of data.competition_peers||[]){
@@ -2573,7 +2576,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
         }else if(unified&&group==='supply'&&dispatch.includes(name)){
           const source=byId(({priority_insufficient:'priority_insufficiency',affinity_wait:'cpu_affinity_wait',
             cpu_quota:'resource_cpu_quota'})[name]||'cpu_scheduling_delay');
-          add(time,['CPU调度延迟',label],details,['ready_unknown','unknown_priority'].includes(name),null,source||byId('cpu_supply'));
+          add(time,['CPU调度延迟',label],details,['ready_unknown','unknown_priority'].includes(name),null,source||byId('cpu_supply'),
+            delta?{target_ready_threads:frame.targetLedger?.ready_threads?.[name],
+              baseline_ready_threads:frame.baselineLedger?.ready_threads?.[name]}:{ready_threads:data.ready_threads?.[name]});
         }else if(unified&&group==='supply'&&name==='frequency_unknown'){
           add(time,['原因待确认'],details,true,null,byId('cpu_supply'));
         }else if(group==='supply'&&supplyFamilies[name]){
@@ -2605,7 +2610,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
             const evidenceFields={};
             if(workerRow){
               for(const prefix of delta?['target_','baseline_']:['']){
-                for(const field of ['other_functions','io_objects','occupant_groups','priority_pairs','surface_draws','lifecycle']){
+                for(const field of ['other_functions','io_objects','occupant_groups','priority_pairs','surface_draws','lifecycle','ready_threads']){
                   const key=prefix+field;
                   if(workerRow[key]?.length)evidenceFields[key]=workerRow[key];
                 }
@@ -3292,6 +3297,56 @@ function durationRange(bounds){
   function compactCauseEvidence(fact, matched, cause, reverse=false){
     const [own,peer]=reverse?['基线','目标']:['目标','基线'];
     if(!SHOW_FRAME_KEY_EVIDENCE)return "";
+    function readyEvidence(episodes,side){
+      if(!episodes?.length)return '';
+      const ms=us=>(us/1000).toFixed(3);
+      const direct=new Map(),competition=new Map(),subjects=new Map();
+      function append(list,p,e){
+        const key=[p.process_id,p.thread_id,p.incarnation].join('/');
+        if(!list.has(key))list.set(key,{p,total:0,lines:new Set(),cpus:new Set(),priorities:new Set(),events:[]});
+        const item=list.get(key);
+        item.total+=p.end_us-p.start_us;
+        item.lines.add(p.source_line);
+        item.cpus.add(p.cpu);
+        item.priorities.add(p.priority??'未知');
+        item.events.push([e,p]);
+      }
+      for(const e of episodes){
+        if(!subjects.has(e.thread_id))subjects.set(e.thread_id,new Set());
+        subjects.get(e.thread_id).add(e.priority);
+        if(e.direct)append(direct,e.direct,e);
+        for(const p of e.competitors||[])append(competition,p,e);
+      }
+      const subject=[...subjects].map(([tid,values])=>'TID '+tid+'，优先级 '+[...values].join(' / ')).join('；');
+      function section(list,isDirect){
+        const title=isDirect?'直接抢占线程':'竞争线程';
+        const header='<div class="root-cause-evidence-title">'+side+title+'（'+list.size+'）</div>';
+        if(!list.size)return header+'<div class="muted">'+(isDirect?'未观测到直接抢占':'未观测到其余等待期间的线程占用')+'</div>';
+        const sorted=[...list.values()].sort((a,b)=>b.total-a.total||a.p.thread_id-b.p.thread_id);
+        const table=items=>'<div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr>'+
+          '<th>进程 / PID</th><th>线程 / TID</th><th>优先级</th><th>CPU</th>'+
+          (isDirect?'<th>抢占次数</th><th>直接占用 (ms)</th>':'<th>占用重叠 (ms)</th>')+
+          '</tr></thead><tbody>'+items.map(({p,total,lines,cpus,priorities,events})=>{
+            const detail=events.map(([e,r])=>'TID '+e.thread_id+'（优先级 '+e.priority+'），CPU '+r.cpu+
+              '，切入优先级 '+(r.priority??'未知')+'，['+r.start_us+', '+r.end_us+') μs，'+ms(r.end_us-r.start_us)+
+              ' ms，就绪记录 #'+e.source_line+'，切入记录 #'+r.source_line+
+              (isDirect?'':e.scope==='allowed'?'，允许核':'，上次运行核')).join('\n');
+            return '<tr><td>'+esc(p.process_name||'未知进程')+' / '+esc(p.process_id??'—')+
+              '</td><td><details><summary>'+esc(p.thread_name||'未知线程')+' / '+esc(p.thread_id)+
+              '</summary><div style="white-space:pre-wrap">'+esc(detail)+'</div></details></td><td>'+
+              esc([...priorities].join(' / '))+'</td><td>'+esc([...cpus].join('、'))+'</td>'+
+              (isDirect?'<td>'+lines.size+'</td>':'')+'<td>'+ms(total)+'</td></tr>';
+          }).join('')+'</tbody></table></div>';
+        return header+table(sorted.slice(0,3))+(sorted.length>3?'<details class="ready-more"><summary>展开其余 '+
+          (sorted.length-3)+' 名'+title+'</summary>'+table(sorted.slice(3))+'</details>':'');
+      }
+      return '<div class="root-cause-evidence-table">'+side+'就绪线程 '+esc(subject)+
+        section(direct,true)+section(competition,false)+(competition.size?'<div class="muted">'+
+          (episodes.some(e=>e.scope==='last_cpu'&&e.competitors?.length)?'缺少允许核记录的区间仅列上次运行核。':'')+
+          '已扣除直接占用区间，多核占用可能重叠。</div>':'')+'</div>';
+    }
+    const ready=readyEvidence(cause?.ready_threads,'')+readyEvidence(cause?.target_ready_threads,own+'帧 ')+
+      readyEvidence(cause?.baseline_ready_threads,peer+'帧 ');
     const locks=groupLockEvents(Array.isArray(cause?.lock_events)?cause.lock_events:[]);
     function buildItems(items,side){
       if(!items?.length)return '';
@@ -3370,7 +3425,7 @@ function durationRange(bounds){
     const files=isBuild||compareFiles?[]:savedIoObjects(cause);
     const fileContext=
       !isBuild&&cause?.io_details&&!fileTable&&!files.length&&!fact?.io_file?.length?'<div class="muted">IO等待文件：Trace 未提供可关联的文件路径或 dev/ino。</div>':'';
-    if(!members&&!builds&&!matched&&!fact&&!locks.length&&!files.length&&!fileContext&&!fileTable)return "";
+    if(!ready&&!members&&!builds&&!matched&&!fact&&!locks.length&&!files.length&&!fileContext&&!fileTable)return "";
     fact=fact||{};
     if(isBuild||files.length||compareFiles)fact={...fact,io_file:[]};
     const ioEvidence=files.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">IO等待文件</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>文件路径／dev ino</th><th>请求次数</th><th>折算影响时长</th></tr></thead><tbody>${files.slice(0,5).map(row=>`<tr><td>${esc(row.file)}${row.thread_id!=null?`<br><span class="muted">${esc(row.thread_name||"线程")}（TID ${esc(row.thread_id)}）</span>`:""}</td><td>${esc(row.count??'未提供')}</td><td>${row.impact_duration_ns!=null?`${esc(displayNumber(row.impact_duration_ns/1e6))} ms`:'未提供'}</td></tr>`).join('')}</tbody></table></div><p class="muted">IO影响为折算时长。</p></div>`:'';
@@ -3421,8 +3476,8 @@ function durationRange(bounds){
         `<th>${own}</th><th>${peer}</th><th>差值（${own}−${peer}）</th></tr></thead><tbody>`+body+'</tbody></table></div></div>':'';
     }).join('');
 const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${fact.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.blockers)&&fact.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞线程</th><th>阻塞</th><th>Running</th><th>Runnable</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${fact.blockers.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.io_file)&&fact.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${fact.io_file.slice(0,5).map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(fact.high_load_threads)&&fact.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th>${fact.high_load_threads.some(v=>v.running_time!=null)?'<th>CPU占用时长</th>':''}<th>等效大核运行时长</th></tr></thead><tbody>${fact.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td>${fact.high_load_threads.some(v=>v.running_time!=null)?`<td>${esc(num(v.running_time))}</td>`:''}<td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}`;
-    if(!members&&!builds&&!lockEvidence&&!ioEvidence&&!fileContext&&!comparison&&!fileTable&&!otherFunctions&&!targetOnly)return "";
-    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${builds}${members}${lockEvidence}${ioEvidence}${fileContext}${comparison}${fileTable}${otherFunctions}${targetOnly}</div>`;
+    if(!ready&&!members&&!builds&&!lockEvidence&&!ioEvidence&&!fileContext&&!comparison&&!fileTable&&!otherFunctions&&!targetOnly)return "";
+    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${ready}${builds}${members}${lockEvidence}${ioEvidence}${fileContext}${comparison}${fileTable}${otherFunctions}${targetOnly}</div>`;
   }
 
   function mergedConclusionDetails(cause){

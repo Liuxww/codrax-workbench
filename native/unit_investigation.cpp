@@ -666,9 +666,11 @@ public:
         std::lock_guard<std::mutex> lock(generation.mutex);
         generation.initialize();return generation.io_index.get();
     }
-    const ConstraintFactsSource* measured_constraints(std::size_t index) {
+    const ConstraintFactsSource* measured_constraints(std::size_t index,const facts::Store& store) {
         auto& generation=generation_for(index);
         std::lock_guard<std::mutex> lock(generation.mutex);
+        // Frames without a CPU mask still need the per-CPU Running index.
+        if(!generation.constraint_facts)generation.constraint_facts=std::make_unique<ConstraintFactsSource>(store,control_);
         return generation.constraint_facts.get();
     }
     const analysis::CpuFrequencyDomains* measured_domains(std::size_t index) {
@@ -5292,7 +5294,7 @@ static InvestigationResults investigate_scopes_impl(const SourceSet& sources,con
             auto* port=dynamic_cast<UnitQueryPort*>(&query);
             projected.finding["frame_attribution"]=frame_attribution(source,scope,*display_evidence,joint,
                 projected.finding,port?port->measured_domains(scope.source_index):nullptr,control,
-                port?port->measured_constraints(scope.source_index):nullptr,observation_allowed);
+                port?port->measured_constraints(scope.source_index,*source.store):nullptr,observation_allowed);
             auto& ledger=projected.finding["frame_attribution"];
             if(page_scheduler&&direct_frame&&!member(ledger,"scheduler").null()) {
                 // The page consumes ranges and occupants now. Only compare_preemptors

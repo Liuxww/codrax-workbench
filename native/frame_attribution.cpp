@@ -111,7 +111,9 @@ WorkerBusiness worker_business(const std::string& name) {
         return {};
     return {family,{},0,false,family==name?WorkerBusiness::Exact:WorkerBusiness::Numbered};
 }
+using ReadyThreads=std::map<std::string,Array>;
 struct Worker {
+    ReadyThreads ready_threads;
     WorkerBusiness business;
     struct WakePath {I start,end;std::vector<const Value*> edges;};
     std::vector<WakePath> wake_paths;
@@ -165,6 +167,7 @@ struct LockAccount {
     I duration=0;
     Array intervals;
     struct Contribution {
+        ReadyThreads ready_threads;
         InversionEvidence inversion;
         Amounts parts;
         std::vector<Span> running;
@@ -183,6 +186,7 @@ struct Ledger {
     std::map<std::tuple<std::string,I,I>,std::pair<I,I>> switches;
     I truncated=0,crossing=0,skipped=0;
     Array scheduler,waits;
+    ReadyThreads supply_threads;
     Array trace_ranges;
     std::map<I,const Value*> observations;
     I main_tid;
@@ -192,17 +196,19 @@ struct Ledger {
         if(control.cancelled&&*control.cancelled)throw std::runtime_error("frame attribution cancelled");
     }
     const ConstraintFactsSource* constraints=nullptr;
+    bool use_masks=false;
     std::map<I,const Value*> scenarios;
     std::map<std::string,std::map<std::string,std::vector<Span>>> wait_context;
     // Sweep half-open boundaries once. Occupancy on several CPUs is evidence
     // for a single wait, never additive thread time.
     void charge_ready(Amounts& parts,Value& record,I tid,const facts::State& state,I start,I end,
-                      I direct,const std::string& reason) const {
+                      I direct,const std::string& reason,ReadyThreads& evidence,I priority) const {
         const I first=start/1000,last=end/1000;
-        if(reason=="priority_insufficient"||reason=="priority_inversion"||reason=="unknown_priority") {
+        if(reason=="unknown_priority") {
             parts[reason]+=last-first;
             return;
         }
+        const bool low=reason=="priority_insufficient"||reason=="priority_inversion";
         struct Event {I busy=0,idle=0,outside=0,quota=0;};
         std::map<I,Event> events;
         events[first];events[last];events[first+direct];
@@ -210,7 +216,7 @@ struct Ledger {
             l=std::max(l/1000,first);r=std::min(r/1000,last);
             if(l<r){++(events[l].*field);--(events[r].*field);}
         };
-        if(auto scene=scenarios.find(tid);scene!=scenarios.end())
+        if(auto scene=scenarios.find(tid);!low&&scene!=scenarios.end())
             for(const auto& item:rows(get(*scene->second,"records"))) {
                 const auto& link=get(item,"relationship");
                 if(get(item,"family").text()!="resource_limit"||get(item,"kind").text()!="cpu_quota"||
@@ -222,15 +228,21 @@ struct Ledger {
                         std::min(get(item,"end_ns").integer(),get(span,"end_ns").integer()),&Event::quota);
             }
         std::set<I> allowed;
+        std::vector<ConstraintFactsSource::Running> runs_in_scope;
         if(constraints) {
-            const auto mask=constraints->bracketed_cpu_mask(tid,state.start(),state.end());
+            const auto mask=use_masks?constraints->bracketed_cpu_mask(tid,state.start(),state.end()):Value{};
             for(const auto& cpu:rows(get(mask,"allowed_cpus")))allowed.insert(cpu.integer());
             for(const char* key:{"switch_cpu","resume_cpu"})
                 if(!get(record,key).null()&&!allowed.count(record.at(key).integer()))allowed.clear();
-            if(!allowed.empty()) {
-                record["allowed_cpus"]=mask.at("allowed_cpus");
+            if(!allowed.empty())record["allowed_cpus"]=mask.at("allowed_cpus");
+            // Without a mask only the last observed CPU is evidence. Never
+            // include this fallback in the all-busy or affinity decision.
+            auto observed=allowed;
+            const auto last_cpu=get(record,"last_cpu").integer(-1);
+            if(observed.empty()&&last_cpu>=0)observed.insert(last_cpu);
+            if(!observed.empty()) {
                 std::map<I,I> peers;
-                for(I cpu:allowed) {
+                for(I cpu:observed) {
                     const auto& runs=constraints->running_on(cpu);
                     auto it=std::upper_bound(runs.begin(),runs.end(),start,[](I t,const auto& r){return t<r.state->start();});
                     if(it!=runs.begin())--it;
@@ -238,6 +250,8 @@ struct Ledger {
                         if(it->tid<=0||it->tid==tid)continue;
                         const I a=std::max(start,it->state->start()),b=std::min(end,it->state->end());
                         if(b/1000<=a/1000)continue;
+                        runs_in_scope.push_back(*it);
+                        if(low||allowed.empty())continue;
                         add(a,b,&Event::busy);
                         peers[it->tid]+=b/1000-a/1000;
                     }
@@ -252,7 +266,7 @@ struct Ledger {
                 });
                 if(occupants.size()>3)occupants.resize(3);
                 if(!occupants.empty())record["cpu_occupants"]=std::move(occupants);
-                for(I cpu:constraints->scheduler_idle_cpus()) {
+                if(!low&&!allowed.empty())for(I cpu:constraints->scheduler_idle_cpus()) {
                     const auto& idle=constraints->scheduler_idle_on(cpu);
                     auto it=std::upper_bound(idle.begin(),idle.end(),start,[](I t,const auto& r){return t<r.at("start_ns").integer();});
                     if(it!=idle.begin())--it;
@@ -261,6 +275,42 @@ struct Ledger {
                             allowed.count(cpu)?&Event::idle:&Event::outside);
                 }
             }
+        }
+        // Bind witnesses to the exact charged part before compacting scheduler
+        // rows. A change of priority may divide one switch across several parts.
+        const auto collect=[&](const std::string& key,I a,I b) {
+            Value episode=Object{{"thread_id",tid},{"priority",priority},{"source_line",state.line()},
+                {"start_us",a},{"end_us",b},{"scope",!allowed.empty()?"allowed":
+                    get(record,"last_cpu").null()?"unknown":"last_cpu"}};
+            if(direct&&a<first+direct) {
+                auto peer=record.at("successor");
+                peer["priority"]=record.at("successor_priority");
+                peer["cpu"]=record.at("successor_cpu");
+                peer["start_us"]=a;peer["end_us"]=std::min(b,first+direct);
+                peer["source_line"]=state.line();
+                episode["direct"]=std::move(peer);
+            }
+            Array competitors;
+            for(const auto& run:runs_in_scope) {
+                const auto& s=*run.state;
+                const I l=std::max({a,s.start()/1000,first+direct}),r=std::min(b,s.end()/1000);
+                if(l>=r)continue;
+                auto peer=thread_identity(store,run.tid,s.start());
+                peer["cpu"]=s.cpu();peer["source_line"]=s.line();
+                peer["start_us"]=l;peer["end_us"]=r;
+                const auto& points=store.point_rows("priorities",run.tid);
+                auto p=std::lower_bound(points.begin(),points.end(),s.start(),[](const auto& x,I t){return x.stamp<t;});
+                for(;p!=points.end()&&p->stamp==s.start();++p)
+                    if(!p->kind&&p->line()==s.line())peer["priority"]=p->a();
+                competitors.push_back(std::move(peer));
+            }
+            if(!competitors.empty())episode["competitors"]=std::move(competitors);
+            evidence[key].push_back(std::move(episode));
+        };
+        if(low) {
+            parts[reason]+=last-first;
+            collect(reason,first,last);
+            return;
         }
         Event active;
         Amounts measured;
@@ -277,14 +327,16 @@ struct Ledger {
             else segments.emplace_back(Array{key,it->first,std::next(it)->first});
         }
         for(auto& [key,t]:measured)parts[key]+=t;
+        for(const auto& segment:segments)if(segment.items()[0].text()=="cpu_competition")
+            collect("cpu_competition",segment.items()[1].integer(),segment.items()[2].integer());
         record["parts_us"]=amounts(measured);
         if(measured.size()>1)record["parts_intervals_us"]=std::move(segments);
     }
     void ready(const std::string& entry,Amounts& parts,I tid,const facts::State& state,I a,I b,
-               InversionEvidence* inversion=nullptr);
+               ReadyThreads& evidence,InversionEvidence* inversion=nullptr);
 };
 void Ledger::ready(const std::string& entry,Amounts& parts,I tid,const facts::State& state,I a,I b,
-                   InversionEvidence* inversion) {
+                   ReadyThreads& evidence,InversionEvidence* inversion) {
     const auto& priorities=store.point_rows("priorities",tid);
     const auto& wakes=store.wake_rows(tid);
     auto wake=std::lower_bound(wakes.begin(),wakes.end(),state.start(),[](const auto& w,I t){return w.stamp<t;});
@@ -321,6 +373,13 @@ void Ledger::ready(const std::string& entry,Amounts& parts,I tid,const facts::St
         record["priority"]=priority>=0?Value(priority):Value();
         if(inversion&&low)inversion->durations[{waiting,priority}]+=us;
         if(prior&&prior->kind==1&&prior->end()==state.start())record["switch_cpu"]=prior->cpu();
+        // A wakeup runs on the waker's CPU. Only use the waiting thread's
+        // own contiguous Running -> blocked -> ready history for its last CPU.
+        const auto* last_run=prior;
+        if(woke&&prior&&prior!=states.data()&&(prior->kind==3||prior->kind==4)&&
+           prior->end()==state.start()&&(prior-1)->end()==prior->start())last_run=prior-1;
+        if(last_run&&last_run->kind==1&&prior->end()==state.start()&&last_run->cpu()>=0)
+            record["last_cpu"]=last_run->cpu();
         if(resume&&resume->kind==1&&resume->start()==state.end()) {
             record["resume_cpu"]=resume->cpu();record["resume_us"]=resume->start()/1000;
             record["resume_priority"]=priority_on(tid,state.end(),resume->line());
@@ -328,19 +387,22 @@ void Ledger::ready(const std::string& entry,Amounts& parts,I tid,const facts::St
                record.at("resume_priority").integer()!=priority)record["change_time_unknown"]=true;
         }
         if(woke)record["waker_tid"]=wake->waker();
-        if(reason=="preempted") {
-            auto& amount=switches[{entry,tid,next}];
-            amount.first+=us;
+        if(next>0) {
             const auto& running=store.state_rows(next);
             auto s=std::lower_bound(running.begin(),running.end(),state.start(),[](const auto& r,I t){return r.start()<t;});
             const I direct=s!=running.end()&&s->kind==1&&s->line()==state.line()?
                 std::max<I>(0,std::min(end,s->end())/1000-a/1000):0;
-            amount.second+=direct;
+            if(reason=="preempted") {
+                auto& amount=switches[{entry,tid,next}];
+                amount.first+=us;
+                amount.second+=direct;
+            }
+            if(direct)record["successor_cpu"]=s->cpu();
             record["successor"]=thread_identity(store,next,state.start());
             record["successor_priority"]=priority_on(next,state.start(),state.line());
             record["direct_overlap_us"]=direct;record["subsequent_wait_us"]=us-direct;
         }
-        charge_ready(parts,record,tid,state,a,end,get(record,"direct_overlap_us").integer(),reason);
+        charge_ready(parts,record,tid,state,a,end,get(record,"direct_overlap_us").integer(),reason,evidence,priority);
         if(known&&!low&&observations.count(tid)) {
             const auto& episodes=rows(get(*observations.at(tid),"episodes"));
             auto e=std::lower_bound(episodes.begin(),episodes.end(),a,[](const auto& x,I t){return x.at("end_ns").integer()<=t;});
@@ -796,6 +858,7 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
                         }
                         else if(s->kind==1)(local?local->running:worker.running).emplace_back(left,right);
                         else if(s->kind==2)book.ready(entry,parts,tid,*s,left,right,
+                            local?local->ready_threads:worker.ready_threads,
                             local?&local->inversion:&worker.inversion);
                         else if(s->kind==5){
                             book.io[branch].add(tid,*s,t);
@@ -1757,6 +1820,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     book.constraints=constraints;
     std::map<I,Participant> owners;
     const auto platform=get(source.descriptor,"analysis_platform").text();
+    book.use_masks=platform!="aosp"&&platform!="android";
     const bool harmony=platform=="harmony"||platform=="openharmony"||platform=="ohos";
     const bool rs=get(joint.responsibility,"frame_association").text()=="rs_render_vsync"||
         get(meta,"frame_association").text()=="rs_render_vsync"||
@@ -1784,7 +1848,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             book.trace_ranges.emplace_back(Array{"unresolved","missing",owner.tid,a/1000,b/1000});
         }
         else if(state->kind==1)owner.running.emplace_back(a,b);
-        else if(state->kind==2)book.ready("supply",book.groups["supply"],owner.tid,*state,a,b);
+        else if(state->kind==2)book.ready("supply",book.groups["supply"],owner.tid,*state,a,b,book.supply_threads);
         else if(state->kind==5) {
             book.trace_ranges.emplace_back(Array{"io","io",owner.tid,a/1000,b/1000});
             book.io[{"io",{owner.tid,0},owner.tid}].add(owner.tid,*state,us);
@@ -1949,7 +2013,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         auto functions=worker_functions(store,tid,running,work,parts.at("load"),threshold,platform,rs,control,balance);
         const auto cluster=parts.extract("cluster");
         if(!cluster||!cluster.mapped())return functions;
-        if(!constraints||store.next_info.rows(tid).empty()) {
+        if(!book.use_masks||!constraints||store.next_info.rows(tid).empty()) {
             parts["lower_capacity"]+=cluster.mapped();
             return functions;
         }
@@ -2001,6 +2065,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             }
             if(mechanism=="priority_inversion")
                 leader["priority_pairs"]=w.inversion.rows(scope.tid,instance.first);
+            if(auto it=w.ready_threads.find(mechanism);it!=w.ready_threads.end())leader["ready_threads"]=it->second;
             if(!worker.empty()&&cause!="原因待确认")
                 leader["title"]=(mechanism=="load"||mechanism=="io_wait")?cause:grouping::conclusion_display_text(thread+cause,mechanism);
         }
@@ -2123,6 +2188,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                     if(!draws.empty())row["surface_draws"]=std::move(draws);
                 }
                 if(part=="priority_inversion")row["priority_pairs"]=w.inversion.rows(scope.tid,tid);
+                if(auto it=w.ready_threads.find(part);it!=w.ready_threads.end())row["ready_threads"]=it->second;
                 if(part=="higher_capacity_busy"&&!worker_occupants.empty())
                     row["occupant_groups"]=std::move(worker_occupants);
                 row["impact_us"]=t;
@@ -2169,7 +2235,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                         }
                         for(auto field:{"impact_us","exclusive_us","episodes","responsibility_us","delegated_us"})
                             sum[field]=sum.at(field).integer()+row.at(field).integer();
-                        for(auto field:{"io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle"}) {
+                        for(auto field:{"io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle","ready_threads"}) {
                             const auto& extra=rows(get(row,field));
                             if(extra.empty())continue;
                             if(get(sum,field).null())sum[field]=Array{};
@@ -2350,6 +2416,9 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         {"totals_us",std::move(totals)},{"breakdown_us",std::move(parts)},{"blockers",std::move(workers)},
         {"io_details",std::move(io_details)},{"preemptors",std::move(switches)},{"priority_boundary_uncertain_us",book.crossing},
         {"truncated_segments",book.truncated},{"joint",joint.ready},{"observed_renderer",observed}};
+    Object ready_threads;
+    for(auto& [part,episodes]:book.supply_threads)ready_threads.emplace(part,std::move(episodes));
+    if(!ready_threads.empty())ledger["ready_threads"]=std::move(ready_threads);
     if(!io_objects.empty())ledger["io_objects"]=std::move(io_objects);
     if(start!=scope.start_ns||end!=scope.end_ns) {
         const I before=start-scope.start_ns,after=scope.end_ns-end;
@@ -2550,6 +2619,7 @@ Array compare_preemptors(const Value& target,const Value& baseline) {
     const auto index=[](const Value& frame) {
         std::map<Key,Observed> result;
         for(const auto& row:rows(get(frame,"scheduler"))) {
+            if(get(row,"reason").text()!="preempted")continue;
             const auto& next=get(row,"successor");
             if(next.null())continue;
             auto process=get(row,"process_name").text(),name=get(row,"thread_name").text();
@@ -2691,6 +2761,10 @@ Value attribution_difference(const Value& target,const Value& baseline) {
                 lock_changes.back()["observed_side"]="target";
             if(x&&!get(*x,"occupant_groups").null())lock_changes.back()["target_occupant_groups"]=x->at("occupant_groups");
             if(y&&!get(*y,"occupant_groups").null())lock_changes.back()["baseline_occupant_groups"]=y->at("occupant_groups");
+            if(x&&!get(x->at("leader"),"ready_threads").null())
+                lock_changes.back()["target_ready_threads"]=x->at("leader").at("ready_threads");
+            if(y&&!get(y->at("leader"),"ready_threads").null())
+                lock_changes.back()["baseline_ready_threads"]=y->at("leader").at("ready_threads");
             if(x&&!get(x->at("leader"),"priority_pairs").null())
                 lock_changes.back()["target_priority_pairs"]=x->at("leader").at("priority_pairs");
             if(y&&!get(y->at("leader"),"priority_pairs").null())
@@ -2802,7 +2876,7 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             }
             if(y)row["baseline_thread_id"]=y->at("thread_id");
             if(y)row["baseline_thread_name"]=y->at("thread_name");
-            for(const char* field:{"other_functions","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle"}) {
+            for(const char* field:{"other_functions","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle","ready_threads"}) {
                 auto& fields=std::get<Object>(row.data);
                 fields.erase(field);
                 if(x&&!get(*x,field).null())row[std::string("target_")+field]=x->at(field);

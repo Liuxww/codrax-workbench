@@ -189,6 +189,7 @@ def test_guest_priority_at_preemption(tmp_path, priority):
     a = frame["frame_attribution"]
     if priority == 40:
         assert a["breakdown_us"]["supply"]["priority_insufficient"] == 2000
+        assert a["ready_threads"]["priority_insufficient"][0]["direct"]["thread_id"] == 88
         assert a["priority_boundary_uncertain_us"] >= 2000
         assert not a["preemptors"]
     else:
@@ -339,6 +340,19 @@ assert.equal(supplyRows.map(r=>r.root_cause).join('|'),[
   '供给不足·核簇供给不足·CPU亲和性限制','供给不足·CPU调度延迟·优先级不足',
   '供给不足·CPU调度延迟·CPU竞争','供给不足·CPU调度延迟·CPU亲和性限制','供给不足·CPU调度延迟·CPU配额限制'].join('|'));
 assert.match(supplyRows[2].evidence,/Worker.*82/);
+const episodes=id=>[{thread_id:10,priority:100,start_us:0,end_us:1000,source_line:id,
+  direct:{thread_id:id,thread_name:'actor-'+id,source_line:id,start_us:0,end_us:1000,cpu:0,priority:90}}];
+const readyFrame={revision:6,duration_us:2000,totals_us:{supply:2000},breakdown_us:{
+  supply:{priority_insufficient:1000,cpu_competition:1000}},
+  ready_threads:{priority_insufficient:episodes(501),cpu_competition:episodes(502)}};
+const readyPanel=context.targetFrameAnalysis({frame_attribution:readyFrame},'单帧分析',[]);
+assert(readyPanel.includes('actor-501')&&readyPanel.includes('actor-502'));
+assert.equal((readyPanel.match(/直接抢占线程（1）/g)||[]).length,2);
+const pairedReady=context.frameAttributionRows({frame_attribution_difference:{...readyFrame,status:'measured'},
+  targetLedger:readyFrame,baselineLedger:{...readyFrame,ready_threads:{priority_insufficient:episodes(503)}}},true,true);
+const lowReady=pairedReady.find(r=>r.traceBinding.part==='priority_insufficient');
+const pairedReadyHtml=context.compactCauseEvidence(null,true,lowReady);
+assert(pairedReadyHtml.includes('actor-501')&&pairedReadyHtml.includes('actor-503')&&!pairedReadyHtml.includes('actor-502'));
 const clusterWait=context.frameAttributionRows({frame_attribution:{revision:4,duration_us:5000,
   totals_us:{sleep:5000},breakdown_us:{sleep:{blocker_cluster:5000}},
   entry_blockers:{sleep:[{thread_name:'Worker',thread_id:82,parts_us:{cluster:5000},episodes:1}]}},
@@ -690,7 +704,8 @@ const invPairs=[{main_tid:100,main_priority:0,blocker_tid:200,blocker_priority:1
  {main_tid:100,main_priority:null,blocker_tid:200,blocker_priority:115,duration_us:500}];
 const inversion=context.targetFrameAnalysis({frame_attribution:{duration_us:1500,priority_direction:1,totals_us:{sleep:1500},
  breakdown_us:{sleep:{blocker_priority_inversion:1500}},wait_rows:{sleep:[{...busyWorker,
-  part:'blocker_priority_inversion',thread_id:200,impact_us:1500,priority_pairs:invPairs}]}}},'单帧分析',[]);
+  part:'blocker_priority_inversion',thread_id:200,impact_us:1500,priority_pairs:invPairs,ready_threads:episodes(504)}]}}},'单帧分析',[]);
+assert(inversion.includes('actor-504'));
 assert(inversion.includes('主线程优先级 0（TID 100）')&&inversion.includes('阻塞线程优先级 120（TID 200）'));
 assert(inversion.includes('调度优先级数值越小越高'));
 assert(inversion.includes('主线程优先级 未记录')&&inversion.includes('累计 0.500 ms'));
@@ -800,6 +815,29 @@ def test_android_priority_cutoff(tmp_path, priority, reason):
         (1.002, 100, 200, "R+", priority), (1.006, 200, 100, "S", priority)]),
         dict(duration=.04, work=[]), threshold_ms=50)
     assert frame["frame_attribution"]["breakdown_us"]["supply"][reason] == 4000
+    episode, = frame["frame_attribution"]["ready_threads"][reason]
+    assert episode["priority"] == priority
+    assert episode["direct"]["thread_id"] == 200
+    assert episode["direct"]["end_us"] - episode["direct"]["start_us"] == 4000
+
+
+@pytest.mark.parametrize("state", ["R+", "R"])
+def test_ready_evidence_keeps_all_following_runs_separate_from_preemption(tmp_path, state):
+    from test_native_frame_difference import pair
+    switches = [(1.002, 100, 200, state, 120)]
+    switches += [(1.003 + i * .001, 200+i, 201+i if i < 4 else 100, "S", 90) for i in range(5)]
+    _, frame = pair(tmp_path, dict(duration=.08, switches=switches), dict(duration=.04))
+    ledger = frame["frame_attribution"]
+    episode, = ledger["ready_threads"]["priority_insufficient"]
+    assert ledger["breakdown_us"]["supply"]["priority_insufficient"] == 5000
+    assert episode["scope"] == "last_cpu"
+    if state == "R+":
+        assert episode["direct"]["thread_id"] == 200
+        assert episode["direct"]["source_line"] == episode["source_line"]
+    else:
+        assert "direct" not in episode
+    assert [p["thread_id"] for p in episode["competitors"]] == list(range(201 if state == "R+" else 200, 205))
+    assert all(p["end_us"] - p["start_us"] == 1000 for p in episode["competitors"])
 
 
 @pytest.mark.parametrize("platform", ["aosp", "guest", "harmony"])
@@ -1192,11 +1230,18 @@ def test_cpu_mask_restricts_wait_only_when_verified(tmp_path, platform):
                      f"prev_pid={prev} prev_prio=120 prev_state=R ==> next_pid={nxt} next_prio=120")
     lines.sort(key=lambda line: float(line.split(".... ")[1].split(":")[0]))
     target.write_text("\n".join(lines)+"\n", encoding="utf8")
-    result = _native(tmp_path, target, baseline, config_overrides={"frame_platform": platform})
+    # The marker-only fixture has no guest container identity. Pin both
+    # scheduler domains so automatic detection cannot turn it into AOSP.
+    result = _native(tmp_path, target, baseline, config_overrides={"frame_platform": platform,
+        "frame_platform_by_side": {"target": platform, "baseline": platform}})
     frame = next(r for r in result["findings"] if r["side"] == "target" and r["metric_kind"] == "jank")
     ledger = frame["frame_attribution"]
+    assert ledger["platform"] == platform
     supply = ledger["breakdown_us"]["supply"]
     expected = 0 if platform == "aosp" else 2000
+    episodes = ledger["ready_threads"]["cpu_competition"]
+    assert sum(e["direct"]["end_us"] - e["direct"]["start_us"] for e in episodes) == 4000 - expected
+    assert len({e["source_line"] for e in episodes}) == 1
     assert supply.get("affinity_wait", 0) == expected
     assert supply["cpu_competition"] == 4000 - expected
     assert sum(ledger["totals_us"].values()) == 80000
@@ -1217,9 +1262,11 @@ def test_running_affinity_requires_mask_and_higher_tier(tmp_path, platform):
     target.write_text("# /sys/devices/system/cpu/cpu0/cpu_capacity: 384\n"
                       "# /sys/devices/system/cpu/cpu1/cpu_capacity: 1024\n" +
                       "\n".join(lines)+"\n", encoding="utf8")
-    result = _native(tmp_path, target, baseline, config_overrides={"frame_platform": platform})
+    result = _native(tmp_path, target, baseline, config_overrides={"frame_platform": platform,
+        "frame_platform_by_side": {"target": platform, "baseline": platform}})
     frame = next(r for r in result["findings"] if r["side"] == "target" and r["metric_kind"] == "jank")
     a = frame["frame_attribution"]
+    assert a["platform"] == platform
     loss = a["breakdown_us"]["supply"]["cluster"]
     assert loss > 0
     assert a["cluster_us"].get("affinity_capacity", 0) == (0 if platform == "aosp" else loss)
@@ -1254,6 +1301,11 @@ def test_inversion_priority_pair_uses_main_and_blocker_at_wait_time(tmp_path, lo
     row = ledger["lock_groups"][0]["leader"] if lock else next(
         r for r in ledger["wait_rows"]["sleep"] if r["part"] == "blocker_priority_inversion")
     assert row["thread_id"] == 200
+    first, second = row["ready_threads"]
+    assert first["source_line"] == second["source_line"]
+    assert [e["direct"]["thread_id"] for e in (first, second)] == [300, 300]
+    assert sum(e["direct"]["end_us"] - e["direct"]["start_us"] for e in (first, second)) == 28000
+    assert all(not e.get("competitors") for e in (first, second))
     assert row["priority_pairs"] == [
         {"main_tid": 100, "main_priority": priority, "blocker_tid": 200, "blocker_priority": 120,
          "duration_us": us} for priority, us in [(75, 18000), (80, 10000)]]
@@ -1269,6 +1321,8 @@ def test_equal_worker_contribution_counts_on_both_sides_but_is_not_an_increase(t
     delta = frame["frame_attribution_difference"]
     row, = [r for r in delta["wait_rows"]["sleep"] if r["part"] == "blocker_priority_inversion"]
     assert row["target_us"] == row["baseline_us"] == 28000
+    assert row["target_ready_threads"][0]["direct"]["thread_id"] == 300
+    assert row["baseline_ready_threads"][0]["direct"]["thread_id"] == 300
     assert row["impact_us"] == 0
     assert not wait_increases(delta)
 
@@ -1284,6 +1338,12 @@ def test_mid_wait_priority_change_does_not_duplicate_time(tmp_path):
     assert supply["priority_insufficient"] == 1000
     assert supply["cpu_competition"] == 3000
     assert ledger["preemptors"][0]["direct_overlap_us"] == 3000
+    for part, expected in (("priority_insufficient", 1000), ("cpu_competition", 3000)):
+        episode, = ledger["ready_threads"][part]
+        direct = episode["direct"]
+        assert direct["thread_id"] == 200
+        assert direct["end_us"] - direct["start_us"] == expected
+        assert not episode.get("competitors")
 
 
 def test_duration_rs_renderer_is_measurement_only(tmp_path):
