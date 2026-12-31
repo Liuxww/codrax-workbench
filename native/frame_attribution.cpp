@@ -1874,7 +1874,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
     const bool classify_io=!rs&&!(store.thread_name(scope.tid)&&*store.thread_name(scope.tid)=="surfaceflinger");
     for(const auto& [key,io]:book.io)
         io.finish(std::get<0>(key)=="io"?book.groups["io"]:book.workers.at(key).parts,frame_us,classify_io);
-    Array workers,switches,io_details;
+    Array workers,switches,io_details,io_objects;
     for(const auto& owner:owners) {
         const auto id=owner.first;
         const auto at=book.io.find({"io",{id,0},id});
@@ -1888,6 +1888,12 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
             detail["frequent_small_io"]=io.frequent(frame_us);
         }
         io_details.push_back(std::move(detail));
+        // Retain every measured file for the peer lookup, without copying
+        // the interval lists or admitting unrelated file accesses.
+        for(const auto& file:rows(get(get(owner.second.finding,"evidence"),"io_files")))
+            io_objects.emplace_back(Object{{"thread_id",id},{"file",file.at("file")},
+                {"file_identity_kind",file.at("file_identity_kind")},{"count",file.at("count")},
+                {"impact_duration_ns",file.at("impact_duration_ns")},{"estimated",true}});
     }
     std::map<Instance,Worker> combined;
     Object entry_ranking;
@@ -2144,7 +2150,11 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                     if(saved&&!saved->null()&&get(*saved,"thread_id").integer()==tid&&
                        incarnation(store,tid,get(*saved,"start_ns").integer())==instance.second) {
                         const auto& files=get(get(*saved,"evidence"),"io_files");
-                        if(!rows(files).empty())row["io_objects"]=files;
+                        if(!rows(files).empty()) {
+                            row["io_objects"]=files;
+                            // Both sides of a worker comparison live on the same frame card.
+                            for(auto& file:row["io_objects"].items())file["source_id"]=get(source.descriptor,"source_id");
+                        }
                     }
                 }
                 auto& records=wait_rows[entry].items();
@@ -2340,6 +2350,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
         {"totals_us",std::move(totals)},{"breakdown_us",std::move(parts)},{"blockers",std::move(workers)},
         {"io_details",std::move(io_details)},{"preemptors",std::move(switches)},{"priority_boundary_uncertain_us",book.crossing},
         {"truncated_segments",book.truncated},{"joint",joint.ready},{"observed_renderer",observed}};
+    if(!io_objects.empty())ledger["io_objects"]=std::move(io_objects);
     if(start!=scope.start_ns||end!=scope.end_ns) {
         const I before=start-scope.start_ns,after=scope.end_ns-end;
         const I head_us=start/1000-scope.start_ns/1000,tail_us=scope.end_ns/1000-end/1000;

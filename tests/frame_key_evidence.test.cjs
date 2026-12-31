@@ -47,8 +47,33 @@ const ioDiff=context.compactCauseEvidence(null,true,{
   baseline_io_details:[{role:'main',waits:2,overlapping_files:['/base']}]
 });
 assert(!ioDiff.includes('/target')&&!ioDiff.includes('/base'));
-assert(ioDiff.includes('/wait-target')&&ioDiff.includes('/wait-base'));
+assert(ioDiff.includes('/wait-target')&&!ioDiff.includes('/wait-base'));
+assert(ioDiff.includes('<td>请求次数</td><td>2</td><td>0</td><td>+2</td>'));
 assert(ioDiff.includes('<td>3</td><td>2</td><td>+1</td>'));
+vm.runInContext(source.slice(source.indexOf('function frameAttributionRows('),source.indexOf('function frameInformation(')),context);
+const file=(file,count,ms)=>({file,count,impact_duration_ns:ms*1e6});
+const topFiles=[file('sixth',1,90),file('shared',3,5),file('added',5,9),file('third',4,3),
+  file('fourth',3,4),file('fifth',2,1),file('shared',3,3)];
+const baseFiles=[...Array.from({length:6},(_,i)=>file('base-only-'+i,10,10)),file('shared',2,6),file('shared',1,4)];
+const ioPair={baseline_match:{matched:true},target:{
+  frame_attribution:{duration_us:120000,totals_us:{io:115000},breakdown_us:{io:{long_io:115000}},io_objects:topFiles},
+  frame_attribution_difference:{status:'measured',duration_us:45000,totals_us:{io:45000},breakdown_us:{io:{long_io:45000}},
+    io_changes:[{target:{role:'main',waits:3},baseline:{role:'main',waits:2},role:'main'}]}},
+  baseline:{frame_information:{frame_attribution:{totals_us:{io:70000},io_objects:baseFiles}}}};
+const original=JSON.stringify(ioPair);
+const [ioRow]=context.displayedFrameRows(ioPair);
+const table=context.compactCauseEvidence(null,true,ioRow);
+assert.deepEqual([...table.matchAll(/rowspan="2">([^<]+)/g)].map(m=>m[1]),['shared','added','third','fourth','fifth']);
+assert(!table.includes('base-only')&&!table.includes('sixth'));
+assert(table.includes('<td>6</td><td>3</td><td>+3</td>'));
+assert(table.includes('<td>8.000</td><td>10.000</td><td>-2.000</td>'));
+assert(table.includes('<td>9.000</td><td>0.000</td><td>+9.000</td>'));
+assert(table.includes('<td>等待次数</td><td>3</td><td>2</td><td>+1</td>'));
+assert.equal(JSON.stringify(ioPair),original);
+assert.equal(context.compactCauseEvidence(null,true,{target_io_objects:baseFiles,baseline_io_objects:topFiles},true)
+  .split('IO 文件对比')[1],table.split('IO 文件对比')[1]);
+const [newIo]=context.displayedFrameRows({target:{...ioPair.target,frame_attribution_difference:{status:'new_frame'}}});
+assert(context.compactCauseEvidence(null,false,newIo).includes('<td>8.000</td><td>0.000</td><td>+8.000</td>'));
 const cards=context.analysisResultList(
   [{root_cause_id:'CAUSE-A',root_cause:'A问题',evidence:'A结论'},{root_cause_id:'CAUSE-B',root_cause:'B问题',evidence:'B结论'}],
   '单帧分析',

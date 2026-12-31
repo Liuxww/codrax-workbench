@@ -30,7 +30,9 @@ def project_io_files(value, finding, *, names=None):
                 names[key]=name
         for key in conflicts:names.pop(key,None)
     if not names:return value
-    return project_io_display(value,lambda _,dev,ino:names.get((dev,ino)))
+    source=finding.get('source_id')
+    return project_io_display(value,lambda owner,dev,ino:names.get((dev,ino)) if owner==source else None,
+                              source_id=source)
 
 
 def project_io_display(value,resolve,*,source_id=None,deferred=False,collect=False,marks=False):
@@ -83,7 +85,8 @@ def project_io_display(value,resolve,*,source_id=None,deferred=False,collect=Fal
             rows=[project(row,field,source) for row in item]
             return rows if any(a is not b for a,b in zip(rows,item)) else item
         if not isinstance(item,dict):return item
-        if deferred:source=item.get('source_id') or source
+        if deferred or field in ('target_io_objects','baseline_io_objects'):
+            source=item.get('source_id') or source
         changes={}
         chain_objects=[]
         # Raw measurements, requests and chart payloads are borrowed unchanged.

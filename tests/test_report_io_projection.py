@@ -16,21 +16,22 @@ def finding(path='/data/target.db'):
         result=dict(states_ns={'io':40000000},kernel_wait_context=dict(io_requests=[request])))
 
 
-def test_report_resolves_each_trace_once_per_projection(tmp_path,monkeypatch):
+def test_report_builds_each_trace_uri_once_per_projection(tmp_path,monkeypatch):
     from pathlib import Path
     from perfsage.vnext.legacy_report_adapter import _project_frames
     path=tmp_path/'trace.ftrace'
     rows=[dict(finding(),observation_id=str(i),evidence_refs=[str(path)]) for i in range(5)]
     by_id={r['observation_id']:r for r in rows}
     calls=[]
-    resolve=Path.resolve
+    as_uri=Path.as_uri
     def measured(self,*args,**kwargs):
         if self==path:calls.append(self)
-        return resolve(self,*args,**kwargs)
-    monkeypatch.setattr(Path,'resolve',measured)
+        return as_uri(self,*args,**kwargs)
+    monkeypatch.setattr(Path,'as_uri',measured)
     for _ in range(2):
         frames=_project_frames(rows,by_id,set(by_id),{'has_baseline':False},{},{},{})
         assert len(frames)==5
+        assert all(frame['target']['trace_url']==as_uri(path) for frame in frames)
     assert calls==[path,path]
 
 
@@ -44,6 +45,20 @@ def test_report_frame_uses_saved_conversion_without_mutating_facts():
     assert cause['io_detail']['count']==3
     assert cause['io_detail']['impact_duration_ns']==40000000
     assert row==before
+
+
+def test_paired_worker_file_names_belong_to_each_capture():
+    from perfsage.vnext.report_io_projection import project_io_display
+    raw = 'dev 8:0 ino 42'
+    pair = dict(target_io_objects=[dict(source_id='target', file=raw)],
+                baseline_io_objects=[dict(source_id='baseline', file=raw)])
+    eager = project_io_files(pair, finding())
+    assert eager['target_io_objects'][0]['file'] == '/data/target.db'
+    assert eager['baseline_io_objects'][0]['file'] == raw
+    view = project_io_display(pair, lambda source, dev, ino: f'/{source}/{ino}',
+                              source_id='target', deferred=True)
+    assert view['target_io_objects'][0]['file'] == '/target/42'
+    assert view['baseline_io_objects'][0]['file'] == '/baseline/42'
 
 
 def test_nested_and_other_io_files_use_only_current_source_replies():

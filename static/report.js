@@ -2411,6 +2411,8 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
         if(delta&&total>0&&frame.baselineLedger?.totals_us?.io===0)
           evidence.unshift(comparisonText({baseline_us:0,target_us:total}));
         const files=delta?{
+          target_io_objects:frame.targetFiles,
+          baseline_io_objects:frame.baselineFiles,
           target_io_details:data.io_changes?.map(change=>change.target),
           baseline_io_details:data.io_changes?.map(change=>change.baseline)
         }:{io_details:data.io_details||[]};
@@ -2911,9 +2913,16 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
 
   function displayedFrameRows(item,fullLedger=false,singleRows=null){
     const difference=framePairAttribution(item);
+    const ledger=side=>side?.frame_attribution||side?.frame_information?.frame_attribution;
+    const ioFiles=side=>ledger(side)?.io_objects??side?.analysis_results?.find(
+      row=>row.root_cause_id==='io_blocking'&&row.root_cause_scope!=='blocking_dependency')?.io_objects;
     if(fullLedger&&difference?.status==='new_frame')return frameAttributionRows(item.target,false,true);
     if(difference?.status==='new_frame')return (singleRows?.every(row=>!stateOnlyDifference(row))
       ?singleRows:frameAttributionRows(item.target,false,false,true))?.map(row=>({
+      ...(row.attribution_group==='io'||row.io_objects?.length?{
+        target_io_objects:row.attribution_group==='io'?ioFiles(item.target):row.io_objects,
+        baseline_io_objects:[]
+      }:{}),
       comparison_tables:[{title:'未匹配基线，按零记账',rows:[{name:row.root_cause,metric:'影响时长',unit:'ms',
         target:row.impact_us/1000,baseline:0,delta:row.impact_us/1000}]}],
       ...differenceRow(row,true),amount:'+'+row.amount,evidence:row.evidence.replace(/^影响时长 /,'影响时长 +')
@@ -2921,10 +2930,9 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
     if(difference?.status!=='measured')return frameAttributionRows(item?.target);
     const ioTitles=new Set([item.target,item.baseline].map(side=>
       (side?.frame_attribution||side?.frame_information?.frame_attribution)?.display_titles?.io).filter(Boolean));
-    const ledger=side=>side?.frame_attribution||side?.frame_information?.frame_attribution;
     const rows=frameAttributionRows({comparison_direction:item.comparison_direction,frame_attribution_difference:difference,analysis_results:item.difference_results,
       targetDurationUs:ledger(item.target)?.duration_us,targetLedger:ledger(item.target),
-      baselineLedger:item.baseline?.frame_attribution||item.baseline?.frame_information?.frame_attribution,
+      baselineLedger:ledger(item.baseline),targetFiles:ioFiles(item.target),baselineFiles:ioFiles(item.baseline),
       ioTitle:ioTitles.size===1?[...ioTitles][0]:null},true,fullLedger);
     if(fullLedger||!rows)return rows;
     return rows.map(row=>{
@@ -3215,6 +3223,11 @@ function durationRange(bounds){
     return [...groups.values()].sort((a,b)=>(b.wall_duration_ms??-1)-(a.wall_duration_ms??-1));
   }
 
+  function ioFileName(item){
+    return item.file||item.file_path||item.path||
+      (item.dev!=null&&(item.ino_text??item.ino)!=null?`dev ${item.dev} ino ${item.ino_text??item.ino}`:'');
+  }
+
   function savedIoObjects(cause){
     const output=[],seen=new Set(),visited=new Set();
     function collect(row,depth=0){
@@ -3223,8 +3236,7 @@ function durationRange(bounds){
       const detail=row.io_detail||{};
       for(const item of [detail,...(detail.other_files||[]),...(row.io_objects||[])]){
         if(!item||typeof item!=='object')continue;
-        const file=item.file||item.file_path||item.path||
-          (item.dev!=null&&(item.ino_text??item.ino)!=null?`dev ${item.dev} ino ${item.ino_text??item.ino}`:'');
+        const file=ioFileName(item);
         if(!file)continue;
         const projected={...item,file},identity=JSON.stringify(projected);
         if(!seen.has(identity)){seen.add(identity);output.push(projected);}
@@ -3241,6 +3253,40 @@ function durationRange(bounds){
       return row.equivalent_running_status==='partial'?value+'（频率覆盖不完整，缺失段未折算）':value;
     }
     return row.equivalent_running_status==='unavailable'?'无法计算（运行区间缺少频率数据）':'未记录（需使用新版分析重新生成）';
+  }
+
+  function ioFileComparison(cause,reverse){
+    // Inode names are resolved independently on each capture after analysis.
+    // Combine equal displayed paths before applying the single-frame ranking.
+    const sides=['target','baseline'].map(side=>{
+      const files=new Map();
+      for(const item of cause?.[side+'_io_objects']||[]){
+        const file=ioFileName(item);
+        if(!file)continue;
+        const previous=files.get(file);
+        const impact=item.impact_duration_ns??item.impact_ns;
+        files.set(file,{file,count:previous?previous.count+item.count:item.count,
+          impact:previous?previous.impact+impact:impact});
+      }
+      return files;
+    });
+    const [target,baseline]=reverse?sides.reverse():sides;
+    const top=[...target.values()].sort((a,b)=>b.count-a.count||b.impact-a.impact||
+      (a.file<b.file?-1:a.file>b.file?1:0)).slice(0,5);
+    if(!top.length)return '';
+    const body=top.map(t=>{
+      const b=baseline.get(t.file)||{count:0,impact:0};
+      const cells=(x,y,ms)=>{
+        const format=n=>!Number.isFinite(n)?'未提供':ms?(n/1e6).toFixed(3):String(n);
+        const delta=x-y;
+        return '<td>'+format(x)+'</td><td>'+format(y)+'</td><td>'+(delta>0?'+':'')+format(delta)+'</td>';
+      };
+      return '<tr><td rowspan="2">'+esc(t.file)+'</td><td>请求次数</td>'+cells(t.count,b.count)+'</tr>'+
+        '<tr><td>折算影响时长（ms）</td>'+cells(t.impact,b.impact,true)+'</tr>';
+    }).join('');
+    return '<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">IO 文件对比（目标版本 TOP 5）</div>'+
+      '<div class="table-wrap"><table class="paired-evidence-table"><thead><tr><th>文件路径／dev ino</th><th>指标</th>'+
+      '<th>目标</th><th>基线</th><th>差值（目标−基线）</th></tr></thead><tbody>'+body+'</tbody></table></div></div>';
   }
 
   function compactCauseEvidence(fact, matched, cause, reverse=false){
@@ -3319,12 +3365,14 @@ function durationRange(bounds){
       ?groups:groups?'<details><summary>负载明细（每组默认最多 5 行）</summary>'+groups+'</details>':'';
     const builds=`${buildItems(cause?.build_items,'')}${buildItems(cause?.target_build_items,own+'帧 ')}${buildItems(cause?.baseline_build_items,peer+'帧 ')}`;
     const isBuild=!!builds||cause?.root_cause_id==='harmony_custom_build'||cause?.traceBinding?.fn?.specialty==='harmony_custom_build';
-    const files=isBuild?[]:savedIoObjects(cause);
+    const compareFiles=!isBuild&&(cause?.target_io_objects!=null||cause?.baseline_io_objects!=null);
+    const fileTable=compareFiles?ioFileComparison(cause,reverse):'';
+    const files=isBuild||compareFiles?[]:savedIoObjects(cause);
     const fileContext=
-      !isBuild&&cause?.io_details&&!files.length&&!fact?.io_file?.length?'<div class="muted">IO等待文件：Trace 未提供可关联的文件路径或 dev/ino。</div>':'';
-    if(!members&&!builds&&!matched&&!fact&&!locks.length&&!files.length&&!fileContext)return "";
+      !isBuild&&cause?.io_details&&!fileTable&&!files.length&&!fact?.io_file?.length?'<div class="muted">IO等待文件：Trace 未提供可关联的文件路径或 dev/ino。</div>':'';
+    if(!members&&!builds&&!matched&&!fact&&!locks.length&&!files.length&&!fileContext&&!fileTable)return "";
     fact=fact||{};
-    if(isBuild||files.length)fact={...fact,io_file:[]};
+    if(isBuild||files.length||compareFiles)fact={...fact,io_file:[]};
     const ioEvidence=files.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">IO等待文件</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>文件路径／dev ino</th><th>请求次数</th><th>折算影响时长</th></tr></thead><tbody>${files.slice(0,5).map(row=>`<tr><td>${esc(row.file)}${row.thread_id!=null?`<br><span class="muted">${esc(row.thread_name||"线程")}（TID ${esc(row.thread_id)}）</span>`:""}</td><td>${esc(row.count??'未提供')}</td><td>${row.impact_duration_ns!=null?`${esc(displayNumber(row.impact_duration_ns/1e6))} ms`:'未提供'}</td></tr>`).join('')}</tbody></table></div><p class="muted">IO影响为折算时长。</p></div>`:'';
     const lockEvidence=locks.length?`<div class="root-cause-evidence-table"><div class="root-cause-evidence-title">锁竞争</div><div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>锁类型</th><th>锁名称／等待位置</th><th>持锁线程</th><th>次数</th><th>累计等待时长</th></tr></thead><tbody>${locks.slice(0,5).map(event=>`<tr><td>${event.lock_kind==='art_runtime_lock'?'ART 内部锁':'Java Monitor'}</td><td>${esc(event.lock_name)}${event.wait_location?`<br>${esc(event.wait_location)}`:''}${event.blocking_from?`<br>等待调用：${esc(event.blocking_from)}`:''}${event.lock_kind==='java_monitor'?'<br>锁对象标识未提供，不能确认是否为同一对象':''}</td><td>${event.owner_tid!=null?`${esc(event.owner_thread_name||'线程')}（TID ${esc(event.owner_tid)}）`:event.owner_runtime_name?`${esc(event.owner_runtime_name)}（ART 线程 ID ${esc(event.owner_runtime_id)}，Linux TID 未确认）`:'未提供'}</td><td>${event.count}</td><td>${event.wall_duration_ms!=null?`${esc(displayNumber(event.wall_duration_ms))} ms（墙钟并集）`:'未提供'}${event.count>1?`<details><summary>查看 ${event.count} 个片段</summary>${event.segments.map(segment=>`<div>${segment.start_ns!=null&&segment.end_ns!=null?`${esc(displayNumber(segment.start_ns/1e6))} ～ ${esc(displayNumber(segment.end_ns/1e6))} ms；${esc(displayNumber((segment.end_ns-segment.start_ns)/1e6))} ms（墙钟）`:'时间未提供'}</div>`).join('')}</details>`:''}</td></tr>`).join('')}</tbody></table></div></div>`:'';
     const num=v=>v==null?'未提供':displayNumber(v)+' ms';
@@ -3358,12 +3406,6 @@ function durationRange(bounds){
         if(t?.waits!=null||b?.waits!=null)ioRows.push({name,metric:'等待次数',target:t?.waits,baseline:b?.waits,
           delta:t?.waits!=null&&b?.waits!=null?t.waits-b.waits:null});
       }
-      const objects=isBuild?[]:sides.map(side=>savedIoObjects({io_objects:cause?.[side+'_io_objects']}));
-      if(objects.some(list=>list.length)){
-        const [target,baseline]=objects.map(list=>list.map(v=>v.file+
-          (v.count!=null?'，'+v.count+' 次':'')+(v.impact_duration_ns!=null?'，折算 '+(v.impact_duration_ns/1e6).toFixed(3)+' ms':'')).join('、'));
-        ioRows.push({name:'IO等待文件',metric:'请求及影响',target,baseline});
-      }
       if(ioRows.length)tables.push({title:'IO 阻塞',rows:ioRows});
     }
     const comparison=tables.map(t=>{
@@ -3379,8 +3421,8 @@ function durationRange(bounds){
         `<th>${own}</th><th>${peer}</th><th>差值（${own}−${peer}）</th></tr></thead><tbody>`+body+'</tbody></table></div></div>':'';
     }).join('');
 const targetOnly=matched?"":`${Array.isArray(fact.functions)&&fact.functions.length?`<div class="table-wrap"><table><thead><tr><th>函数／阶段</th><th>调用次数</th><th>Running</th><th>总时长</th></tr></thead><tbody>${fact.functions.slice(0,5).map(v=>`<tr><td>${esc(v.function_name)}</td><td>${esc(v.cnt??"未提供")}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.total_time))}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.blockers)&&fact.blockers.length?`<div class="table-wrap"><table><thead><tr><th>阻塞线程</th><th>阻塞</th><th>Running</th><th>Runnable</th><th>D</th><th>IO</th><th>caller</th></tr></thead><tbody>${fact.blockers.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td><td>${esc(num(v.cost))}</td><td>${esc(num(v.running_time))}</td><td>${esc(num(v.runnable_time))}</td><td>${esc(num(v.d_time??v.interrupt_sleep_time))}</td><td>${esc(num(v.io_time??v.io_cost))}</td><td>${esc(v.caller||'未提供')}</td></tr>`).join('')}</tbody></table></div>`:''}${Array.isArray(fact.io_file)&&fact.io_file.length?`<div class="table-wrap"><table><thead><tr><th>其他IO文件</th><th>次数</th><th>影响时长</th></tr></thead><tbody>${fact.io_file.slice(0,5).map(v=>`<tr><td>${esc(v.path)}</td><td>${esc(v.count??"未提供")}</td><td>${esc(num(v.impact_duration_ms))}</td></tr>`).join("")}</tbody></table></div>`:""}${Array.isArray(fact.high_load_threads)&&fact.high_load_threads.length?`<div class="table-wrap"><table><thead><tr><th>高负载线程</th>${fact.high_load_threads.some(v=>v.running_time!=null)?'<th>CPU占用时长</th>':''}<th>等效大核运行时长</th></tr></thead><tbody>${fact.high_load_threads.slice(0,5).map(v=>`<tr><td>${esc(v.thread_name)}</td>${fact.high_load_threads.some(v=>v.running_time!=null)?`<td>${esc(num(v.running_time))}</td>`:''}<td>${esc(equivalentRunningText(v))}</td></tr>`).join("")}</tbody></table></div>`:""}`;
-    if(!members&&!builds&&!lockEvidence&&!ioEvidence&&!fileContext&&!comparison&&!otherFunctions&&!targetOnly)return "";
-    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${builds}${members}${lockEvidence}${ioEvidence}${fileContext}${comparison}${otherFunctions}${targetOnly}</div>`;
+    if(!members&&!builds&&!lockEvidence&&!ioEvidence&&!fileContext&&!comparison&&!fileTable&&!otherFunctions&&!targetOnly)return "";
+    return `<div class="root-cause-evidence"><div class="root-cause-evidence-label">关键证据</div>${builds}${members}${lockEvidence}${ioEvidence}${fileContext}${comparison}${fileTable}${otherFunctions}${targetOnly}</div>`;
   }
 
   function mergedConclusionDetails(cause){

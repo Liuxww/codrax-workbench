@@ -421,6 +421,32 @@ def test_io_compares_files_and_missing_baseline_file_is_zero(tmp_path):
     assert cause['io_detail']['estimated'] is True
 
 
+@pytest.mark.parametrize('platform', ['aosp', 'guest', 'harmony'])
+def test_io_card_keeps_all_wait_files_for_target_top_five(tmp_path, platform):
+    from perfsage.reporting import _compact_frame_item
+
+    target, baseline = tmp_path / 'target.ftrace', tmp_path / 'baseline.ftrace'
+    for path, duration, wait, inodes in (
+            (target, .080, .030, [1, 1, 2, 3, 4, 5, 6]),
+            (baseline, .032, .010, [7, 8, 9, 10, 11, 12] * 2 + [1])):
+        points = [(1.0051, 'sched_blocked_reason: pid=100 io_wait=1 caller=io_schedule')]
+        points.extend((1.006 + i * .0001,
+                       f'mm_filemap_add_to_page_cache: dev 123:456 ino {inode:#x} page=abc pfn={i+1} ofs=0')
+                      for i, inode in enumerate(inodes))
+        trace(path, duration=duration, platform=platform, points=points,
+              switches=[(1.005, 100, 200, 'D', 120), (1.005 + wait, 200, 100, 'S', 120)])
+    result = _native(tmp_path, target, baseline, frame_cards=True, config_overrides={'frame_platform': platform})
+    row, = [r for r in result['analysis']['findings'] if r['side'] == 'target' and r['metric_kind'] == 'jank']
+    card = _compact_frame_item(row['frame_card'])
+    current, peer = [card[side]['frame_information'] for side in ('target', 'baseline')]
+    assert current['frame_attribution_difference']['totals_us']['io'] == 20000
+    files, previous = [info['frame_attribution']['io_objects'] for info in (current, peer)]
+    assert len(files) == 6 and len(previous) == 7
+    assert files[0]['file'] == previous[-1]['file'] == 'dev 123:456 ino 0x1'
+    assert files[0]['count'] == 2 and previous[-1]['count'] == 1
+    assert all(e['thread_id'] == 100 and e['estimated'] and 'intervals' not in e for e in files + previous)
+
+
 def test_d_compares_lock_callers(tmp_path):
     _, finding = pair(tmp_path,
         dict(duration=.08, switches=[(1.005, 100, 200, 'D', 120), (1.035, 200, 100, 'S', 120)],

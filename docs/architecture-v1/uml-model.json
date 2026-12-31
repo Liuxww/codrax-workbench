@@ -2219,7 +2219,7 @@
         "unscaled_running_us? by main/render/blocker records missing frequency coverage already included at 1:1 in exclusive Running load. Never add it to totals again.",
         "entry_blockers per lifecycle with responsibility, delegated and exclusive unions, scheduler evidence",
         "lock_groups by waiter and original lock_group with exclusive duration_us, parts_us and leader, lock_changes by role and lock_group with signed delta_us",
-        "occupant_groups by participant with loss_us and top_occupants_by_cpu, io_details retains wait measurements only, IO file evidence comes from attributed wait objects",
+        "occupant_groups by participant with loss_us and top_occupants_by_cpu, io_details retains wait measurements only, io_objects keeps all attributed file identities, thread_id, count and estimated impact_duration_ns for target top 5 lookup against the full baseline (missing file = zero)",
         "ranked target and baseline values at common resolution, reuse unique measured baseline by source, thread and range",
         "function_changes union by role/stage/name/path with observed_side, missing-side scheduler coverage and unexpanded_load_us by role, signed cluster_us per component, single TOP5 projection after evidence binding",
         "Comparable exclusive wait_* changes remain distinct from common_parent residuals. Concrete lock_changes with observed_side=target can rank without a known owner",

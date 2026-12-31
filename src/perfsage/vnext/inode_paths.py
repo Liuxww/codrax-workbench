@@ -191,6 +191,15 @@ class InodePaths:
                 projected=project_io_display(marks,resolve,source_id=source,deferred=True,collect=collect,marks=True)
                 if projected is not marks:chart_changes[side]=dict(window,evidence_events=projected)
         if chart_changes:page['trace_evidence']=dict(windows,**chart_changes)
+        # The overview stores its own copy of the selected evidence before
+        # deferred path resolution. Preserve the selection and its source.
+        if heads:=card.get('ledger_heads'):
+            page['ledger_heads']=dict(heads)
+            for key in ('single','difference','baseline'):
+                if heads.get(key):
+                    source=(card.get('baseline') or {}).get('source_id') if key=='baseline' else target_source
+                    page['ledger_heads'][key]=project_io_display(heads[key],resolve,source_id=source,
+                                                                deferred=True,collect=collect)
         # Difference conclusions and key evidence belong to the target observation.
         for field in ('difference_results','problem_causes','key_evidence'):
             if field in card:

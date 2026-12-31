@@ -202,7 +202,8 @@ def test_actual_frontend_markup_changes_only_repeated_io_rows():
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const input=JSON.parse(fs.readFileSync(0,'utf8'));
 const source=fs.readFileSync(input.source,'utf8');
-const functions=source.slice(source.indexOf('  function groupLockEvents('),source.indexOf('  const issueFramesByKey'));
+const functions=source.slice(source.indexOf('  function runtimeIssue('),source.indexOf('  function loadPointTitle('))+
+  source.slice(source.indexOf('  function groupLockEvents('),source.indexOf('  const issueFramesByKey'));
 const context={esc:v=>String(v),causeTitle:v=>v,displayNumber:v=>Number(v).toFixed(2)};
 vm.createContext(context);
 vm.runInContext('const SHOW_FRAME_KEY_EVIDENCE=true;const SHOW_OPTIMIZATION_SOLUTIONS=false;'+functions,context);
