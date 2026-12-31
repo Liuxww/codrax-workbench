@@ -322,25 +322,11 @@
   {% endif %}
 
   {% set android_groups = report_data.overview.android_comparison_groups | default([]) %}
-  {% if android_groups %}
+  {% if android_groups and platform_view and platform_view.key == 'unassigned' %}
   <section class="panel">
     {% set group_side = '目标' if android_groups[0].android_side == 'target' else '基线' %}
-    {% if platform_view and platform_view.key == 'unassigned' %}
     <strong>安卓{{ group_side }}中未找到唯一对应的应用和用例</strong>
     <p>保留安卓侧观测，不计算版本增减。</p>
-    {% else %}
-    <strong>安卓为{{ group_side }}版本</strong>
-    {% if platform_view and platform_view.key == 'harmony' %}
-    <p>按各平台规则统计丢帧。鸿蒙与安卓仅按同一用例的执行、步骤和业务操作对应，不逐帧配对。</p>
-    {% if report_data.overview.business_step_pairs | default([]) %}
-    <details><summary>已对应的业务步骤</summary>
-      {% for step in report_data.overview.business_step_pairs %}
-      <p>{{ step.app_name | e }} · {{ step.test_scene_name | e }} · 执行 {{ step.execution_id | e }} · 第 {{ step.operation_index | e }} 步 · {{ step.atom_scene_operation | e }}</p>
-      {% endfor %}
-    </details>
-    {% else %}<p>没有可确认的同一业务步骤，仅展示各侧观测。</p>{% endif %}
-    {% endif %}
-    {% endif %}
     <details><summary>查看应用和用例对应关系</summary>
       <table><thead><tr><th>应用</th><th>用例</th><th>执行</th><th>目标丢帧</th><th>基线丢帧</th><th>对应情况</th></tr></thead>
       <tbody>

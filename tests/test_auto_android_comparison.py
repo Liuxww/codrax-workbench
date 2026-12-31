@@ -72,7 +72,10 @@ def test_guest_selection_detects_android_without_admitting_harmony(tmp_path, mod
     assert {s['side']:s['analysis_platform'] for s in analysis['sources']} == expected
     assert not analysis.get('platform_reports')
     html = Path(result['artifacts']['report.html']).read_text('utf8')
-    assert ('安卓为目标版本' if reverse else '安卓为基线版本') in html
+    assert '安卓为基线版本' not in html and '安卓为目标版本' not in html
+    assert '查看应用和用例对应关系' not in html
+    assert {g['android_side'] for g in analysis['overview']['android_comparison_groups']} == {
+        'target' if reverse else 'baseline'}
     totals = analysis['overview']['version_comparison']
     offset = int(mode=='frame_interval')
     counts = (2-offset,3-offset)
@@ -124,6 +127,8 @@ def test_mixed_host_and_android_published_by_application_and_case(tmp_path, mode
     if reverse:
         expected={key:pair[::-1] for key,pair in expected.items()}
     html=Path(result['artifacts']['report.html']).read_text('utf8')
+    assert '安卓为基线版本' not in html and '安卓为目标版本' not in html
+    assert '查看应用和用例对应关系' not in html
     payloads={key:json.loads(value) for key,value in re.findall(
         r'<template data-platform-report="([^"]+)">.*?<script type="application/json" data-platform-payload>(.*?)</script>',
         html,re.S)}
