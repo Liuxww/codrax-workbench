@@ -14,6 +14,9 @@
 #include "unit_grouping.h"
 #include "unit_supplementary_explanations.h"
 #include "frame_image_evidence.h"
+#include "marker_objects.h"
+#include "ffrt_markers.h"
+#include "unit_operation_timeline.h"
 #include "unit_oh_frame_diagnosis.h"
 #include "function_load_identity.h"
 #include "art_load.h"
@@ -121,6 +124,8 @@ struct Worker {
     I depth=0;
     std::vector<Span> running,exclusive,responsibility,delegated;
     Amounts states,contexts;
+    // Observed enclosing calls only. They never enter the wait/worker key.
+    std::map<std::string,std::set<I>> wait_objects;
     std::set<I> episodes;
     Amounts parts;
 };
@@ -467,7 +472,7 @@ struct Participant {
     std::vector<LockSpan> locks;
     std::vector<const Value*> segments;
     struct Context {I start,end;std::string name;};
-    std::vector<Context> contexts;
+    std::vector<Context> contexts,wait_objects;
     std::vector<Span> running;
     std::map<I,FrameWorkTag> tags;
     std::set<I> frame_entries;
@@ -642,6 +647,12 @@ struct Participant {
             }
             if(tag->second.wait)wait_tags.push_back({call[0],call[1],tag->second.id});
             else if(wait_phases.count(call[6]))wait_tags.push_back({call[0],call[1],tag->second.id+"_wait"});
+            const auto point=hitrace_name(name);
+            if(!transaction_object(point).empty()||point.substr(0,7)=="C##SYNC"||
+               point.substr(0,12)=="Waiting for "||point.substr(0,12)=="queueBuffer "||
+               point.substr(0,14)=="dequeueBuffer "||point.substr(0,13)=="RequestBuffer"||
+               point.substr(0,11)=="WaitForGcTo"||point.substr(0,4)=="FFBK")
+                wait_objects.push_back({call[0],call[1],name});
             if(name.find("Binder")!=name.npos||name.find("binder transaction")!=name.npos||
                name.find("IPCThreadState")!=name.npos||name.find("Fence")!=name.npos||
                name.find("WaitGCFinished")!=name.npos||name.find("nanosleep")!=name.npos||
@@ -767,6 +778,10 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
                 context=c.name;narrowest=c.end-c.start;
             }
         }
+        const Participant::Context* enclosing=nullptr;
+        for(const auto& marker:p.wait_objects)
+            if(marker.start<=a&&marker.end>=b&&(!enclosing||marker.end-marker.start<enclosing->end-enclosing->start))
+                enclosing=&marker;
         if(!context.empty())receipt["context"]=context;
         book.waits.push_back(std::move(receipt));
         // Use only admitted graph edges. D and IO wakeups are evidence, not a second payer.
@@ -823,6 +838,7 @@ void wait(Ledger& book,const Participant& p,I a,I b,const Participant::Lock* loc
                     // Graph records belong to the participant until projection.
                     worker.wake_paths.push_back({x/1000,y/1000,hops});
                     if(!context.empty())worker.contexts[context]+=us;
+                    if(enclosing&&us>0)worker.wait_objects[enclosing->name].insert(enclosing->start);
                     visit_states(book.store,tid,x,y,[&](const facts::State* s,I left,I right){
                         I t=right/1000-left/1000;
                         auto* local=account?&account->workers[std::get<1>(branch)]:nullptr;
@@ -1083,12 +1099,120 @@ std::string execution_point(std::string_view raw) {
     return std::string(n.empty()?raw:n);
 }
 
+// Describes only an already charged invocation. No lookup by overlapping
+// time, class name or neighbouring thread, and no input to WorkKey.
+std::string load_object(const std::string& raw,bool android,const ArtLoad& art,
+                        std::string_view family) {
+    const auto n=hitrace_name(raw);
+    if(n.empty())return {};
+    const auto starts=[&](std::string_view prefix){return n.substr(0,prefix.size())==prefix;};
+    if(android&&raw.compare(0,2,"H:")!=0) {
+        if(const auto tx=transaction_object(n);!tx.empty())return "接口 / 事务码 "+std::string(tx);
+        if(art.descriptor) {
+            std::string type(n.substr(1,n.size()-2));
+            std::replace(type.begin(),type.end(),'/','.');
+            return "类 "+type;
+        }
+        if(art.family&&starts("VerifyClass "))return "类 "+std::string(n.substr(12));
+        if(art_jit_execution(n)) {
+            const auto end=n.find(") from ",n.find(" (kind="));
+            return "方法 "+std::string(n.substr(14,end-13));
+        }
+        if(const auto driver=animation_driver(n);!driver.empty())return "动画回调 "+std::string(driver);
+        if(family=="android_rv_create"||family=="android_rv_bind"||starts("inflate ")) {
+            // Only an explicit argument is a layout/holder witness. An ART
+            // descriptor underneath an inflate call is not an item binding.
+            const auto open=n.find_first_of("[(");
+            const auto arg=open!=n.npos&&((n[open]=='('&&n.back()==')')||(n[open]=='['&&n.back()==']'))
+                ?n.substr(open+1,n.size()-open-2):n.substr(n.rfind(' ')+1);
+            const auto file=arg.substr(arg.find_last_of("/\\")+1);
+            if(file.size()>4&&file.substr(file.size()-4)==".xml")return "布局 "+std::string(file);
+            if(arg.size()>=10&&arg.substr(arg.size()-10)=="ViewHolder"&&
+               arg.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$")==arg.npos)
+                return "列表项 "+std::string(arg);
+        }
+        if(starts("dequeueBuffer - ")||starts("queueBuffer - "))
+            return "Surface "+std::string(n.substr(n.find(" - ")+3));
+        if(starts("AllocateBuffer: width: "))return std::string(n.substr(16,n.find(", usage:")-16));
+    }
+    if(starts("load page: ")||starts("Router Main Page: ")||starts("Navigation Main Page: ")||
+       starts("Router Page from ")||starts("NavDestination Page from ")) {
+        timeline::Point point{};
+        point.layer="harmony";
+        if((!android||raw.compare(0,2,"H:")==0)&&timeline::replay_page(point,n,false)&&point.params.count("component"))
+            return "页面 "+point.params.at("component").text();
+    }
+    if(family=="texture_upload"||family=="image_decode"||starts("StartDecoding imageInfo: ")||
+       starts("Decoding ")||family=="image_encode"||family=="media_codec"||family=="graphics_buffer_work") {
+        std::string object;
+        if(family=="image_decode"||family=="image_encode"||starts("StartDecoding imageInfo: ")) {
+            const auto open=n.find_first_of("([");
+            object=frame_image_name(open==n.npos?n:n.substr(open+1));
+        }
+        if(family=="media_codec") {
+            // Keep the explicitly named implementation, never infer hardware
+            // acceleration from MediaCodec or from the neighbouring thread.
+            static const std::regex codec(R"((?:^|[ =(,])((?:c2|OMX)\.[A-Za-z0-9_.-]+)(?:$|[ ),]))");
+            std::match_results<std::string_view::const_iterator> match;
+            if(std::regex_search(n.begin(),n.end(),match,codec))object=match[1].str();
+        }
+        static const std::regex dimensions(R"((?:^|[^\w])([1-9][0-9]*)\s*(?:x|X|×)\s*([1-9][0-9]*)(?!\w))");
+        static const std::regex pixelmap(R"(_w([1-9][0-9]*)_h([1-9][0-9]*)_rowStride)");
+        std::match_results<std::string_view::const_iterator> match;
+        if(std::regex_search(n.begin(),n.end(),match,dimensions)||
+           (starts("StartDecoding imageInfo: ")&&std::regex_search(n.begin(),n.end(),match,pixelmap))) {
+            if(!object.empty())object+=" · ";
+            object+=match[1].str()+" × "+match[2].str();
+        }
+        if(!object.empty())return object;
+    }
+    if(!android||raw.compare(0,2,"H:")==0) {
+        if(starts("CustomNode")||starts("CreateTask")||starts("Measure[")||starts("Layout[")||starts("FrameNode[")) {
+            OhObjectIdentity node;
+            if(decode_oh_object(n,node)==OhParseStatus::object)
+                return node.component+" · 节点 "+std::to_string(node.node_id);
+        }
+        if(starts("C##SYNC handle=")||starts("S##SYNC handle=")) {
+            const auto code=n.find(",code="),desc=n.find(",desc=");
+            if(code!=n.npos&&desc!=n.npos&&desc>code+6&&desc+6<n.size()&&
+               n.find_first_not_of("0123456789",code+6)==desc)
+                return std::string(n.front()=='C'?"请求 ":"处理 ")+std::string(n.substr(desc+6))+":"+std::string(n.substr(code+6,desc-code-6));
+        }
+        if(starts("RequestBuffer name: ")||starts("ReleaseBuffer name: ")) {
+            const auto id=n.find(" queueId: ");
+            if(id!=n.npos&&id>20) {
+                const auto end=n.find_first_not_of("0123456789",id+10);
+                if(end>id+10&&(end==n.npos||n[end]==' '))return "队列 "+std::string(n.substr(20,end-20));
+            }
+        }
+        if(starts("ReuseBuffer config width: "))return std::string(n.substr(19,n.find(" id: ")-19));
+        if(starts("Waiting for Acquire Fence ")||starts("Waiting for PresentFence_"))
+            return std::string(n.substr(12));
+        if(starts("TextLayoutAlgorithm::MeasureContent[id:")) {
+            const auto end=n.find(']');
+            if(end>39&&n.find_first_not_of("0123456789",39)==end&&end!=n.npos)
+                return "文本节点 "+std::string(n.substr(39,end-39));
+        }
+        if(starts("Builder:BuildLazyItem [")&&n.back()==']')
+            return "列表项 "+std::string(n.substr(22));
+        uint64_t gid=0;
+        const auto kind=ffrt_marker(n,gid);
+        if(kind==FfrtMarker::block_site)return "FFRT 阻塞点 "+std::string(n.substr(4,n.find('|')-4))+" · GID "+std::to_string(gid);
+        if(kind==FfrtMarker::execution)
+            return "任务 "+std::string(n.substr(4,n.rfind('|')-4))+" · GID "+std::to_string(gid);
+    }
+    if(family=="shader_compile"||family=="shader_cache_cpu"||family=="shader_cache_miss"||
+       family=="gc_execution"||family=="jit_compile")return std::string(n);
+    return {};
+}
+
 // One identity per name code, reused across all invocations and scheduler cuts.
 struct LoadIdentity {
     std::string key,family,title,component;
     ArtLoad art;
     bool shader_step=false;
     std::string argument_point;
+    std::optional<std::string> object;
     LoadIdentity(const std::string& raw,bool android):key(analysis::function_load_key(raw)) {
         if(android)art=art_load(raw);
         if(art.family)return;
@@ -1253,7 +1377,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
     struct Call {I running=0,load=0;};
     struct Member {
         I us=0,raw=0,count=0,unscaled=0;
-        std::string label;
+        std::string label,object,parent;
         std::map<I,Call> calls;
     };
     struct Group {
@@ -1262,7 +1386,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
         std::string original,example_path,family,title;
         FrameWorkTag tag;
         Amounts leaves,points,stage_load;
-        std::map<std::string,Member> members;
+        std::map<std::string,Member> members,objects;
         std::set<std::string> transactions;
         SurfaceDraws draws;
         BuildItems builds;
@@ -1285,7 +1409,7 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 const I owner=*active.rbegin();
                 const auto id=index(owner);
                 const auto& fn=source.at(id);
-                const auto& identity=identities.at(ev.calls.data[9*owner+6]);
+                auto& identity=identities.at(ev.calls.data[9*owner+6]);
                 const FrameWorkTag* tag=nullptr;
                 // Cache/driver steps are shader work only inside a shader scope.
                 // Keep the actual leaf's call index, exclusive time and source.
@@ -1351,16 +1475,41 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                 auto& g=groups[{family.empty()?(tag||wrapper?stage:"function"):family,key,""}];
                 g.stage_load[stage]+=us;
                 const bool first=counted.insert(id).second;
-                if(!family.empty()||arguments) {
-                    g.family=family;g.title=title;
-                    auto& part=g.members[member];
-                    if(!part.count)part.label=label.empty()?execution_point(member):label;
+                // Describe the actual leaf, after all attribution and grouping decisions.
+                // A collapsed point can own several different observed objects.
+                if(!identity.object)identity.object=load_object(fn.name(),android,art?identity.art:ArtLoad{},
+                    family.empty()&&tag?tag->id:family);
+                const auto& object=*identity.object;
+                const auto charge=[&](Member& part,bool details) {
                     part.us+=us;part.raw+=raw/1000;part.count+=first;
                     part.unscaled+=raw-(right.covered-left.covered);
-                    if(arguments||api_load_family(family)) {
+                    if(details) {
                         auto& call=part.calls[id];
                         call.running+=raw/1000;call.load+=us;
                     }
+                };
+                const bool listed=!family.empty()||arguments;
+                if(listed) {
+                    g.family=family;g.title=title;
+                    auto& part=g.members[member];
+                    if(!part.count) {
+                        part.label=label.empty()?execution_point(member):label;
+                        if(member==fn.name())part.object=object;
+                    }
+                    charge(part,arguments||api_load_family(family));
+                }
+                // Some emitters name only the operation. Retain their rows
+                // without claiming that an XML, class or page was observed.
+                const bool raw_only=!listed&&tag&&(tag->id=="android_rv_create"||tag->id=="android_rv_bind"||
+                    tag->id=="harmony_page_load"||tag->id=="text_layout"||tag->id=="harmony_text_measure");
+                if(raw_only||(!object.empty()&&(!listed||member!=fn.name()))) {
+                    auto& detail=g.objects[fn.name()];
+                    if(!detail.count) {
+                        detail.object=object;
+                        detail.label=execution_point(fn.name());
+                        if(listed)detail.parent=member;
+                    }
+                    charge(detail,true);
                 }
                 if(us>0){
                     // Adjacent invocations may share a semantic name but own distinct slices.
@@ -1439,10 +1588,13 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
             }
             result["trace_points_us"]=amounts(g.points);
         } else if(g.tag.id.empty())result["trace_points_us"]=Object{{execution_point(g.original),g.us}};
-        if(!g.members.empty()) {
+        const auto project_members=[&](const auto& entries,const char* field) {
+            if(entries.empty())return;
             Array members;
-            for(const auto& [key,m]:g.members) {
+            for(const auto& [key,m]:entries) {
                 members.emplace_back(Object{{"name",key},{"label",m.label},{"calls",m.count},{"load_us",m.us},{"running_us",m.raw}});
+                if(!m.object.empty())members.back()["evidence_object"]=m.object;
+                if(!m.parent.empty())members.back()["parent_member"]=m.parent;
                 if(role=="blocker"&&m.unscaled)members.back()["unscaled_running_us"]=m.unscaled/1000;
                 if(!m.calls.empty()) {
                     Array calls;
@@ -1451,8 +1603,10 @@ void execution_detail(const facts::Store& store,const Participant& p,const std::
                     members.back()["call_details"]=std::move(calls);
                 }
             }
-            result["load_members"]=std::move(members);
-        }
+            result[field]=std::move(members);
+        };
+        project_members(g.members,"load_members");
+        project_members(g.objects,"object_members");
         if(!g.family.empty()) {
             const bool prefix=g.family=="lcom"||g.family=="lx";
             result["load_label"]=prefix||g.members.size()>1?g.title:g.members.begin()->second.label;
@@ -1543,6 +1697,11 @@ void pool_work(Value& pool,I threshold) {
         }
         for(auto field:{"load_us","running_us","calls","clipped_calls","unscaled_running_us"})
             group[field]=get(group,field).integer()+get(fn,field).integer();
+        if(const auto& extra=rows(get(fn,"object_members"));!extra.empty()) {
+            if(get(group,"object_members").null())group["object_members"]=Array{};
+            auto& objects=group["object_members"].items();
+            objects.insert(objects.end(),extra.begin(),extra.end());
+        }
         for(const auto& part:rows(get(fn,"load_members"))) {
             auto& sum=members[key][part.at("name").text()];
             if(sum.null())sum=part;
@@ -2183,6 +2342,13 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                     }
                 }
                 row["part"]="blocker_"+part;
+                Array enclosing_calls;
+                for(const auto& [marker,starts]:w.wait_objects) {
+                    const auto object=load_object(marker,android_frame_platform(platform),{},{});
+                    if(!object.empty()||hitrace_name(marker).substr(0,11)=="WaitForGcTo")
+                        enclosing_calls.emplace_back(Object{{"name",marker},{"evidence_object",object},{"calls",I(starts.size())}});
+                }
+                if(!enclosing_calls.empty())row["wait_objects"]=std::move(enclosing_calls);
                 if(rs&&harmony&&part=="load"&&name(tid).text().find("RSUniRender")==0) {
                     auto draws=worker_draws(store,tid,w.running,control);
                     if(!draws.empty())row["surface_draws"]=std::move(draws);
@@ -2235,7 +2401,7 @@ Value frame_attribution(const SourceEntry& source,const ScopeDescriptor& scope,c
                         }
                         for(auto field:{"impact_us","exclusive_us","episodes","responsibility_us","delegated_us"})
                             sum[field]=sum.at(field).integer()+row.at(field).integer();
-                        for(auto field:{"io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle","ready_threads"}) {
+                        for(auto field:{"io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle","ready_threads","wait_objects"}) {
                             const auto& extra=rows(get(row,field));
                             if(extra.empty())continue;
                             if(get(sum,field).null())sum[field]=Array{};
@@ -2505,7 +2671,7 @@ Array compare_work(const Value& target,const Value& baseline,I threshold,Object&
         }
         if(!get(exemplar,"load_label").null())diff["load_label"]=exemplar.at("load_label");
         if(flag(get(exemplar,"frame_entry")))diff["frame_entry"]=true;
-        for(const char* field:{"trace_points_us","surface_draws","condition_evidence","build_items","load_members","stage_load_us"}) {
+        for(const char* field:{"trace_points_us","surface_draws","condition_evidence","build_items","load_members","object_members","stage_load_us"}) {
             if(row&&!get(*row,field).null())diff[std::string("target_")+field]=row->at(field);
             if(ref&&!get(*ref,field).null())diff[std::string("baseline_")+field]=ref->at(field);
         }
@@ -2876,7 +3042,7 @@ Value attribution_difference(const Value& target,const Value& baseline) {
             }
             if(y)row["baseline_thread_id"]=y->at("thread_id");
             if(y)row["baseline_thread_name"]=y->at("thread_name");
-            for(const char* field:{"other_functions","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle","ready_threads"}) {
+            for(const char* field:{"other_functions","io_objects","occupant_groups","priority_pairs","surface_draws","lifecycle","ready_threads","wait_objects"}) {
                 auto& fields=std::get<Object>(row.data);
                 fields.erase(field);
                 if(x&&!get(*x,field).null())row[std::string("target_")+field]=x->at(field);

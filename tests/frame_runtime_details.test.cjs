@@ -125,6 +125,29 @@ const uploadDiff=ctx.frameAttributionRows({frame_attribution_difference:{...ledg
   function_changes:[{...upload,load_members:undefined,target_load_members:uploads,baseline_load_members:[uploads[0]],
     target_us:8000,baseline_us:2000,delta_us:6000}]}},true);
 assert.match(ctx.analysisResultList(uploadDiff,'对比',[],true),/目标帧 逐次调用（3 次）.*基线帧 逐次调用（1 次）/s);
+// Explicit evidence keys are presentation-only. Equal dimensions can span
+// several marker names, while different interface codes remain separate.
+const observed=(name,object,n,load)=>({name,label:'transact',evidence_object:object,
+  calls:n,running_us:load*n,load_us:load*n,call_details:Array.from({length:n},(_,i)=>[i,101,load,load])});
+const markerRows=[observed('Texture upload(2) 64x64','64 × 64',2,1000),
+  observed('Texture upload(4) 64x64','64 × 64',3,2000),
+  observed('Texture upload(4) 16x16','16 × 16',1,300)];
+const objectSummary=ctx.compactCauseEvidence(null,false,{traceBinding:{fn:{load_members:markerRows}}});
+assert.match(objectSummary,/证据对象或原始点位.*64 × 64<\/td><td>5<\/td><td>8\.000<\/td><td>8\.000.*16 × 16.*查看全部 6 次调用.*Texture upload\(2\).*Texture upload\(4\)/s);
+const ipcRows=[observed('transact[app.IFoo:5]','接口 / 事务码 app.IFoo:5',3,1000),
+  observed('transact[app.IFoo:6]','接口 / 事务码 app.IFoo:6',2,1000),observed('transact[1/1]',undefined,1,10)];
+const ipcSummary=ctx.compactCauseEvidence(null,true,{traceBinding:{workerFn:{target_load_members:ipcRows,
+  baseline_object_members:[observed('JIT compiling <init>','方法 <init>',1,10)]}}});
+assert.match(ipcSummary,/目标帧 调用汇总.*app.IFoo:5.*app.IFoo:6.*transact\[1\/1\].*查看全部 6 次调用.*基线帧 逐次调用.*方法 &lt;init&gt;/s);
+assert(!ipcSummary.includes('方法 <init>'));
+const contextWait=ctx.compactCauseEvidence(null,true,{traceBinding:{worker:{
+  target_wait_objects:[{name:'transact[app.IFoo:5]',calls:2,evidence_object:'接口 / 事务码 app.IFoo:5'}],
+  baseline_wait_objects:[{name:'WaitForGcToComplete',calls:1}]}}});
+assert.match(contextWait,/目标帧 等待上下文.*app.IFoo:5.*基线帧 等待上下文.*WaitForGcToComplete/s);
+const partial=ctx.compactCauseEvidence(null,false,{traceBinding:{fn:{
+  load_members:[{name:'Measure',calls:3,running_us:6000,load_us:5000}],
+  object_members:[{...observed('H:Measure[Row]','Row · 节点 8',2,1500),parent_member:'Measure'}]}}});
+assert.match(partial,/Row · 节点 8.*2<\/td><td>3\.000.*Measure<\/td><td>1<\/td><td>3\.000<\/td><td>2\.000/s);
 const newItem={target:{frame_attribution:{...ledger,functions:[{...fn,name:'lcom',load_label:'lcom'}]},
   frame_attribution_difference:{status:'new_frame'}},baseline_match:{matched:false}};
 assert.equal(ctx.displayedFrameRows(newItem)[0].root_cause,'高负载·新增lcom');

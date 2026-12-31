@@ -2169,6 +2169,7 @@ function frameAttributionRows(frame,delta=false,fullLedger=false,newFrame=false,
             target_trace_points_us:undefined,baseline_trace_points_us:undefined};
           for(const side of delta?['target_','baseline_']:['']){
             child[side+'load_members']=fn[side+'load_members']?.filter(m=>keys.has(m.name));
+            child[side+'object_members']=fn[side+'object_members']?.filter(m=>keys.has(m.parent_member));
             child[side+'build_items']=fn[side+'build_items']?.filter(m=>keys.has('构建'+m.component+'组件'));
           }
           if(fn.execution_member_names){
@@ -3356,41 +3357,65 @@ function durationRange(bounds){
           <td>${(item.running_us/1000).toFixed(3)}</td><td>${item.load_us==null?'—':(item.load_us/1000).toFixed(3)}</td></tr>`).join('')}</tbody></table></div></div>`;
     }
     const fn=cause?.traceBinding?.fn||cause?.traceBinding?.workerFn;
-    function loadMembers(items,side){
-      if(!items?.length)return '';
+    function loadMembers(group,prefix,side){
+      const extra=group?.[prefix+'object_members']||[];
+      let items=group?.[prefix+'load_members']||[];
+      if(extra.length){
+        // An object can explain only part of a collapsed point. Keep the
+        // unattributed balance once, under its original label.
+        const remaining=new Map(items.map(m=>[m.name,{...m}]));
+        for(const item of extra){
+          const parent=remaining.get(item.parent_member);
+          if(parent)for(const key of ['calls','running_us','load_us'])parent[key]-=item[key];
+        }
+        items=extra.concat([...remaining.values()].filter(m=>m.calls>0));
+      }
+      if(!items.length)return '';
+      const objects=items.some(m=>m.evidence_object);
       const calls=items.flatMap(m=>(m.call_details||[]).map(([start,tid,running,load])=>{
         const name=m.name;
         const size=name.match(/(?:^|[^\w])([1-9]\d*)\s*[xX×]\s*([1-9]\d*)(?!\w)/);
-        return {start,tid,running,load,name,point:m.label,size:size?size[1]+' × '+size[2]:''};
+        return {start,tid,running,load,name,point:m.label,object:m.evidence_object,size:size?size[1]+' × '+size[2]:''};
       }));
       const table=(heading,rows)=>'<div class="table-wrap" style="max-height:20rem;overflow:auto"><table class="horizontal-evidence-table">'+
         '<thead><tr><th>'+heading+'</th><th>调用次数</th><th>排他 Running (ms)</th><th>等效负载 (ms)</th></tr></thead><tbody>'+
-        rows.map(m=>'<tr><td>'+esc(m.name)+'</td><td>'+m.calls+'</td><td>'+(m.running_us/1000).toFixed(3)+
+        rows.map(m=>'<tr><td>'+esc(m.evidence_object||m.name)+
+          (m.evidence_object&&m.name!==m.evidence_object?'<br><span class="muted">'+esc(m.name)+'</span>':'')+
+          '</td><td>'+m.calls+'</td><td>'+(m.running_us/1000).toFixed(3)+
           '</td><td>'+(m.load_us/1000).toFixed(3)+'</td></tr>').join('')+'</tbody></table></div>';
+      const memberTable=()=>{
+        const rows=[...items].sort((a,b)=>b.load_us-a.load_us);
+        return '<div class="root-cause-evidence-title">'+esc(side)+'负载明细（'+rows.length+' 项）</div>'+table('点位或组件',rows.slice(0,5))+
+          (rows.length>5?'<details><summary>其余 '+(rows.length-5)+' 项</summary>'+table('点位或组件',rows.slice(5))+'</details>':'');
+      };
       if(calls.length){
         calls.sort((a,b)=>a.start-b.start);
         const sizes=calls.some(c=>c.size);
+        const showObjects=calls.some(c=>c.object&&c.object!==c.size);
         const details='<div class="table-wrap" style="max-height:20rem;overflow:auto"><table class="horizontal-evidence-table">'+
-          '<thead><tr><th>序号</th><th>接口及原始点位</th>'+(sizes?'<th>尺寸（宽 × 高）</th>':'')+
+          '<thead><tr><th>序号</th><th>接口及原始点位</th>'+(showObjects?'<th>证据对象</th>':'')+(sizes?'<th>尺寸（宽 × 高）</th>':'')+
           '<th>线程 ID</th><th>排他 Running (ms)</th><th>等效负载 (ms)</th></tr></thead><tbody>'+
           calls.map((c,i)=>'<tr><td>'+(i+1)+'</td><td>'+
             (c.point&&c.point!==c.name?esc(c.point)+'<br><span class="muted">'+esc(c.name)+'</span>':esc(c.name))+
-            '</td>'+(sizes?'<td>'+(c.size||'—')+'</td>':'')+
+            '</td>'+(showObjects?'<td>'+esc(c.object||'—')+'</td>':'')+(sizes?'<td>'+(c.size||'—')+'</td>':'')+
             '<td>'+esc(c.tid)+'</td><td>'+(c.running/1000).toFixed(3)+'</td><td>'+(c.load/1000).toFixed(3)+'</td></tr>').join('')+
           '</tbody></table></div>';
+        if(items.some(m=>!m.call_details)){
+          return memberTable()+'<details><summary>查看已记录的 '+calls.length+' 次调用</summary>'+details+'</details>';
+        }
         if(calls.length<=5)return '<div class="root-cause-evidence-title">'+esc(side)+'逐次调用（'+calls.length+' 次）</div>'+details;
-        const byApi=new Map();
+        const byObject=new Map();
         for(const c of calls){
-          const name=c.point||c.name;
-          if(!byApi.has(name))byApi.set(name,{name,calls:0,running_us:0,load_us:0});
-          const row=byApi.get(name);
+          const name=c.object||(objects?c.name:c.point||c.name);
+          if(!byObject.has(name))byObject.set(name,{name,calls:0,running_us:0,load_us:0});
+          const row=byObject.get(name);
           row.calls++;
           row.running_us+=c.running;
           row.load_us+=c.load;
         }
-        const rows=[...byApi.values()].sort((a,b)=>b.load_us-a.load_us);
+        const rows=[...byObject.values()].sort((a,b)=>b.load_us-a.load_us);
         if(rows.length>5){
-          const rest={name:'其他 '+(rows.length-4)+' 个接口',calls:0,running_us:0,load_us:0};
+          const rest={name:'其他 '+(rows.length-4)+(objects?' 项':' 个接口'),calls:0,running_us:0,load_us:0};
           for(const row of rows.splice(4)){
             rest.calls+=row.calls;
             rest.running_us+=row.running_us;
@@ -3399,11 +3424,9 @@ function durationRange(bounds){
           rows.push(rest);
         }
         return '<div class="root-cause-evidence-title">'+esc(side)+'调用汇总（'+calls.length+' 次）</div>'+
-          table('接口',rows)+'<details><summary>查看全部 '+calls.length+' 次调用</summary>'+details+'</details>';
+          table(objects?'证据对象或原始点位':'接口',rows)+'<details><summary>查看全部 '+calls.length+' 次调用</summary>'+details+'</details>';
       }
-      const rows=[...items].sort((a,b)=>b.load_us-a.load_us);
-      return '<div class="root-cause-evidence-title">'+esc(side)+'负载明细（'+rows.length+' 项）</div>'+table('点位或组件',rows.slice(0,5))+
-        (rows.length>5?'<details><summary>其余 '+(rows.length-5)+' 项</summary>'+table('点位或组件',rows.slice(5))+'</details>':'');
+      return memberTable();
     }
     const binding=cause?.traceBinding;
     const work=(binding?.workerFn||binding?.workerRemainder)?null:binding?.worker||binding?.lock?.leader||binding?.lock;
@@ -3412,12 +3435,28 @@ function durationRange(bounds){
     const workerMembers=(matched?work?.function_changes:work?.functions)?.filter(group=>
       !groupNames.size||groupNames.has(group.name)).slice(0,5).map(group=>{
       const label=(group.load_label||group.name)+' ';
-      return loadMembers(group.load_members,label)+loadMembers(group.target_load_members,own+'帧 '+label)+
-        loadMembers(group.baseline_load_members,peer+'帧 '+label);
+      return loadMembers(group,'',label)+loadMembers(group,'target_',own+'帧 '+label)+
+        loadMembers(group,'baseline_',peer+'帧 '+label);
     }).join('')||'';
-    const groups=loadMembers(fn?.load_members,'')+loadMembers(fn?.target_load_members,own+'帧 ')+loadMembers(fn?.baseline_load_members,peer+'帧 ')+workerMembers;
-    const members=groups&&[fn?.load_members,fn?.target_load_members,fn?.baseline_load_members].some(items=>items?.[0]?.call_details)
-      ?groups:groups?'<details><summary>负载明细（每组默认最多 5 行）</summary>'+groups+'</details>':'';
+    const groups=loadMembers(fn,'','')+loadMembers(fn,'target_',own+'帧 ')+loadMembers(fn,'baseline_',peer+'帧 ')+workerMembers;
+    const visible=['','target_','baseline_'].some(prefix=>fn?.[prefix+'object_members']?.length||
+      fn?.[prefix+'load_members']?.some(m=>m.call_details||m.evidence_object));
+    const waits=binding?.worker;
+    const waitEvidence=[['',''],['target_',own+'帧 '],['baseline_',peer+'帧 ']].map(([prefix,side])=>{
+      const entries=waits?.[prefix+'wait_objects'];
+      if(!entries?.length)return '';
+      const byName=new Map();
+      for(const entry of entries){
+        const key=entry.evidence_object||entry.name;
+        byName.set(key,(byName.get(key)||0)+entry.calls);
+      }
+      const rows=[...byName].sort((a,b)=>b[1]-a[1]);
+      const table=items=>'<div class="table-wrap"><table class="horizontal-evidence-table"><thead><tr><th>等待所在调用（阻塞关系范围）</th><th>调用次数</th></tr></thead><tbody>'+
+        items.map(([name,count])=>'<tr><td>'+esc(name)+'</td><td>'+count+'</td></tr>').join('')+'</tbody></table></div>';
+      return '<div class="root-cause-evidence-title">'+esc(side)+'等待上下文</div>'+table(rows.slice(0,5))+
+        (rows.length>5?'<details><summary>其余 '+(rows.length-5)+' 项</summary>'+table(rows.slice(5))+'</details>':'');
+    }).join('');
+    const members=waitEvidence+(visible?groups:groups?'<details><summary>负载明细（每组默认最多 5 行）</summary>'+groups+'</details>':'');
     const builds=`${buildItems(cause?.build_items,'')}${buildItems(cause?.target_build_items,own+'帧 ')}${buildItems(cause?.baseline_build_items,peer+'帧 ')}`;
     const isBuild=!!builds||cause?.root_cause_id==='harmony_custom_build'||cause?.traceBinding?.fn?.specialty==='harmony_custom_build';
     const compareFiles=!isBuild&&(cause?.target_io_objects!=null||cause?.baseline_io_objects!=null);

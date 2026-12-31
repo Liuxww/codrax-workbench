@@ -1,6 +1,7 @@
 #pragma once
 
 #include "trace_time.h"
+#include "marker_objects.h"
 #include "analysis_unit_contract.h"
 #include "interval_sets.h"
 #include "unit_lifecycle_facts.h"
@@ -37,11 +38,12 @@ inline const Value& field(const Value& value,const char* name) {
     return std::holds_alternative<Object>(value.data)?value.at(name):missing;
 }
 
+// Keep dependency admission independent of display evidence. In particular,
+// a marker such as transact[1/1] still has no interface/code identity. A
+// syntactically valid object alone is also insufficient to identify a server:
+// the existing synchronous edge, reply and coverage checks below still apply.
 inline bool transaction_point(const std::string& name) {
-    const auto code=name.rfind(':');
-    return name.rfind("transact[",0)==0&&name.back()==']'&&code!=std::string::npos&&
-        code>9&&code+2<name.size()&&std::all_of(name.begin()+code+1,name.end()-1,
-        [](char ch){return ch>='0'&&ch<='9';});
+    return !transaction_object(name).empty();
 }
 
 inline Value server_work(const facts::Store& store,I tid,I start,I end) {

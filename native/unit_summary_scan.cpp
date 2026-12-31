@@ -1,4 +1,5 @@
 #include "trace_time.h"
+#include "marker_objects.h"
 #include "unit_summary_scan.h"
 #include "unit_operations.h"
 #include "cpu_frequency_domains.h"
@@ -149,7 +150,7 @@ static Value operation_match_profile(const facts::Store& store,const FrameDirect
         };
         if(prefix("draw-VRI[")) {windows.insert(name.substr(9,name.find(']')-9));keep("draw");scoped("draw");}
         else if(prefix("DrawFrames setSurfaceName ")) {surfaces.insert(name.substr(26));keep("surface");scoped("submit");}
-        else if(prefix("animation#action:")) {drivers.insert(name.substr(17,name.find('@')-17));keep("animation");}
+        else if(prefix("animation#action:")) {drivers.emplace(animation_driver(name));keep("animation");}
         else if(prefix("transact[android.view.IWindowSession:")) {ipc.insert(name);keep("ipc");}
         else if(prefix("VRI[")&&name.find("relayoutWindow")!=std::string::npos) {
             updates.emplace_back(name);keep("window_update");
